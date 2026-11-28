@@ -2,6 +2,48 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## DEV VERSION (0.45.6.1)
+- **One UID names one artifact, at every kind of index run.** Two folders with the same UID - a folder copied by
+  hand, a file sync that brought back an artifact that had been moved to another repository, two repositories that
+  ship the same artifact - were treated in two ways. The full `cx --reindex` stopped with an error ("ambiguity") at
+  the first such folder and built no index, one folder per run. An incremental run (`cx repo pull`, `plug`,
+  `cx repo reindex`) let the repository indexed last take the UID without a word: which copy `find` answered
+  depended on what had been pulled last, and the duplicates were noticed only when a full reindex failed. Now every
+  run picks the same copy: the one in the repository that comes first in `repos.json`, and inside one repository
+  the folder whose name sorts first (the folders of a category are scanned in the order of their names, not in the
+  file system's). The other folder is left out of the index with its alias. The run goes on, says every case in a
+  `cMeta warning:` line that names both folders, ends with what to do (remove one of the two, or give one a UID of
+  its own, then `cx repo reindex` for the repository of the folder that was changed), and lists the cases in
+  `duplicates` of its answer (`repos.index`, `cx --reindex`, `cx repo reindex`, `pull`, `plug`). It is not an
+  error: the index is whole. A record whose folder is gone or holds another artifact now (an artifact moved by
+  hand) is replaced as before, without a warning, and the alias it had now leaves the index with it. The folders
+  left out are kept in the index file of their category under a key of their own, `left_out` (a file without such
+  folders is as it was, and an older engine reads both): when the record of their UID leaves - its folder deleted
+  with `cx <category> delete` or by hand, its repository unplugged or indexed again without it - the first of them
+  that still carries the UID takes its place at once, so an artifact moved from one repository to another and
+  synced or pulled one repository at a time is never lost from the index. `cx <category> reindex <artifact>` keeps
+  its own answer for one UID in two folders: an error that changes nothing. `_find_artifacts` leaves such a folder
+  out when asked with the optional word `leave_out_duplicates`; without it a scan answers the error it always did.
+  Tests: `test_integration_index_one_uid.py`.
+- **One UID in two folders: strict when asked, and settled with one command.** The setting `duplicate_uids` of the
+  config default (`cx config set default --meta.duplicate_uids=error`; the environment variable
+  `CMETA_DUPLICATE_UIDS` goes first) says what such a UID means. `warn`, the default, is the behaviour above: the
+  copy in the index is used and every index run that meets the UID says so. `error`: an artifact whose UID another
+  folder carries cannot be used - a lookup of it, by alias or by UID, fails with both folders named and the cure -
+  and an index command (`cx --reindex`, `cx repo reindex`, `pull`, `plug`) that met one ends with an error, while
+  the index it wrote is complete and every other artifact works. The setting is read only when such a UID is met,
+  so a run without one pays nothing. `cx repo duplicates` lists every such UID from the index alone, with the two
+  folders and their repositories, and compares the copies file by file (identical, or which files differ and the
+  newest change on each side). `--fix` asks, one UID at a time: give the copy left out a new UID (both stay, as two
+  artifacts - only the UID of the `artifact` key of its meta file changes, every other byte stays), move the copy
+  left out to the trash, keep the copy left out and move the one in the index to the trash, skip, or quit; the
+  repositories concerned are indexed again after each answer. A copy is never deleted: it is moved, on the same
+  disk, into the artifact `cmeta-duplicate-uids-trash` of the local repository, with a note of where it was.
+  `--remove_identical` asks nothing and moves only the copies identical to the one in the index. `--fix` needs a
+  person at a terminal and is refused with `-q`. An index command that met such a UID offers at a terminal
+  `Resolve them now (cx repo duplicates --fix)? [y/N]`; with `-q`, or without a terminal, nothing is asked.
+  Tests: `test_integration_duplicate_uids_strict.py`.
+
 ## 0.45.6
 - **`--load_files` on a command line.** `cx <category> find <name> --load_files=_desc` (and `read`) loaded nothing: a
   word of a command line is text, and `utils.files.load_files` walked it letter by letter (`_`, `d`, `e`, `s`, `c`).

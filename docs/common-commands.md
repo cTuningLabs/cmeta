@@ -234,6 +234,18 @@ find, a meta it cannot read, or one UID in two folders is an error that leaves
 the index as it was. Payload-only edits (`api/`, `files/`, `src/`, `_desc.yaml`)
 need **no** reindex — the index tracks meta, not content.
 
+One UID names one artifact: when `cx --reindex`, `cx repo reindex`, `pull` or `plug`
+meets two folders with the same UID, the copy in the repository that comes first in
+`repos.json` stays in the index (in one repository: the folder whose name sorts
+first), the other is left out, and a `cMeta warning:` line names both. Remove one
+or give it a UID of its own, then `cx repo reindex <repo>` for the repository of
+the folder you changed. When the indexed copy goes, the one left out takes its
+place at once. `cx repo duplicates` lists them and compares the copies;
+`cx repo duplicates --fix` settles them one by one (a new UID for one copy, or one
+copy moved to the trash). With `cx config set default --meta.duplicate_uids=error`
+such an artifact cannot be used and the index commands end with an error until it
+is settled ([using-cmeta.md §11](using-cmeta.md)).
+
 Categories holding very many artifacts can spread them into sub-directories
 (`sharding_slices`) and/or skip the index entirely (`no_index: true`) — see
 [using-cmeta.md §12](using-cmeta.md#12-scaling-a-category-to-very-many-artifacts).

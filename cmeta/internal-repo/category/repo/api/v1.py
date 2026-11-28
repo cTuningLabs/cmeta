@@ -6,8 +6,10 @@ cMeta author and developer: (C) 2025-2026 Grigori Fursin
 See the cMeta COPYRIGHT and LICENSE files in the project root for details.
 """
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +19,87 @@ from cmeta import utils
 from datetime import datetime
 
 from . import common
+
+# One artifact UID in two folders (`Repos.index`): the trash a folder settled by "cx repo duplicates" goes to - an
+# artifact of this machine's local repository, in the tmp category (cmeta-aops) or else the engine's cache category
+TRASH_CATEGORIES = ('tmp,a2551f6124a34cf3', 'cache,1ebdcc1cc30c4022')
+TRASH_ALIAS = 'cmeta-duplicate-uids-trash'
+TRASH_NAME = 'cx repo duplicates: the copies of artifacts settled there, one folder per copy'
+TRASH_GENERATOR = {'method': 'script', 'script': 'cx repo duplicates (the cMeta engine)'}
+
+
+def _files_of(folder):
+    """The files of a folder: their paths relative to it (with "/") -> their full paths."""
+    out = {}
+    for root, dirs, files in os.walk(folder):
+        dirs.sort()
+        for name in files:
+            full = os.path.join(root, name)
+            out[os.path.relpath(full, folder).replace(os.sep, '/')] = full
+    return out
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def compare_copies(kept, left_out):
+    """
+        Two folders of one artifact UID compared file by file: the same relative names and the same SHA-256
+        make them identical. -> {'identical', 'only_in_kept', 'only_in_left_out', 'changed', 'newest_kept',
+        'newest_left_out'} (the newest modification of each, "YYYY-MM-DD HH:MM", '' for an empty folder).
+    """
+    a, b = _files_of(kept), _files_of(left_out)
+
+    changed = sorted(n for n in set(a) & set(b)
+                     if os.path.getsize(a[n]) != os.path.getsize(b[n]) or _sha256(a[n]) != _sha256(b[n]))
+
+    def newest(files):
+        times = [os.path.getmtime(p) for p in files.values()]
+        return datetime.fromtimestamp(max(times)).strftime('%Y-%m-%d %H:%M') if times else ''
+
+    out = {'only_in_kept': sorted(set(a) - set(b)), 'only_in_left_out': sorted(set(b) - set(a)), 'changed': changed,
+           'newest_kept': newest(a), 'newest_left_out': newest(b)}
+    out['identical'] = not (out['only_in_kept'] or out['only_in_left_out'] or changed)
+
+    return out
+
+
+def give_new_uid(folder, uid, meta_base):
+    """
+        The meta file of a folder names a new UID instead of `uid` in its "artifact" key - the alias, the file's
+        format, its key order and every other byte as they were (written whole, in one step). -> (new UID, None)
+        or (None, why not).
+    """
+    path = next((os.path.join(folder, meta_base + ext) for ext in ('.yaml', '.yml', '.json')
+                 if os.path.isfile(os.path.join(folder, meta_base + ext))), None)
+    if path is None:
+        return None, f'no {meta_base}.yaml or .json in {folder}'
+
+    with open(path, 'rb') as f:
+        raw = f.read()
+
+    bom = b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b''
+    text = raw[len(bom):].decode('utf-8')
+
+    # the value of "artifact": an optional alias (commas allowed: the UID is the last part), then the UID
+    pattern = re.compile(r'^(\s*["\']?artifact["\']?\s*:\s*["\']?(?:[^"\'\r\n]*,)?)' + re.escape(uid) +
+                         r'(?=["\']?\s*,?\s*(?:#.*)?\r?$)', re.MULTILINE)
+    if len(pattern.findall(text)) != 1:
+        return None, f'the UID {uid} is not the value of the "artifact" key of {path} (once): nothing was changed'
+
+    new = utils.names.generate_cmeta_uid()
+    tmp = path + '.cmeta-new-uid'
+
+    with open(tmp, 'wb') as f:
+        f.write(bom + pattern.sub(lambda m: m.group(1) + new, text).encode('utf-8'))
+    os.replace(tmp, path)
+
+    return new, None
 
 class Category(InitCategory):
     """
@@ -211,6 +294,7 @@ class Category(InitCategory):
         search = False
 
         reindex = False
+        duplicates = []
 
         add_repo_paths_to_index = []
 
@@ -844,6 +928,9 @@ class Category(InitCategory):
             r = self.cm.repos.index(clean=False, con=con, verbose=verbose, add_repo_paths = add_repo_paths_to_index)
             if r['return']>0: return r
 
+            # The folders the index left out because their UID is there at another folder (said by the index)
+            duplicates = r.get('duplicates', [])
+
         # Every repository was tried: the command fails now if any of them could not be updated, naming each
         if len(failed) > 0:
             names = ', '.join(f"{x['repo']} ({x['error']})" for x in failed)
@@ -854,10 +941,19 @@ class Category(InitCategory):
 
             return {'return':1, 'error':error, 'failed':failed, 'nothing_to_pull':nothing_to_pull}
 
-        if len(nothing_to_pull) > 0:
-            return {'return':0, 'nothing_to_pull':nothing_to_pull}
+        # Duplicates met: the offer at a terminal, the error of the setting duplicate_uids "error" (see duplicates_)
+        r = self._after_index(ctx, duplicates)
+        if r['return']>0: return r
 
-        return {'return':0}
+        result = {'return':0}
+
+        if len(nothing_to_pull) > 0:
+            result['nothing_to_pull'] = nothing_to_pull
+
+        if len(duplicates) > 0:
+            result['duplicates'] = duplicates
+
+        return result
 
 
     ###############################################################################################
@@ -2112,6 +2208,11 @@ class Category(InitCategory):
 
             A repository whose folder is not there (a detached drive) is refused and nothing is changed.
 
+            One UID names one artifact. A folder whose UID another registered repository holds is indexed
+            only when its repository comes first in `repos.json` - the answer of a full `cx --reindex`
+            for the same files; the other folder is left out of the index, said in a warning and listed
+            in `duplicates`.
+
             Args:
                 ctx (dict): cMeta context.
                 arg1 (str): The repository: alias, UID or alias,UID (wildcards allowed), the path of its
@@ -2123,6 +2224,8 @@ class Category(InitCategory):
                     - **error** (str): Error message if `return > 0`.
                     - **artifacts** (list): The repositories reindexed (their records as they were before).
                     - **paths** (list): Their registered paths.
+                    - **duplicates** (list): The folders left out of the index because their UID is there at
+                      another folder (`category`, `uid`, `kept`, `kept_repo`, `left_out`, `left_out_repo`).
 
             Raises:
                 Exception: Propagated runtime errors, if any.
@@ -2220,6 +2323,9 @@ class Category(InitCategory):
         r = self.cm.repos.index(clean=False, con=con, verbose=verbose, add_repo_paths=paths)
         if r['return']>0: return r
 
+        # The folders the index left out because their UID is there at another folder (said by the index)
+        duplicates = r.get('duplicates', [])
+
         if con:
             for repo, path in zip(repo_artifacts, paths):
                 repo_cmeta_ref_parts = repo['cmeta_ref_parts']
@@ -2231,7 +2337,346 @@ class Category(InitCategory):
             if unindexed_path is not None:
                 print (f'Reindexed the repository in "{unindexed_path}" (it was registered and not in the index)')
 
-        return {'return':0, 'artifacts': repo_artifacts, 'paths': paths}
+        # Duplicates met: the offer at a terminal, the error of the setting duplicate_uids "error" (see duplicates_)
+        r = self._after_index(ctx, duplicates)
+        if r['return']>0: return r
+
+        return {'return':0, 'artifacts': repo_artifacts, 'paths': paths, 'duplicates': duplicates}
+
+    ###############################################################################################
+    def duplicates_(
+        self,
+        ctx: dict,  # cMeta context.
+        fix: bool = False,  # Settle them one by one, a question per UID (a person at a terminal: never with -q).
+        remove_identical: bool = False,  # Move to the trash every left-out copy that is identical to the copy in the index - no question (scripts, -q).
+        after_index: bool = False,  # What an index command does after it met them (cx --reindex uses it): the offer at a terminal, the error of the setting duplicate_uids "error".
+    ):
+        """
+            The artifact UIDs that two folders carry. One UID names one artifact: the index holds the copy of the
+            repository that comes first in repos.json and leaves the other folder out (see `cx repo reindex`). The
+            list comes from the index alone; each pair of copies is compared file by file (identical, or what
+            differs).
+
+                cx repo duplicates                      # the list
+                cx repo duplicates --fix                # one question per UID: a new UID for the copy left out
+                                                        # (n), the copy left out to the trash (r), the copy in the
+                                                        # index to the trash (k), skip (s), quit (q)
+                cx repo duplicates --remove_identical   # every left-out copy identical to the one in the index
+                                                        # goes to the trash - no question
+
+            A copy "removed" is moved, never deleted: into the trash of this machine (the artifact
+            cmeta-duplicate-uids-trash of the local repository), with a note of where it was. After each change the
+            repositories concerned are indexed again.
+
+            The setting duplicate_uids of the config default (or the environment variable CMETA_DUPLICATE_UIDS):
+            "warn" (the default) - the copy in the index is used, every index run that meets such a UID says so;
+            "error" - such an artifact cannot be used (a lookup of it fails) and an index command that met one ends
+            with an error, until it is settled. Every other artifact works in both.
+
+            Args:
+                ctx (dict): cMeta context.
+                fix (bool): Settle them one by one, a question per UID (a person at a terminal: never with -q).
+                remove_identical (bool): Move to the trash every left-out copy identical to the copy in the index.
+                after_index (bool): What an index command does after it met them: the offer at a terminal, the
+                    error of the setting duplicate_uids "error".
+
+            Returns:
+                dict: A cMeta dictionary with the following keys:
+                    - **return** (int): 0 if success, >0 if error.
+                    - **error** (str): Error message if `return > 0`.
+                    - **duplicates** (list): One entry per left-out folder: `category`, `uid`, `alias`, `kept`,
+                      `kept_repo`, `left_out`, `left_out_repo` and, from the comparison, `identical`,
+                      `only_in_kept`, `only_in_left_out`, `changed`, `newest_kept`, `newest_left_out` (what is
+                      there after --fix / --remove_identical).
+                    - **settled** (list): What --fix / --remove_identical did (`uid`, `action`, `folder`, `to`).
+
+            Raises:
+                Exception: Propagated runtime errors, if any.
+        """
+
+        con = ctx.get('control', {}).get('con', False)
+
+        if after_index:
+            r = self._duplicates(compare=False)
+            if r['return']>0: return r
+            return self._after_index(ctx, r['duplicates'])
+
+        if fix and remove_identical:
+            return {'return':1, 'error':'--fix or --remove_identical: one of them'}
+
+        if fix:
+            if not self._interactive(ctx):
+                return {'return':1, 'error':'cx repo duplicates --fix asks a question per UID: run it in a terminal, without -q '
+                                            '(--remove_identical asks nothing and moves only the copies identical to the one in the index)'}
+            return self._fix(ctx)
+
+        r = self._duplicates(compare=True)
+        if r['return']>0: return r
+
+        duplicates = r['duplicates']
+        settled = []
+
+        if remove_identical:
+            for d in duplicates:
+                if not d['identical']:
+                    continue
+
+                rr = self._to_trash(d['left_out'], d, con)
+                if rr['return']>0: return rr
+
+                settled.append({'uid': d['uid'], 'action': 'removed the left-out copy', 'folder': d['left_out'], 'to': rr['to']})
+
+                rr = self._reindex_repo(d['left_out_repo_uid'])
+                if rr['return']>0: return rr
+
+            r = self._duplicates(compare=True)
+            if r['return']>0: return r
+
+            duplicates = r['duplicates']
+
+            if con:
+                print (f'{len(settled)} identical left-out cop{"y" if len(settled) == 1 else "ies"} moved to the trash')
+
+        if con:
+            if len(duplicates) == 0:
+                print ('No artifact UID is in two folders')
+            else:
+                print (f'{len(duplicates)} folder(s) carry an artifact UID that another folder carries (one UID names one artifact):')
+                for i, d in enumerate(duplicates):
+                    print ('')
+                    print ('\n'.join(self._describe(d, f'{i + 1}.')))
+                print ('')
+                print ('Settle them with "cx repo duplicates --fix" (a question per UID), or "cx repo duplicates --remove_identical" '
+                       '(the left-out copies identical to the one in the index go to the trash)')
+
+        return {'return':0, 'duplicates':duplicates, 'settled':settled}
+
+    def _duplicates(self, compare=True):
+        """The folders that carry a UID another folder carries, one entry per left-out folder (see `duplicates_`)."""
+        r = self.cm.repos.duplicates_in_index()
+        if r['return']>0: return r
+
+        out = []
+
+        for d in r['duplicates']:
+            kept = d['kept']
+
+            for x in d['left_out']:
+                kept_parts, x_parts = kept.get('cmeta_ref_parts', {}), x.get('cmeta_ref_parts', {})
+
+                entry = {'category': d['category'], 'uid': d['uid'],
+                         'alias': kept_parts.get('artifact_alias', ''), 'left_out_alias': x_parts.get('artifact_alias', ''),
+                         'kept': kept['path'], 'kept_repo': kept_parts.get('repo_alias') or kept_parts.get('repo_uid', ''),
+                         'kept_repo_uid': kept_parts.get('repo_uid', ''),
+                         'left_out': x['path'], 'left_out_repo': x_parts.get('repo_alias') or x_parts.get('repo_uid', ''),
+                         'left_out_repo_uid': x_parts.get('repo_uid', '')}
+
+                if compare:
+                    entry.update(compare_copies(entry['kept'], entry['left_out']))
+
+                out.append(entry)
+
+        return {'return':0, 'duplicates':out}
+
+    def _describe(self, d, head):
+        """The lines that show one entry (see `duplicates_`)."""
+        names = d['alias'] if d['alias'] == d['left_out_alias'] or not d['left_out_alias'] else f'{d["alias"]} / {d["left_out_alias"]}'
+        lines = [f'{head} {d["category"]} artifact {d["uid"]}' + (f' ("{names}")' if names else ''),
+                 f'   in the index: {d["kept"]}  (repository {d["kept_repo"]})',
+                 f'   left out:     {d["left_out"]}  (repository {d["left_out_repo"]})']
+
+        if 'identical' in d:
+            if d['identical']:
+                lines.append('   the two copies are identical')
+            else:
+                what = []
+                if d['only_in_kept']: what.append(f'{len(d["only_in_kept"])} file(s) only in the copy in the index')
+                if d['only_in_left_out']: what.append(f'{len(d["only_in_left_out"])} only in the copy left out')
+                if d['changed']: what.append(f'{len(d["changed"])} changed')
+                lines.append('   the copies differ: ' + ', '.join(what) +
+                             f' (newest change: {d["newest_kept"] or "-"} in the index, {d["newest_left_out"] or "-"} left out)')
+
+        return lines
+
+    def _fix(self, ctx):
+        """--fix: a question per UID, the answer done at once, the repositories concerned indexed again (see `duplicates_`)."""
+        settled, skipped, asked, stopped = [], [], set(), False
+
+        while True:
+            r = self._duplicates(compare=False)
+            if r['return']>0: return r
+
+            todo = [d for d in r['duplicates'] if (d['uid'], os.path.normcase(d['left_out'])) not in asked]
+            if len(todo) == 0:
+                if len(asked) == 0:
+                    print ('No artifact UID is in two folders')
+                break
+
+            d = todo[0]
+            asked.add((d['uid'], os.path.normcase(d['left_out'])))
+            d.update(compare_copies(d['kept'], d['left_out']))
+
+            default = 'r' if d['identical'] else 'n'
+
+            print ('')
+            print ('\n'.join(self._describe(d, f'{len(asked)}.')))
+            print ('   n  give the copy left out a new UID: both stay, as two artifacts')
+            print ('   r  move the copy left out to the trash of this machine')
+            print ('   k  keep the copy left out: the copy in the index goes to the trash')
+            print ('   s  skip     q  quit')
+
+            answer = ''
+            while answer not in ('n', 'r', 'k', 's', 'q'):
+                answer = self._ask(f'Your choice [{default}]: ', default)
+
+            if answer == 'q':
+                stopped = True
+                break
+
+            if answer == 's':
+                skipped.append(d['uid'])
+                continue
+
+            if answer == 'n':
+                new, error = give_new_uid(d['left_out'], d['uid'], self.cm.cfg['meta_filename_base'])
+                if error:
+                    return {'return':1, 'error':error}
+
+                print (f'   {d["left_out"]} is the artifact {new} now')
+                settled.append({'uid': d['uid'], 'action': 'a new UID for the left-out copy', 'folder': d['left_out'], 'to': new})
+                repo_uid = d['left_out_repo_uid']
+
+            else:
+                folder = d['left_out'] if answer == 'r' else d['kept']
+
+                rr = self._to_trash(folder, d, True)
+                if rr['return']>0: return rr
+
+                settled.append({'uid': d['uid'], 'action': 'removed the left-out copy' if answer == 'r' else 'removed the copy in the index',
+                                'folder': folder, 'to': rr['to']})
+                repo_uid = d['left_out_repo_uid'] if answer == 'r' else d['kept_repo_uid']
+
+            rr = self._reindex_repo(repo_uid)
+            if rr['return']>0: return rr
+
+        if len(asked) > 0:
+            print ('')
+            print (f'Settled: {len(settled)}, skipped: {len(skipped)}' +
+                   (' (stopped: "cx repo duplicates --fix" goes on with the rest)' if stopped else ''))
+
+        r = self._duplicates(compare=False)
+        if r['return']>0: return r
+
+        return {'return':0, 'duplicates':r['duplicates'], 'settled':settled, 'skipped':skipped}
+
+    def _after_index(self, ctx, met):
+        """
+            What an index command (cx repo reindex / pull / plug, cx --reindex) does after it met folders left out of
+            the index for their UID (`met`, the index's `duplicates`): at a terminal (not -q) the offer to settle them
+            now; with the setting duplicate_uids "error" an error while they remain - the index is complete.
+        """
+        if not met:
+            return {'return':0}
+
+        con = ctx.get('control', {}).get('con', False)
+
+        if con and self._interactive(ctx):
+            print ('')
+            if self._ask('Resolve them now (cx repo duplicates --fix)? [y/N] ', 'n') in ('y', 'yes'):
+                r = self._fix(ctx)
+                if r['return']>0: return r
+
+        uid_in = self.cm.repos._uid_in_folder
+        remaining = [d for d in met if uid_in(d['left_out']) == d['uid'] and uid_in(d['kept']) == d['uid']]
+
+        if remaining and self.cm.repos.duplicate_uids_mode() == 'error':
+            return {'return':1, 'duplicates':remaining,
+                    'error':f'{len(remaining)} folder(s) carry an artifact UID that another folder carries and the setting duplicate_uids '
+                            f'is "error" - the index is complete and every other artifact works; settle them with "cx repo duplicates --fix"'}
+
+        return {'return':0}
+
+    def _interactive(self, ctx):
+        """
+            A person can answer here: not -q (a quiet run never answers a question), and a terminal - on Windows a
+            real console (the NUL device says isatty too, and an agent's shell with "< NUL" would wait for nobody).
+        """
+        if ctx.get('control', {}).get('quiet', False):
+            return False
+        try:
+            if not (sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty()):
+                return False
+        except Exception:
+            return False
+        if os.name != 'nt':
+            return True
+        try:
+            import ctypes
+            import msvcrt
+            handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        except (AttributeError, OSError, ValueError):
+            # a stand-in for the standard input (a test, an embedding): its own isatty answers
+            return True
+        mode = ctypes.c_ulong()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
+
+    def _ask(self, prompt, default):
+        """One answer, lowercase; Enter = the default; the end of the input = quit."""
+        try:
+            answer = input(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print ('')
+            return 'q'
+        return answer or default
+
+    def _to_trash(self, folder, d, con):
+        """A copy of an artifact moved (renamed, on the same disk) into the trash of this machine, with a note of where it
+        was: {'return': 0, 'to': <its folder in the trash>}; nothing changes when it cannot be moved."""
+        trash, last = None, ''
+        for category in TRASH_CATEGORIES:
+            r = self.cm.access({'category': category, 'command': 'get', 'arg1': 'local:' + TRASH_ALIAS, 'con': False,
+                                'meta': {'name': TRASH_NAME, 'generator': dict(TRASH_GENERATOR)}})
+            if r.get('return', 1) == 0 and os.path.isdir((r.get('artifact') or {}).get('path') or ''):
+                trash = r['artifact']['path']
+                break
+            last = r.get('error', '')
+
+        if trash is None:
+            return {'return':1, 'error':f'no trash on this machine for the copy {folder} ({last}): nothing was moved'}
+
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        target = os.path.join(trash, f'{stamp}-{d["category"]}-{os.path.basename(os.path.normpath(folder))}')
+        n = 1
+        while os.path.exists(target):
+            n += 1
+            target = os.path.join(trash, f'{stamp}-{d["category"]}-{os.path.basename(os.path.normpath(folder))}-{n}')
+
+        try:
+            os.rename(folder, target)
+        except OSError as e:
+            return {'return':1, 'error':f'{folder} could not be moved to the trash {trash} ({e}): nothing was moved - a program may '
+                                        f'use it, or the trash is on another disk'}
+
+        other = d['kept'] if os.path.normcase(folder) == os.path.normcase(d['left_out']) else d['left_out']
+        with open(target + '.moved-from.txt', 'w', encoding='utf-8', newline='\n') as f:
+            f.write(f'{folder}\n\nmoved here by "cx repo duplicates" on {datetime.now().isoformat(timespec="seconds")}: the {d["category"]} '
+                    f'artifact {d["uid"]} was also in {other}\n')
+
+        if con:
+            print (f'   {folder} -> {target}')
+
+        return {'return':0, 'to':target}
+
+    def _reindex_repo(self, repo_uid):
+        """The repository of that UID indexed again (incrementally), without a word: the duplicates it meets are in the index."""
+        r = self.cm.repos.find_in_index('repo', self.cm.cfg['category_repo_uid'], artifact_uid=repo_uid, scope=False)
+        if r['return']>0: return r
+
+        paths = [a['path'] for a in r.get('artifacts', [])]
+        if len(paths) == 0:
+            return {'return':0}
+
+        return self.cm.repos.index(clean=False, con=False, add_repo_paths=paths)
 
     ###############################################################################################
     def scope(

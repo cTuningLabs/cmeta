@@ -35,7 +35,7 @@ cli_help:
     title: Repositories
     one: repository
     desc: Get the repositories that hold programs, tools and tasks, and keep them up to date
-    order: [pull, list, status, reindex, plug, unplug, unzip, zip, create, delete, scope]
+    order: [pull, list, status, reindex, duplicates, plug, unplug, unzip, zip, create, delete, scope]
     hide: [get_alias_from_url, init, move, space, clone, checkout, get, update, find]
 
   pull:
@@ -62,3 +62,7 @@ cli_help:
   reindex:
     title: Index again
     desc: Read a repository again after its files changed by hand
+
+  duplicates:
+    title: One UID in two folders
+    desc: The artifacts whose UID two folders carry, and settling them - a new UID for one copy, or one copy to the trash
