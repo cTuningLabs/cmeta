@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.45.6.1)
+## 0.45.7
 - **One UID names one artifact, at every kind of index run.** Two folders with the same UID - a folder copied by
   hand, a file sync that brought back an artifact that had been moved to another repository, two repositories that
   ship the same artifact - were treated in two ways. The full `cx --reindex` stopped with an error ("ambiguity") at
