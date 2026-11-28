@@ -169,6 +169,33 @@ class CMeta:
             match_version_func=self.packages.match_version
         )
 
+        # The setting duplicate_uids (an artifact whose UID is in two folders, at a lookup: see Repos.find_in_index),
+        # read when such a UID is met first
+        self.repos.duplicate_uids_reader = self._duplicate_uids_setting
+
+    ###################################################################################################
+    def _duplicate_uids_setting(
+        self,
+    ):
+        """
+            The setting duplicate_uids: the environment variable CMETA_DUPLICATE_UIDS when it is set, else the key
+            duplicate_uids of the config default (never created by this read), else '' (warn).
+        """
+        value = os.environ.get(self.cfg['env_var_duplicate_uids'], '').strip()
+        if value != '':
+            return value
+
+        try:
+            r = self.access({'category': 'config,' + self.cfg['category_config_uid'], 'command': 'read', 'arg1': 'default',
+                             'con': False, 'quiet': True})
+        except Exception:
+            return ''
+
+        if r.get('return', 1) > 0:
+            return ''
+
+        return str((r.get('config_cmeta') or {}).get('duplicate_uids') or '')
+
     ###################################################################################################
     def _new_home_notice(
         self,
@@ -672,6 +699,18 @@ class CMeta:
             elif control_params.get('reindex', False):
                 r = self.repos.reindex(con=con, verbose=verbose)
                 if self.catch_error(r): return r
+
+                # The folders the index left out because their UID is there at another folder (said by the index):
+                # what an index command does after it met them - at a terminal the offer to settle them now, with the
+                # setting duplicate_uids "error" an error while they remain (the index is complete)
+                if r.get('duplicates'):
+                    result['duplicates'] = r['duplicates']
+
+                    rr = self.access({'category': 'repo,' + self.cfg['category_repo_uid'], 'command': 'duplicates',
+                                      'after_index': True, 'con': con, 'quiet': control_params.get('quiet', False)})
+                    if rr.get('return', 0) > 0:
+                        rr.setdefault('duplicates', r['duplicates'])
+                        if self.catch_error(rr): return rr
 
             else:
                 return self.error('"category" is not defined')

@@ -2014,6 +2014,59 @@ records of the other repositories stay as they are. A repository whose folder is
 not there (a detached drive) is refused and nothing changes; once the folder is
 back, `cx repo reindex <path>` - or any other index run - indexes it again (§7.9).
 
+**One UID names one artifact.** Two folders can end up with the same UID: a folder
+copied by hand, a file sync that brings back an artifact that was moved to another
+repository, two repositories that ship the same artifact. The index holds one of
+them, and every kind of run - `cx --reindex`, `cx repo reindex`, `pull`, `plug` -
+picks the same one: the copy in the repository that comes first in
+`<CMETA_HOME>/repos.json`, and inside one repository the folder whose name sorts
+first. The other folder is left out of the index. The run goes on, says each case
+in a `cMeta warning:` line that names both folders, and lists them in `duplicates`
+of its answer. To settle it, remove one of the two folders or give one a UID of its
+own (the `artifact` key of its meta file), then run `cx repo reindex <repo>` for
+the repository of the folder you changed. The folder left out is remembered in the
+index: when the copy that was indexed goes - deleted, or its repository unplugged
+or indexed again without it - the one that stays is found at once. A record whose
+folder is gone, or holds another artifact now, is no duplicate: the folder that
+carries the UID takes the record.
+(`cx <category> reindex <artifact>` answers one UID in two folders with an error
+and changes nothing, as said above.)
+
+`cx repo duplicates` lists every UID that two folders carry, from the index alone,
+and compares the two copies file by file:
+
+```bash
+cx repo duplicates                     # the list: both folders, their repositories, identical or what differs
+cx repo duplicates --fix               # a question per UID (a person at a terminal, never with -q)
+cx repo duplicates --remove_identical  # the copies identical to the one in the index go to the trash
+```
+
+`--fix` offers, for each UID: `n` give the copy left out a new UID (both stay, as
+two artifacts: only the UID in the `artifact` key of its meta file changes), `r`
+move the copy left out to the trash, `k` keep the copy left out and move the one in
+the index to the trash, `s` skip, `q` quit. Enter takes the suggestion: `r` for
+identical copies, `n` for copies that differ. A copy is never deleted: it is moved,
+on the same disk, into the artifact `cmeta-duplicate-uids-trash` of the local
+repository (the `tmp` category, else `cache`), with a `.moved-from.txt` note beside
+it; the repositories concerned are indexed again after each answer. An index command
+that meets such a UID asks at a terminal whether to settle them now; with `-q`, or
+without a terminal, it does not ask.
+
+How strict cMeta is about it is the setting `duplicate_uids` of the config default
+(the environment variable `CMETA_DUPLICATE_UIDS` goes first):
+
+```bash
+cx config set default --meta.duplicate_uids=error   # strict
+cx config set default --meta.duplicate_uids=warn    # the default
+```
+
+- `warn`: the copy in the index is used, and every index run that meets the UID says
+  so.
+- `error`: an artifact whose UID another folder carries cannot be used - a lookup of
+  it fails and names both folders - and `cx --reindex`, `cx repo reindex`, `pull`
+  and `plug` end with an error when they met one. The index they write is complete
+  and every other artifact works; the error stays until the UID is settled.
+
 `cx --reindex` rebuilds every index file from scratch — after a `CMETA_HOME`
 wipe, a bulk change across repositories, or when in doubt. It's safe, idempotent
 and typically fast. Categories that set `no_index: true` in their `_cmeta.yaml`

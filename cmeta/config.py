@@ -46,6 +46,7 @@ cfg = {
         "env_var_cmeta_generator": "CMETA_GENERATOR",
         "env_var_cmeta_server_info_url": "CMETA_SERVER_INFO_URL",
         "env_var_pip_install_args": "CMETA_PIP_INSTALL_ARGS",
+        "env_var_duplicate_uids": "CMETA_DUPLICATE_UIDS",
 
         "repos_config_filename": "repos.json",
         "repos_dir": "repos",

@@ -18,3 +18,10 @@ configs:
           server as a browser reaches it) with /far?hcref=, else the default
         type: url
         default: http://127.0.0.1:8004/far?hcref=
+      duplicate_uids:
+        desc: an artifact UID that two folders carry (one UID names one artifact; the index holds the copy of the
+          repository that comes first in repos.json) - warn = the copy in the index is used and every index run says
+          so; error = such an artifact cannot be used and an index command that met one ends with an error, until it
+          is settled (cx repo duplicates --fix); the environment variable CMETA_DUPLICATE_UIDS goes first
+        default: warn
+        example: error

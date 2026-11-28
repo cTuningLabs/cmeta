@@ -261,6 +261,19 @@ class Repos:
         self.KEY_INDEX_UIDS = 'uids'
         self.KEY_INDEX_LOWERCASE_ALIASES = 'lowercase_aliases'
 
+        # In the index of a category that has such folders: UID -> the records of the folders left out of the
+        # index because another folder carries their UID (one UID names one artifact, see `index`), in the order
+        # in which they would take its place
+        self.KEY_INDEX_LEFT_OUT = 'left_out'
+
+        # One UID in two folders, at a lookup: what the setting duplicate_uids says ('warn': the record that is in
+        # the index is answered, as since 2026-11-28; 'error': the lookup fails until one of the folders is
+        # settled - cx repo duplicates --fix). Resolved once per process, and only when such a UID is met, by
+        # duplicate_uids_reader (CMeta sets it: the environment variable, then the key of the config default)
+        self.duplicate_uids = None
+        self.duplicate_uids_reader = None
+        self._duplicate_uids_reading = False
+
         # In repos.json: a registered repository whose folder could not be reached when the index was last built
         # (a detached drive, a share that is down). It stays registered and is indexed again when it is back.
         self.KEY_REPO_UNREACHABLE = 'unreachable'
@@ -868,6 +881,146 @@ class Repos:
         return os.path.normcase(os.path.normpath(path1)) == os.path.normcase(os.path.normpath(path2))
 
     ###################################################################################################
+    def _uid_in_folder(
+        self,
+        path,  # The folder of an artifact.
+    ):
+        """The UID that the meta file of a folder names, or None (no folder, no meta file, no valid UID)."""
+        if not path or not os.path.isdir(path):
+            return None
+
+        r = utils.files.safe_read_yaml_or_json(os.path.join(path, self.cfg['meta_filename_base']), fail_on_error=False, logger=self.logger)
+        if r['return']>0 or not isinstance(r.get('data'), dict):
+            return None
+
+        r = utils.names.parse_cmeta_name(r['data'].get('artifact'))
+        if r['return']>0:
+            return None
+
+        uid = r['name'].get('uid')
+
+        return uid if uid is not None and utils.names.is_valid_cmeta_uid(uid) else None
+
+    def duplicate_uids_mode(
+        self,
+    ):
+        """
+            What the setting duplicate_uids says: 'warn' (the default) or 'error' - read once per process by
+            `duplicate_uids_reader`, and 'warn' while it is being read (reading the config is itself a lookup).
+        """
+        if self.duplicate_uids is None:
+            if self._duplicate_uids_reading or self.duplicate_uids_reader is None:
+                return 'warn'
+
+            self._duplicate_uids_reading = True
+            try:
+                value = self.duplicate_uids_reader()
+            finally:
+                self._duplicate_uids_reading = False
+
+            self.duplicate_uids = 'error' if str(value or '').strip().lower() == 'error' else 'warn'
+
+        return self.duplicate_uids
+
+    def duplicates_in_index(
+        self,
+    ):
+        """
+            Every artifact UID that two or more folders carry, from the index files alone (no scan): the record
+            in the index and the folders left out of it (one UID names one artifact, see `index`). A left-out
+            folder is listed only while it still carries the UID; the categories in the order of their names.
+
+            Returns:
+                dict: {'return': 0, 'duplicates': [{'category', 'uid', 'kept': <record>, 'left_out': [<record>, ...]}]}
+        """
+        out = []
+
+        names = sorted(os.listdir(self.index_path)) if os.path.isdir(self.index_path) else []
+
+        for name in names:
+            if not name.endswith(self.index_extension) or name == 'repo' + self.index_extension:
+                continue
+
+            path = os.path.join(self.index_path, name)
+            if not os.path.isfile(path):
+                continue
+
+            r = utils.files.safe_read_file_via_cache(path, cache=self.file_cache, fail_on_error=self.fail_on_error, logger=self.logger)
+            if r['return']>0: return r
+
+            index = r['data'] if isinstance(r.get('data'), dict) else {}
+
+            for uid, records in sorted((index.get(self.KEY_INDEX_LEFT_OUT) or {}).items()):
+                kept = (index.get(self.KEY_INDEX_UIDS) or {}).get(uid)
+                left_out = [x for x in records if self._uid_in_folder(x.get('path', '')) == uid]
+
+                if kept is not None and len(left_out) > 0:
+                    out.append({'category': name[:-len(self.index_extension)], 'uid': uid, 'kept': kept, 'left_out': left_out})
+
+        return {'return':0, 'duplicates':out}
+
+    @staticmethod
+    def _duplicate_record(
+        category,  # The category (its folder name).
+        kept,  # The record that is in the index.
+        left_out,  # The record of the folder left out of it.
+    ):
+        """
+            One UID found in two folders, as an index run lists it (`duplicates` of its answer): the category,
+            the UID, the folder that is in the index and the one left out, each with its repository.
+        """
+        def repo(record):
+            parts = record.get('cmeta_ref_parts', {})
+            return parts.get('repo_alias') or parts.get('repo_uid', '')
+
+        return {'category': category, 'uid': kept['cmeta_ref_parts']['artifact_uid'],
+                'kept': kept['path'], 'kept_repo': repo(kept),
+                'left_out': left_out['path'], 'left_out_repo': repo(left_out)}
+
+    def _promote_left_out(
+        self,
+        index_data,  # The index of a category, changed in place.
+        uid,  # A UID whose record has just left it.
+    ):
+        """
+            The record of a UID left the index of a category - its folder was deleted, its repository was unplugged
+            or indexed again without it - while folders left out of the index carry that UID (one UID names one
+            artifact, see `index`): the first of them that still carries it takes the record, with its alias, so
+            that the copy that stays is found at once and not at a later reindex of its repository. The folders
+            before it that do not carry the UID any more are forgotten, the ones after it stay left out.
+
+            Returns the record that came in, or None.
+        """
+        left_out = index_data.get(self.KEY_INDEX_LEFT_OUT) or {}
+        records = left_out.pop(uid, [])
+
+        promoted = None
+
+        while promoted is None and len(records) > 0:
+            record = records.pop(0)
+
+            if self._uid_in_folder(record.get('path', '')) == uid:
+                promoted = record
+
+        if promoted is None:
+            return None
+
+        index_data.setdefault(self.KEY_INDEX_UIDS, {})[uid] = promoted
+
+        alias = str(promoted.get('cmeta_ref_parts', {}).get('artifact_alias', '')).lower()
+
+        if alias != '':
+            alias_uids = index_data.setdefault(self.KEY_INDEX_LOWERCASE_ALIASES, {}).setdefault(alias, [])
+
+            if uid not in alias_uids:
+                alias_uids.append(uid)
+
+        if len(records) > 0:
+            left_out[uid] = records
+
+        return promoted
+
+    ###################################################################################################
     def _write_index_file(
         self,
         index_file,  # The index file (repo.pkl, category.pkl, <category>.pkl).
@@ -1151,6 +1304,15 @@ class Repos:
         if artifact_uid in uids:
             del(uids[artifact_uid])
 
+        # A folder left out of the index because it carries this UID too (see `index`) takes the place
+        left_out = index_data.get(self.KEY_INDEX_LEFT_OUT) or {}
+
+        if artifact_uid in left_out:
+            self._promote_left_out(index_data, artifact_uid)
+
+            if len(left_out) == 0:
+                del(index_data[self.KEY_INDEX_LEFT_OUT])
+
         r = utils.files.safe_write_file(index_file, index_data, file_lock=index_file_lock, atomic=True, fail_on_error=self.fail_on_error, logger=self.logger)
         if r['return']>0: return r
 
@@ -1293,6 +1455,23 @@ class Repos:
             for artifact_uid in artifact_uids:
                 if artifact_uid not in index[self.KEY_INDEX_UIDS]:
                     return _error(f'corrupted index for {category_alias} UID "{artifact_uid}"', 1, None, self.fail_on_error)
+
+                # One UID in two folders (see `index`): with the setting duplicate_uids "error" the artifact is not
+                # used until one of them is settled; "warn" answers the record that is in the index (the setting
+                # is read only here, when such a UID is met; a left-out folder that no longer carries it is no case)
+                left_out = (index.get(self.KEY_INDEX_LEFT_OUT) or {}).get(artifact_uid)
+
+                if left_out:
+                    others = [x.get('path', '') for x in left_out if self._uid_in_folder(x.get('path', '')) == artifact_uid]
+
+                    if others and self.duplicate_uids_mode() == 'error':
+                        record = index[self.KEY_INDEX_UIDS][artifact_uid]
+                        alias = record.get('cmeta_ref_parts', {}).get('artifact_alias', '')
+                        name = f'{alias},{artifact_uid}' if alias else artifact_uid
+                        return _error(f'{category_alias} artifact "{name}" is in two folders, "{record.get("path", "")}" and '
+                                      f'"{others[0]}": one UID names one artifact and the setting duplicate_uids is "error" - '
+                                      f'settle it with "cx repo duplicates --fix" (or give the config default duplicate_uids: warn)',
+                                      1, None, self.fail_on_error)
 
                 # A shallow copy of the record: its 'cmeta' is the cached object itself - do not change
                 # it (`find` copies it for the records it returns)
@@ -1746,6 +1925,16 @@ class Repos:
             (`index.tmp-<pid>`) and swapped in place of the old one only when it is complete, so that
             an aborted reindex leaves the previous index intact and usable.
 
+            One UID names one artifact, and every run answers the same for the same files: of two folders
+            with one UID, the one in the repository that comes first in `repos.json` is indexed (in one
+            repository: the folder whose name sorts first). The other folder is left out of the index,
+            said in a `cMeta warning` line and listed in `duplicates` - it is not an error, the index is
+            whole. An incremental run takes a UID from a repository it did not scan only when that rule
+            says so, or when the folder the index names for it is gone or holds another artifact now. The
+            folders left out are kept in the index of their category (the key `left_out`), and when the
+            record of their UID leaves - its folder deleted, its repository unplugged or indexed again
+            without it - the first of them that still carries the UID takes its place.
+
             Args:
                 clean: If True, clear and rebuild index artifacts from scratch.
                 con: If True, print output to console.
@@ -1753,7 +1942,10 @@ class Repos:
                 add_repo_paths: Repository paths to add before indexing.
                 delete_repo_paths: Repository paths to remove before indexing.
             Returns:
-                dict: Operation result.
+                dict: Operation result; `duplicates` lists the folders left out of the index because another
+                      folder carries their UID (each a dict: `category`, `uid`, `kept`, `kept_repo`,
+                      `left_out`, `left_out_repo`) - all of them after a full rebuild, those of the
+                      repositories it indexed after an incremental run.
             Raises:
                 Exception: Propagated runtime errors, if any.
         """
@@ -2462,6 +2654,9 @@ class Repos:
         # Indexing artifacts
         index_artifacts = {}
 
+        # The folders left out of the index because another folder carries their UID (see the end of this run)
+        duplicates = []
+
         artifact_num = 0
         if clean or len(add_repo_paths)>0:
 
@@ -2521,7 +2716,7 @@ class Repos:
                     path_to_category = os.path.join(repo_full_path, category)
 
                     r = self._find_artifacts(repo_meta, repo_alias, repo_uid, category_meta, category_alias, category_uid, path_to_category,
-                                             con, conx, index_artifacts, artifact_num)
+                                             con, conx, index_artifacts, artifact_num, leave_out_duplicates=True)
                     if r['return'] >0: return r
 
                     an = r['artifact_num']
@@ -2549,6 +2744,34 @@ class Repos:
 
                 index_artifacts[category_mix['category']] = {}
 
+        # One UID names one artifact. Of two folders with one UID the repository that comes first in repos.json
+        # keeps the record (the order in which a full rebuild scans them), in one repository the folder whose name
+        # sorts first: the same answer at every kind of run. The other folders are left out and kept beside the
+        # records, in that order
+        def repo_rank(record):
+            repo_uid = str(record.get('cmeta_ref_parts', {}).get('repo_uid', '')).lower()
+            return repo_uids_to_use.index(repo_uid) if repo_uid in repo_uids_to_use else len(repo_uids_to_use)
+
+        def alias_of(record):
+            return str(record.get('cmeta_ref_parts', {}).get('artifact_alias', '')).lower()
+
+        def leave_out(left_out, uid, record):
+            records = [x for x in left_out.get(uid, []) if not self._same_path(x.get('path', ''), record['path'])]
+            records.append(record)
+            left_out[uid] = sorted(records, key=lambda x: (repo_rank(x), x.get('path', '')))
+
+        # A record that leaves with a repository indexed again or removed: it names its repository by UID
+        # (cmeta_ref_parts.repo_uid) and the UID decides - not the path, which took the records of a repository
+        # nested in a touched one and of another installation's internal repository with it (issue #13; the two
+        # fixes of 0.37.3 were cases of it). The path decides only for a touched repository whose UID is known
+        # nowhere (see above), and a record of a registered repository stays wherever it lies
+        def leaves(record):
+            record_repo_uid = str(record.get('cmeta_ref_parts', {}).get('repo_uid', '')).lower()
+
+            return record_repo_uid in touched_uids or \
+                   (len(touched_paths_without_uid) > 0 and record_repo_uid not in registered_uids and
+                    any(utils.files.is_path_within(p, record.get('path', '')) for p in touched_paths_without_uid))
+
         if index_artifacts:
             if conx:
                 print ('')
@@ -2568,6 +2791,10 @@ class Repos:
 
                 if clean:
                     existing_category_index = category_index
+
+                    for uid, records in category_index.get(self.KEY_INDEX_LEFT_OUT, {}).items():
+                        for record in records:
+                            duplicates.append(self._duplicate_record(category, category_index[self.KEY_INDEX_UIDS][uid], record))
 
                 else:
                     if os.path.isfile(index_artifact_file):
@@ -2589,19 +2816,21 @@ class Repos:
                             index_before[self.KEY_INDEX_UIDS] = dict(uids)
                             index_before[self.KEY_INDEX_LOWERCASE_ALIASES] = {alias: list(xuids) for alias, xuids in lowercase_aliases.items()}
 
-                        # The records of the repositories indexed again or removed leave: a record names its
-                        # repository by UID (cmeta_ref_parts.repo_uid) and the UID decides - not the path, which
-                        # took the records of a repository nested in a touched one and of another installation's
-                        # internal repository with it (issue #13; the two fixes of 0.37.3 were cases of it). The
-                        # path decides only for a touched repository whose UID is known nowhere (see above), and
-                        # a record of a registered repository stays wherever it lies
-                        for uid in list(uids.keys()):
-                            record_repo_uid = str(uids[uid].get('cmeta_ref_parts', {}).get('repo_uid', '')).lower()
+                            if self.KEY_INDEX_LEFT_OUT in existing_category_index:
+                                index_before[self.KEY_INDEX_LEFT_OUT] = {uid: list(records) for uid, records in existing_category_index[self.KEY_INDEX_LEFT_OUT].items()}
 
-                            if record_repo_uid in touched_uids or \
-                                    (len(touched_paths_without_uid) > 0 and record_repo_uid not in registered_uids and
-                                     any(utils.files.is_path_within(p, uids[uid].get('path', '')) for p in touched_paths_without_uid)):
+                        # The folders left out of this index because another folder carries their UID (the key is
+                        # in the file only when there are some: see the end of this block)
+                        left_out = existing_category_index.setdefault(self.KEY_INDEX_LEFT_OUT, {})
+
+                        # The records of the repositories indexed again or removed leave (see `leaves` above), and
+                        # so do their folders that were left out: the scan brought back those that still are
+                        for uid in list(uids.keys()):
+                            if leaves(uids[uid]):
                                 del(uids[uid])
+
+                        for uid in list(left_out.keys()):
+                            left_out[uid] = [record for record in left_out[uid] if not leaves(record) and repo_rank(record) < len(repo_uids_to_use)]
 
                         # The aliases of the records that left; an alias shared by records of two repositories
                         # keeps the one that stays (a dict lookup: the list of every UID made this quadratic)
@@ -2613,20 +2842,87 @@ class Repos:
                             elif len(kept) != len(lowercase_aliases[lowercase_alias]):
                                 lowercase_aliases[lowercase_alias] = kept
 
+                        new_uids = {}
+
                         if len(add_repo_paths)>0:
                             # Merge new ones
                             new_uids = category_index.get(self.KEY_INDEX_UIDS, {})
                             new_lowercase_aliases = category_index.get(self.KEY_INDEX_LOWERCASE_ALIASES, {})
 
+                            # A UID that this run found, and that the index holds for a folder of a repository this
+                            # run did not scan. When that folder still carries the UID, the repository that comes
+                            # first keeps the record (see `repo_rank` above) and the other folder is left out. The
+                            # repository indexed last took the UID without a word until 2026-11-28, and the full
+                            # reindex then stopped. A record whose folder is gone or holds another artifact now (it
+                            # was moved by hand) is replaced, as before, and so is one of a repository that is not
+                            # registered
+                            lost = set()
+
                             for uid in new_uids:
-                                uids[uid] = new_uids[uid]
+                                new = new_uids[uid]
+                                old = uids.get(uid)
+
+                                if old is not None and not self._same_path(old.get('path', ''), new['path']):
+                                    old_rank = repo_rank(old)
+                                    new_rank = repo_rank(new)
+
+                                    # (the folder of the other record is read only for a UID met at two places)
+                                    if old_rank != new_rank and old_rank < len(repo_uids_to_use) and self._uid_in_folder(old.get('path', '')) == uid:
+                                        if old_rank < new_rank:
+                                            leave_out(left_out, uid, new)
+                                            lost.add(uid)
+                                            continue
+
+                                        leave_out(left_out, uid, old)
+
+                                    # The alias of the record that leaves goes with it, unless the new one has it too
+                                    old_alias = alias_of(old)
+
+                                    if old_alias != alias_of(new) and uid in lowercase_aliases.get(old_alias, []):
+                                        lowercase_aliases[old_alias].remove(uid)
+
+                                        if len(lowercase_aliases[old_alias]) == 0:
+                                            del(lowercase_aliases[old_alias])
+
+                                uids[uid] = new
+
+                            # The folders that the scan itself left out (two folders of the repositories it read)
+                            for uid, records in category_index.get(self.KEY_INDEX_LEFT_OUT, {}).items():
+                                for record in records:
+                                    leave_out(left_out, uid, record)
 
                             for lowercase_alias in new_lowercase_aliases:
-                                if lowercase_alias not in lowercase_aliases:
-                                    lowercase_aliases[lowercase_alias] = []
                                 for xuid in new_lowercase_aliases[lowercase_alias]:
-                                    if xuid not in lowercase_aliases[lowercase_alias]:
+                                    # (the alias of a folder left out is not an alias of the record that stayed)
+                                    if xuid in lost and alias_of(uids[xuid]) != lowercase_alias:
+                                        continue
+
+                                    if xuid not in lowercase_aliases.setdefault(lowercase_alias, []):
                                         lowercase_aliases[lowercase_alias].append(xuid)
+
+                        # A UID whose record left with this run while a folder left out carries it: that folder
+                        # takes its place. Then the folders left out for the UIDs this run met are listed, each
+                        # read again first: one that was removed or given another UID by hand since is forgotten,
+                        # not said, and the folder that holds the record now is not one of them
+                        for uid in list(left_out.keys()):
+                            met = uid in new_uids
+
+                            if uid not in uids and len(left_out[uid]) > 0:
+                                met = self._promote_left_out(existing_category_index, uid) is not None
+
+                            if met and uid in left_out:
+                                left_out[uid] = [record for record in left_out[uid]
+                                                 if not self._same_path(record.get('path', ''), uids[uid]['path']) and
+                                                    self._uid_in_folder(record.get('path', '')) == uid]
+
+                                for record in left_out[uid]:
+                                    duplicates.append(self._duplicate_record(category, uids[uid], record))
+
+                            if len(left_out.get(uid, [])) == 0:
+                                left_out.pop(uid, None)
+
+                        if len(left_out) == 0:
+                            del(existing_category_index[self.KEY_INDEX_LEFT_OUT])
 
                     else:
                         # nothing added or removed: a file that is there is left as it is
@@ -2660,7 +2956,20 @@ class Repos:
             print (f'Indexing time: {elapsed:.2f} sec.')
             print ('='*40)
 
-        r = {'return':0, 'elapsed_time':elapsed}
+        # One UID in two folders: every case is said, once per run, with what to do about it, and the list is in
+        # the answer. No error: the index is whole, and it is the same one for the same files at every run
+        for d in duplicates:
+            utils.common.console_line(f'{d["category"]} artifact {d["uid"]} is in two folders: "{d["kept"]}" is in the index, '
+                                      f'"{d["left_out"]}" is left out of it', 'warning', logger=self.logger, con=con)
+
+        if len(duplicates) > 0:
+            utils.common.console_line(f'{len(duplicates)} folder(s) left out of the index: one UID names one artifact. The copy in the repository '
+                                      f'that comes first in {repos_config_path} is indexed (in one repository: the folder whose name sorts first). '
+                                      f'Remove one of the two folders or give one a UID of its own (the "artifact" key of its meta file), '
+                                      f'then run "cx repo reindex <repository>" for the repository of the folder you changed',
+                                      'warning', logger=self.logger, con=con)
+
+        r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates}
         return r
 
 
@@ -2680,9 +2989,16 @@ class Repos:
         artifact_num,  # Current artifact count.
         artifact_alias = None,  # Optional artifact alias to filter results (supports wildcards).
         artifact_uid = None,  # Optional artifact UID to filter results.
+        leave_out_duplicates = False,  # When indexing: a folder whose UID is in the index already at another folder is left out and kept under KEY_INDEX_LEFT_OUT (False: it is an error).
     ):
         """
             Find and index artifacts in a category directory.
+
+            When indexing, the folders of the category are taken in the order of their names, so that the
+            same files always give the same index. One UID names one artifact: with `leave_out_duplicates`,
+            a folder whose UID is in `index_artifacts` already at another folder is left out of the index -
+            the copy met first stays - and its record is kept in `index_artifacts[category]` under
+            KEY_INDEX_LEFT_OUT, by UID. Without that word such a folder is the error it always was.
 
             Args:
                 repo_meta: Repository metadata dictionary.
@@ -2698,6 +3014,8 @@ class Repos:
                 artifact_num: Current artifact count.
                 artifact_alias: Optional artifact alias to filter results (supports wildcards).
                 artifact_uid: Optional artifact UID to filter results.
+                leave_out_duplicates: When indexing, a folder whose UID is in the index already at another
+                    folder is left out and kept under KEY_INDEX_LEFT_OUT (False: it is an error).
             Returns:
                 dict: Dictionary with 'return': 0, 'artifacts' list, and 'artifact_num' on success,
                       or 'return' > 0 and 'error' on failure.
@@ -2730,6 +3048,10 @@ class Repos:
                     artifact_dirs = _get_artifacts_from_sharded_path(path_to_category, sharding_slices, artifact_alias=search_alias)
                 else:
                     artifact_dirs = os.listdir(path_to_category)
+
+                # In the order of the names (the order of a listing is the file system's own): of two folders
+                # with one UID the same one is indexed on every machine and at every run
+                artifact_dirs = sorted(artifact_dirs)
 
                 tmp_artifact_dirs = tqdm(artifact_dirs, disable = not (con and conx), desc="      Indexing artifacts: ")
 
@@ -2892,7 +3214,20 @@ class Repos:
                         if uid in uids:
                             xpath = uids[uid]['path']
                             if xpath != path_to_artifact:
-                                return {'return':1, 'error': f'ambiguity -  artifact "{artifact}" with the same UID "{uid}" and path "{path_to_artifact}" alredy exists in the index in path "{xpath}"- please fix it!'}
+                                if not leave_out_duplicates:
+                                    return {'return':1, 'error': f'ambiguity -  artifact "{artifact}" with the same UID "{uid}" and path "{path_to_artifact}" alredy exists in the index in path "{xpath}"- please fix it!'}
+
+                                # One UID in two folders: the copy met first stays (the repositories are scanned in
+                                # the order of repos.json, the folders of a category in the order of their names),
+                                # this one is left out with its alias and kept beside the records. It stopped a
+                                # full reindex at the first such folder, one per run, until 2026-11-28
+                                left_out = index_artifacts[category].setdefault(self.KEY_INDEX_LEFT_OUT, {}).setdefault(uid, [])
+
+                                if not any(x['path'] == path_to_artifact for x in left_out):
+                                    left_out.append(entry)
+
+                                artifact_num -= 1
+                                continue
 
                         else:
                             uids[uid] = entry
