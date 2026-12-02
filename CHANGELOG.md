@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.45.7.1)
+## 0.46.0
 - **Files sealed with a key: the category `protection`, and the extra `cmeta[secure]`.** A file is sealed into a
   file nobody reads without the key, and opened again: `cx protection newkey --out=my.key`,
   `cx protection encode notes.txt --key_file=my.key` (it makes `notes.txt.fpk` - file protection by key; the file itself stays),

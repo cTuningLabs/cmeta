@@ -91,8 +91,9 @@ cx protection.key take example-team-key colleague-key          # their copy is d
 
 ## 6. What a command never does
 
-- **It never prints a key.** `open` and `status` show fingerprints. A program of the same process hands over a
-  dictionary and finds the key in it (the README of `protection.key`).
+- **It never prints a key that is kept.** `open` and `status` show fingerprints. A program of the same process
+  hands over a dictionary and finds the key in it (the README of `protection.key`). The one key ever printed is a
+  new one: `cx protection newkey` without `--out` prints the key it has just made, for a password manager.
 - **It never takes a key or a passphrase from the command line.** They come from a file, from a variable
   (`CMETA_PROTECTION_KEY`, `CMETA_PROTECTION_PASSPHRASE`) or from a hidden prompt.
 - **It never guesses who you are.** `--identity`, the variable `CMETA_PROTECTION_IDENTITY` or the default config

@@ -39,6 +39,7 @@ GUIDE_FILES = [
     "async-and-concurrency.md",
     "configuration.md",
     "sensitivity.md",
+    "protection.md",
     "cplatform.md",
     "history.md",
     "known-issues.md",

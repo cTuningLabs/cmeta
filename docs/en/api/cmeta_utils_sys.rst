@@ -12,6 +12,8 @@ Functions
 
 .. autofunction:: cmeta.utils.sys.cmeta_install_info
 
+.. autofunction:: cmeta.utils.sys.console_input
+
 .. autofunction:: cmeta.utils.sys.decode_output
 
 .. autofunction:: cmeta.utils.sys.describe_cmeta_install
