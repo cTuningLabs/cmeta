@@ -66,3 +66,20 @@ def test_without_a_console_the_line_is_read_and_nothing_shown(monkeypatch):
     monkeypatch.setattr(stdlib_sys, 'stdin', io.StringIO(''))
     with pytest.raises(EOFError):
         usys.read_hidden('P: ', stream = io.StringIO())
+
+
+def test_with_the_input_closed_nothing_waits_for_a_key():
+    """A process started with its input closed - the null device, which Windows calls a terminal: no console is
+    seen there, and a hidden prompt ends at once instead of waiting for a key that nobody types."""
+    import subprocess
+
+    code = ('from cmeta.utils import sys as usys\n'
+            'print("console" if usys.console_input() else "no console")\n'
+            'try:\n'
+            '    usys.read_hidden("P: ")\n'
+            'except EOFError:\n'
+            '    print("ended")\n')
+    p = subprocess.run([stdlib_sys.executable, '-c', code], stdin = subprocess.DEVNULL, stdout = subprocess.PIPE,
+                       stderr = subprocess.STDOUT, timeout = 60)
+    out = p.stdout.decode('utf-8', 'replace')
+    assert 'no console' in out and 'ended' in out, out

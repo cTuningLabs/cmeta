@@ -1,0 +1,1084 @@
+"""
+Licensed under the Apache License, Version 2.0.
+See the COPYRIGHT and LICENSE files in the project root for details.
+
+protection.key - the keys of protected files, kept as artifacts (README.md). The second piece (2026-12-02).
+
+    cx protection.key person <alias>                           a person's key: a public half and a private half
+    cx protection.key team <alias> --holders+=<person key>     a team's key, kept once per holder, sealed for that holder
+    cx protection.key give <team key> <person key>             one more holder (asks the key of someone who holds it)
+    cx protection.key take <team key> <person key>             a holder's copy removed
+    cx protection.key open <key>                               does it open here? The key itself is never shown
+    cx protection.key status [<key>]                           what a key is, who holds it, which person I am here
+    cx protection.key selftest                                 the checks, with throwaway keys in a throwaway cMeta home
+
+    cx protection encode <file> --key=<team key>               a file sealed with a team's key
+    cx protection decode <sealed file> --key=<team key>        and opened by whoever holds a copy of it
+
+A PERSON'S KEY is a pair of halves. The public half is in the artifact's _desc.yaml and is no secret: anyone seals
+something FOR that person with it. The private half opens what was sealed for them. It is a file of the artifact:
+sealed by a passphrase at the cost of a typed password (3 passes over 256 MB), or - with --no_passphrase - a plain
+file for a machine of one's own, as an ssh key without a passphrase is. A machine may keep only the public half of a
+person (--public): enough to give that person a key.
+
+A TEAM'S KEY is a generated key, the kind `cx protection newkey` makes. It is written nowhere in clear: the artifact
+keeps its fingerprint and, under copies/, one copy per holder, sealed for that holder's public half (91 bytes).
+Making a team's key and giving it to more people need public halves only; opening it needs one holder's private
+half.
+
+WHO I AM: a command that opens a team's key is told which person's key opens it: --identity=<person key>, else the
+variable CMETA_PROTECTION_IDENTITY, else the key protection_identity of the default config. Nothing is guessed: with
+none of them the command stops and lists the person's keys whose private half is on this machine.
+
+THE PASSPHRASE of a person's key: --passphrase_file=<file> (its first line), else the variable
+CMETA_PROTECTION_PASSPHRASE (--passphrase_env=<NAME> names another one), else asked at the console and not shown.
+Never a word of the command line.
+
+A KEY NEVER LEAVES IN AN ANSWER. `open` says that a key opens and gives its fingerprint. Code of the same process
+that needs the key hands over a dictionary (into = {}) and finds the key in it; what a command answers can be
+printed, logged or sent anywhere.
+"""
+
+import base64
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from cmeta.category import InitCategory
+
+CATEGORY = 'protection.key,26da69567c10456c'
+PROTECTION = 'protection,f879b85c86694178'
+CATEGORIES = 'category,dd9ea50e7f76467f'
+
+IDENTITY_ENV = 'CMETA_PROTECTION_IDENTITY'
+IDENTITY_KEY = 'protection_identity'             # of the default config
+PASSPHRASE_ENV = 'CMETA_PROTECTION_PASSPHRASE'
+PASSPHRASE_MIN = 8                               # characters of a new passphrase, at least
+
+PERSON, TEAM = 'person', 'team'
+SEALED, PLAIN = 'passphrase', 'none'             # how the private half of a person's key is kept
+PLAIN_FILE = 'private.open'
+SEALED_FILE = 'private.locked'                   # not the extension of sealed files: that one says "by a generated key"
+
+
+############################################################################################################
+# small helpers
+
+def _err(text, code = 1):
+    return {'return': code, 'error': text}
+
+
+def _control(ctx):
+    return (ctx or {}).get('control') or {}
+
+
+def _read_yaml(path):
+    import yaml
+    try:
+        with open(path, 'r', encoding = 'utf-8') as f:
+            return yaml.safe_load(f) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _today():
+    return time.strftime('%Y%m%d')
+
+
+def _b64(data):
+    return base64.b64encode(data).decode()
+
+
+def _unb64(text):
+    try:
+        return base64.b64decode(str(text or '').strip().encode(), validate = True)
+    except (ValueError, TypeError):
+        return b''
+
+
+def public_fingerprint(public):
+    """What is said of a public half in a list: 12 characters of its SHA-256."""
+    return hashlib.sha256(public).hexdigest()[:12]
+
+
+def _put(path, data):
+    """A small file of a key: written beside its place, readable by its owner only (on Windows: with the rights of
+    its folder), then put in place at once."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok = True)
+    fd, tmp = tempfile.mkstemp(dir = folder, prefix = '.new-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _first_line(path):
+    with open(path, 'r', encoding = 'utf-8') as f:
+        return f.readline().rstrip('\r\n')
+
+
+def _inside(folder, name):
+    """A file of an artifact by the name its description gives: never outside the artifact's folder (no path from
+    the root, no drive, no step up) - a description that was changed must not make a command read or delete a file
+    somewhere else."""
+    text = str(name or '').replace('\\', '/')
+    parts = text.split('/')
+    if not text or ':' in text or '' in parts or '.' in parts or '..' in parts:
+        return None
+    return os.path.join(folder, *parts)
+
+
+############################################################################################################
+class Category(InitCategory):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, module_file_path = __file__, **kwargs)
+
+    ########################################################################################################
+    # the category protection (the form of a sealed file, libsodium), and this category's artifacts
+
+    def _protection(self):
+        """The code of the category protection, loaded as the engine loads it: (module, None) or (None, the error)."""
+        r = self.cm.access({'category': CATEGORIES, 'command': 'find', 'arg1': PROTECTION, 'con': False})
+        found = r.get('artifacts') or [] if r['return'] == 0 else []
+        if len(found) != 1:
+            return None, _err('the category protection is not found in this cMeta: keys have nothing to seal with')
+
+        # with the words the engine's own call uses (core.py), so that the one entry of its cache serves both
+        r = self.cm.utils.sys.load_module(os.path.join(found[0]['path'], 'api', 'v1.py'), self.cm.module_cache,
+                                          init_class = 'Category', cmeta = self.cm, suffix = PROTECTION.split(',')[1],
+                                          self_meta = found[0]['cmeta'])
+        if r['return'] > 0:
+            return None, r
+        return r['cache']['python_module'], None
+
+    def _sodium(self, ctx):
+        """(the code of protection, a libsodium, None), or (None, None, the error): without a libsodium, the ways to
+        get one are printed as `cx protection check` prints them."""
+        P, e = self._protection()
+        if e:
+            return None, None, e
+        try:
+            return P, P.provider(), None
+        except P.Refused as x:
+            return None, None, _err('%s' % x)
+        except ImportError:
+            r = self.cm.access({'category': PROTECTION, 'command': 'check', 'con': _control(ctx).get('con', False)})
+            return None, None, _err(r.get('error') or 'protected files need libsodium and this Python reaches none')
+
+    def _name(self, alias, uid):
+        return '%s,%s' % (alias, uid) if alias else uid
+
+    def _find(self, name, kind = None):
+        """One key by its name (alias, UID or alias,UID; a repository in front as everywhere): (key, None) or
+        (None, the error). A key is {path, alias, uid, name, kind, desc}."""
+        if not name:
+            return None, _err('which key? Its alias, its UID or alias,UID')
+
+        r = self.cm.access({'category': CATEGORY, 'command': 'find', 'arg1': name, 'con': False})
+        if r['return'] > 0 and r['return'] != 16:
+            return None, r
+
+        found = (r.get('artifacts') or []) if r['return'] == 0 else []
+        if not found:
+            return None, _err('no key "%s" is here (cx protection.key status lists the keys of this machine)' % name, 16)
+        if len(found) > 1:
+            names = sorted(self._name(a['cmeta_ref_parts'].get('artifact_alias'), a['cmeta_ref_parts']['artifact_uid']) for a in found)
+            return None, _err('"%s" names %d keys (%s): say which by alias,UID' % (name, len(found), '; '.join(names)))
+
+        parts = found[0]['cmeta_ref_parts']
+        key = {'path': found[0]['path'], 'alias': parts.get('artifact_alias') or '', 'uid': parts['artifact_uid'],
+               'desc': _read_yaml(os.path.join(found[0]['path'], '_desc.yaml'))}
+        key['name'] = self._name(key['alias'], key['uid'])
+        key['kind'] = key['desc'].get('kind')
+
+        if key['kind'] not in (PERSON, TEAM):
+            return None, _err('%s is not a finished key: its _desc.yaml names no kind (person or team)' % key['name'])
+        if kind and key['kind'] != kind:
+            return None, _err('%s is a %s\'s key; a %s\'s key is needed here' % (key['name'], key['kind'], kind))
+        return key, None
+
+    def _all(self):
+        """Every key of this machine, by name: [key]."""
+        r = self.cm.access({'category': CATEGORY, 'command': 'find', 'arg1': '*', 'con': False})
+        keys = []
+        for a in (r.get('artifacts') or []) if r['return'] == 0 else []:
+            parts = a['cmeta_ref_parts']
+            desc = _read_yaml(os.path.join(a['path'], '_desc.yaml'))
+            alias = parts.get('artifact_alias') or ''
+            keys.append({'path': a['path'], 'alias': alias, 'uid': parts['artifact_uid'], 'desc': desc,
+                         'name': self._name(alias, parts['artifact_uid']), 'kind': desc.get('kind')})
+        return sorted(keys, key = lambda k: (str(k['kind']), k['name']))
+
+    def _save(self, key):
+        r = self.cm.utils.files.safe_write_file(os.path.join(key['path'], '_desc.yaml'), key['desc'], sort_keys = False)
+        return r if r['return'] > 0 else None
+
+    def _public(self, person):
+        """The public half of a person's key: (32 bytes, None) or (None, the error)."""
+        public = _unb64(person['desc'].get('public'))
+        if len(public) != 32:
+            return None, _err('%s has no public half in its _desc.yaml (32 bytes as base64)' % person['name'])
+        return public, None
+
+    def _private_state(self, person):
+        """How the private half of a person's key is on this machine: (words, the file or None)."""
+        desc = person['desc']
+        path = _inside(person['path'], desc.get('private'))
+        if not path:
+            return 'not on this machine (the public half only)', None
+        if not os.path.isfile(path):
+            return 'named by the description but its file is not there', None
+        how = desc.get('private_sealed')
+        if how == SEALED:
+            return 'sealed by a passphrase', path
+        if how == PLAIN:
+            return 'a plain file (no passphrase)', path
+        return 'kept in a way this code does not know (%s)' % how, None
+
+    def _holder(self, team, person):
+        """The entry of a person's key among a team key's holders, or None."""
+        for h in team['desc'].get('holders') or []:
+            if self.cm.utils.names.split_cmeta_name(h.get('key'))[1] == person['uid']:
+                return h
+        return None
+
+    ########################################################################################################
+    # who I am, the passphrase, the private half
+
+    def _asking(self, ctx, ask = False):
+        """Whether a passphrase may be asked at the console: the caller says so, or this is a person's own command."""
+        control = _control(ctx)
+        return bool(ask) or bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
+
+    def _config_identity(self):
+        r = self.cm.access({'category': 'config,%s' % self.cm.cfg['category_config_uid'], 'command': 'read',
+                            'arg1': self.cm.cfg['default_config_name'], 'con': False})
+        if r['return'] > 0:
+            return ''
+        return str((r.get('config_cmeta') or {}).get(IDENTITY_KEY) or '').strip()
+
+    def _identity_name(self, identity = None):
+        """(the person's key that says who I am, where that was said) - ('', '') when nothing says it."""
+        if identity:
+            return str(identity).strip(), '--identity'
+        name = (os.environ.get(IDENTITY_ENV) or '').strip()
+        if name:
+            return name, 'the variable %s' % IDENTITY_ENV
+        name = self._config_identity()
+        if name:
+            return name, 'the key %s of the default config' % IDENTITY_KEY
+        return '', ''
+
+    def _identity(self, identity = None):
+        """The person's key that opens things here: (key, None) or (None, the error with what to do)."""
+        name, where = self._identity_name(identity)
+        if not name:
+            mine = [k['name'] for k in self._all() if k['kind'] == PERSON and self._private_state(k)[1]]
+            return None, _err('which person\'s key opens it? --identity=<person key>, or the variable %s, or '
+                              '"cx config set default --meta.%s=<person key>". %s'
+                              % (IDENTITY_ENV, IDENTITY_KEY,
+                                 ('With a private half on this machine: ' + '; '.join(mine)) if mine else
+                                 'No person\'s key with a private half is on this machine: cx protection.key person <alias> makes one.'))
+        me, e = self._find(name, PERSON)
+        if e:
+            return None, _err('%s (the identity from %s)' % (e['error'], where), e['return'])
+        me['said_by'] = where
+        return me, None
+
+    def _passphrase(self, ctx, passphrase_file, passphrase_env, ask, whose, new = False):
+        """A passphrase: (text, None) or (None, the error). Its file, else the variable, else asked at the console
+        (twice for a new one). Never the command line."""
+        text, where = None, ''
+
+        if passphrase_file:
+            try:
+                text, where = _first_line(passphrase_file), 'the file %s' % passphrase_file
+            except (OSError, ValueError) as e:
+                return None, _err('the passphrase file is not read: %s' % e)
+        else:
+            name = passphrase_env or PASSPHRASE_ENV
+            text, where = os.environ.get(name) or None, 'the variable %s' % name
+            if text is None and passphrase_env:
+                return None, _err('the variable %s is not set (or empty)' % name)
+
+        if text is None:
+            if not self._asking(ctx, ask):
+                return None, _err('the passphrase of %s is needed: --passphrase_file=<file>, or the variable %s' % (whose, PASSPHRASE_ENV))
+            hidden = self.cm.utils.sys.read_hidden
+            try:
+                text = hidden('%s of %s: ' % ('A new passphrase' if new else 'Passphrase', whose))
+                if new and hidden('Once more: ') != text:
+                    return None, _err('the two passphrases differ: nothing was made')
+            except (KeyboardInterrupt, EOFError):
+                return None, _err('no passphrase was typed')
+            where = 'the console'
+
+        if not text:
+            return None, _err('the passphrase from %s is empty' % where)
+        if new and len(text) < PASSPHRASE_MIN:
+            return None, _err('a new passphrase has %d characters at least (the one from %s has %d)' % (PASSPHRASE_MIN, where, len(text)))
+        return text, None
+
+    def _private(self, ctx, P, sodium, person, passphrase_file = None, passphrase_env = None, ask = False):
+        """The private half of a person's key that is on this machine: (32 bytes, None) or (None, the error)."""
+        public, e = self._public(person)
+        if e:
+            return None, e
+
+        words, path = self._private_state(person)
+        if not path:
+            return None, _err('the private half of %s is %s' % (person['name'], words))
+
+        with open(path, 'rb') as f:
+            raw = f.read()
+
+        if person['desc'].get('private_sealed') == PLAIN:
+            private = _unb64(raw.decode('ascii', 'replace'))
+        else:
+            phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, ask, person['name'])
+            if e:
+                return None, e
+            try:
+                private = P.unseal(raw, phrase, sodium = sodium)
+            except P.Refused:
+                return None, _err('the private half of %s does not open: a wrong passphrase, or its file was changed' % person['name'])
+
+        try:
+            fits = len(private) == 32 and sodium.box_public(private) == public
+        except P.Refused:
+            fits = False
+        if not fits:
+            return None, _err('the private half of %s is not the other half of the public one in its _desc.yaml' % person['name'])
+        return private, None
+
+    def _team_key(self, ctx, P, sodium, team, identity = None, passphrase_file = None, passphrase_env = None, ask = False, private = None):
+        """A team's key opened by the person I am: (the key, my person's key, None) or (None, None, the error)."""
+        me, e = self._identity(identity)
+        if e:
+            return None, None, e
+
+        mine = self._holder(team, me)
+        if not mine:
+            return None, None, _err('%s holds no copy of %s: someone who holds it gives one (cx protection.key give "%s" "%s")'
+                                    % (me['name'], team['name'], team['name'], me['name']))
+
+        path = _inside(team['path'], mine.get('copy'))
+        if not path or not os.path.isfile(path):
+            return None, None, _err('the copy of %s kept for %s is not in its place (%s)' % (team['name'], me['name'], mine.get('copy')))
+        with open(path, 'rb') as f:
+            box = f.read()
+
+        public, e = self._public(me)
+        if e:
+            return None, None, e
+
+        if private is not None:                               # a private half opened before, by the same process
+            try:
+                if len(private) != 32 or sodium.box_public(private) != public:
+                    private = None
+            except P.Refused:
+                private = None
+            if private is None:
+                return None, None, _err('the private half handed over is not the one of %s' % me['name'])
+        else:
+            private, e = self._private(ctx, P, sodium, me, passphrase_file, passphrase_env, ask)
+            if e:
+                return None, None, e
+
+        try:
+            key = sodium.box_open(box, public, private).decode('ascii', 'replace')
+        except P.Refused as x:
+            return None, None, _err('the copy of %s kept for %s does not open: %s' % (team['name'], me['name'], x))
+
+        if not P.GENERATED.match(key) or P.fingerprint(key) != team['desc'].get('fingerprint'):
+            return None, None, _err('the copy kept for %s is not the key of %s: the fingerprints differ (a copy of another key was put in its place?)'
+                                    % (me['name'], team['name']))
+        return key, me, None
+
+    ########################################################################################################
+    def person_(self, ctx, arg1 = None, who = None, no_passphrase = False, public = None, passphrase_file = None, passphrase_env = None,
+                tags = None):
+        """A person's key: a new pair of halves, kept as an artifact.
+
+        The public half goes into the artifact's _desc.yaml and is no secret. The private half is sealed by a
+        passphrase (asked twice at the console; or its file, or its variable), or kept as a plain file with
+        --no_passphrase - for a machine of one's own. A forgotten passphrase cannot be recovered by anyone: the
+        person then makes a new key and is given their teams' keys again.
+
+        With --public no pair is made: the artifact keeps the public half of a person whose private half is
+        elsewhere, which is enough to give that person a team's key on this machine.
+
+        Args:
+            arg1 (str): The new key: <alias>, or <repository>:<alias> (without a repository: `local`).
+            who (str): Whose key it is, in words (a name, an address, an account).
+            no_passphrase (bool): Keep the private half as a plain file that only its owner should read.
+            public (str): Someone's public half, as their own `cx protection.key status <key>` prints it.
+            passphrase_file (str): A file whose first line is the new passphrase.
+            passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
+            tags (str): More tags for the artifact.
+        """
+        con = _control(ctx).get('con', False)
+        if not arg1:
+            return _err('which name? cx protection.key person <alias>')
+
+        P, sodium, e = self._sodium(ctx)
+        if e:
+            return e
+
+        desc = {'kind': PERSON}
+        if who:
+            desc['who'] = str(who)
+        desc['made'] = _today()
+
+        secret, secret_name = None, None
+        if public:
+            half = _unb64(public)
+            if len(half) != 32:
+                return _err('--public takes a public half: 32 bytes as base64, the line "public:" of the person\'s own status')
+        else:
+            half, private = sodium.box_pair()
+            if no_passphrase:
+                secret, secret_name, desc_sealed = (_b64(private) + '\n').encode(), PLAIN_FILE, PLAIN
+            else:
+                phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, False, 'the new key %s' % arg1, new = True)
+                if e:
+                    return e
+                # no place here: the salt of a place is worked out from the key, and a passphrase must not be checkable by it
+                secret = P.seal(private, phrase, sodium = sodium, cost = (P.OPS_MODERATE, P.MEM_MODERATE))
+                secret_name, desc_sealed = SEALED_FILE, SEALED
+
+        desc['public'] = _b64(half)
+        desc['public_fingerprint'] = public_fingerprint(half)
+        if secret_name:
+            desc['private'] = secret_name
+            desc['private_sealed'] = desc_sealed
+
+        r = self.cm.access({'category': CATEGORY, 'command': 'create', 'arg1': arg1, 'yaml': True, 'desc': desc,
+                            'tags': ['person'] + ([t for t in str(tags).split(',') if t] if tags else []), 'con': False})
+        if r['return'] > 0:
+            return r
+        path = r['path']
+        name = self._name(os.path.basename(path.rstrip('\\/')), r['meta']['artifact'])
+
+        if secret_name:
+            try:
+                _put(os.path.join(path, secret_name), secret)
+            except OSError as x:
+                return _err('the artifact %s was made but its private half was not written (%s): remove it with "cx protection.key rm" and make the key again' % (name, x))
+
+        if con:
+            print('cMeta info: a person\'s key %s is in %s' % (name, path))
+            print('cMeta info:   public half: %s (fingerprint %s) - no secret: with it anyone gives this person a key' % (desc['public'], desc['public_fingerprint']))
+            if not secret_name:
+                print('cMeta info:   private half: not on this machine')
+            elif desc_sealed == SEALED:
+                print('cMeta info:   private half: %s, sealed by the passphrase. Nobody can recover a forgotten passphrase.' % secret_name)
+            else:
+                print('cMeta info:   private half: %s, a plain file - whoever reads it opens what this person may open.' % secret_name)
+                print('cMeta info:   Keep it on a machine of your own, in a repository that is copied nowhere.')
+        return {'return': 0, 'name': name, 'path': path, 'kind': PERSON, 'public': desc['public'],
+                'public_fingerprint': desc['public_fingerprint'], 'private_sealed': desc.get('private_sealed')}
+
+    ########################################################################################################
+    def team_(self, ctx, arg1 = None, holders = None, team = None, key_file = None, out = None, tags = None):
+        """A team's key: a new generated key, kept once per holder, sealed for that holder's public half.
+
+        No private half and no passphrase are needed to make it: only the public halves of the holders. The key
+        itself is written nowhere in clear - unless --out names a new file for the copy that goes into a vault
+        (the recovery copy: it opens every copy of the data, without this machine).
+
+        With --key_file the key is not made but taken from that file: a key from a vault after a loss, or a key
+        that sealed files before it was kept here.
+
+        Args:
+            arg1 (str): The new key: <alias>, or <repository>:<alias> (without a repository: `local`).
+            holders (list): The person's keys that get a copy: --holders+=<person key>, once per holder.
+            team (str): What the key is for, in words.
+            key_file (str): Take the key from the first line of this file instead of making one.
+            out (str): Also write the key into this new file, readable by its owner only.
+            tags (str): More tags for the artifact.
+        """
+        con = _control(ctx).get('con', False)
+        if not arg1:
+            return _err('which name? cx protection.key team <alias> --holders+=<person key>')
+
+        P, sodium, e = self._sodium(ctx)
+        if e:
+            return e
+
+        wanted = [holders] if isinstance(holders, str) else list(holders or [])
+        people, seen = [], set()
+        for h in wanted:
+            person, e = self._find(h, PERSON)
+            if e:
+                return e
+            if person['uid'] in seen:
+                continue
+            public, e = self._public(person)
+            if e:
+                return e
+            seen.add(person['uid'])
+            people.append((person, public))
+
+        if not people and not out:
+            return _err('a key that nobody holds is lost at once: name a holder (--holders+=<person key>) or a file for the vault\'s copy (--out=<file>)')
+        if out and os.path.exists(os.path.abspath(out)):
+            return _err('%s is there already: a key file is never replaced' % os.path.abspath(out))
+
+        if key_file:
+            try:
+                key = _first_line(key_file).strip()
+            except (OSError, ValueError) as x:
+                return _err('the key file is not read: %s' % x)
+            if not P.GENERATED.match(key):
+                return _err('the first line of %s is not a generated key (43 characters, as "cx protection newkey" makes)' % key_file)
+        else:
+            key = P.new_key()
+
+        day, copies, entries = _today(), [], []
+        for person, public in people:
+            copy = 'copies/%s.box' % (('%s--%s' % (person['alias'], person['uid'])) if person['alias'] and len(person['alias']) < 180 else person['uid'])
+            copies.append((copy, sodium.box_seal(key.encode(), public)))
+            entry = {'key': person['name']}
+            if person['desc'].get('who'):
+                entry['who'] = person['desc']['who']
+            entry.update({'added': day, 'copy': copy})
+            entries.append(entry)
+
+        desc = {'kind': TEAM}
+        if team:
+            desc['team'] = str(team)
+        desc.update({'fingerprint': P.fingerprint(key), 'made': day, 'state': 'current', 'holders': entries})
+
+        r = self.cm.access({'category': CATEGORY, 'command': 'create', 'arg1': arg1, 'yaml': True, 'desc': desc,
+                            'tags': ['team'] + ([t for t in str(tags).split(',') if t] if tags else []), 'con': False})
+        if r['return'] > 0:
+            return r
+        path = r['path']
+        name = self._name(os.path.basename(path.rstrip('\\/')), r['meta']['artifact'])
+
+        try:
+            for copy, box in copies:
+                _put(_inside(path, copy), box)
+            if out:
+                fd = os.open(os.path.abspath(out), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'w', encoding = 'utf-8', newline = '\n') as f:
+                    f.write(key + '\n')
+        except OSError as x:
+            return _err('the artifact %s was made but not all its files were written (%s): remove it with "cx protection.key rm" and make the key again' % (name, x))
+
+        if con:
+            print('cMeta info: a team\'s key %s is in %s' % (name, path))
+            print('cMeta info:   fingerprint %s; %d holder(s): %s' % (desc['fingerprint'], len(entries), '; '.join(h['key'] for h in entries) or 'none'))
+            if out:
+                print('cMeta info:   the key itself is in %s - for a vault. Whoever reads that file opens everything sealed with it.' % os.path.abspath(out))
+            else:
+                print('cMeta info:   the key itself is written nowhere: only a holder opens it. Without a holder and without a vault\'s copy it is lost.')
+        return {'return': 0, 'name': name, 'path': path, 'kind': TEAM, 'fingerprint': desc['fingerprint'],
+                'holders': [h['key'] for h in entries], 'out': os.path.abspath(out) if out else None}
+
+    ########################################################################################################
+    def give_(self, ctx, arg1 = None, arg2 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None):
+        """Give a team's key to one more person: a copy sealed for that person's public half.
+
+        Only someone who holds the key can give it: the command opens it with the person's key that says who I
+        am (--identity, the variable CMETA_PROTECTION_IDENTITY or protection_identity of the default config) and
+        asks that key's passphrase. Nothing is asked of the new holder and nothing is sent to anyone.
+
+        Args:
+            arg1 (str): The team's key.
+            arg2 (str): The person's key that gets a copy.
+            identity (str): The person's key of the one who gives.
+            passphrase_file (str): A file whose first line is the giver's passphrase.
+            passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
+        """
+        con = _control(ctx).get('con', False)
+        team, e = self._find(arg1, TEAM)
+        if e:
+            return e
+        person, e = self._find(arg2, PERSON)
+        if e:
+            return e
+
+        there = self._holder(team, person)
+        if there and os.path.isfile(_inside(team['path'], there.get('copy')) or ''):
+            if con:
+                print('cMeta info: %s holds a copy of %s already (since %s): nothing to do' % (person['name'], team['name'], there.get('added')))
+            return {'return': 0, 'name': team['name'], 'holder': person['name'], 'given': False}
+
+        P, sodium, e = self._sodium(ctx)
+        if e:
+            return e
+        public, e = self._public(person)
+        if e:
+            return e
+
+        key, me, e = self._team_key(ctx, P, sodium, team, identity, passphrase_file, passphrase_env, ask,
+                                    into.get('private') if isinstance(into, dict) else None)
+        if e:
+            return e
+
+        copy = 'copies/%s.box' % (('%s--%s' % (person['alias'], person['uid'])) if person['alias'] and len(person['alias']) < 180 else person['uid'])
+        _put(_inside(team['path'], copy), sodium.box_seal(key.encode(), public))
+
+        entry = {'key': person['name']}
+        if person['desc'].get('who'):
+            entry['who'] = person['desc']['who']
+        entry.update({'added': _today(), 'by': me['name'], 'copy': copy})
+        team['desc']['holders'] = [h for h in (team['desc'].get('holders') or []) if h is not there] + [entry]
+        e = self._save(team)
+        if e:
+            return e
+
+        if con:
+            print('cMeta info: %s now holds a copy of %s (given by %s; fingerprint %s)' % (person['name'], team['name'], me['name'], team['desc']['fingerprint']))
+        return {'return': 0, 'name': team['name'], 'holder': person['name'], 'by': me['name'], 'given': True}
+
+    ########################################################################################################
+    def take_(self, ctx, arg1 = None, arg2 = None, force = False, f = False):
+        """Take a team's key away from a person: their copy is deleted.
+
+        No key is needed for it. From then on that person's key opens nothing sealed with the team's key on this
+        machine. What they opened before they may have kept, and an older copy of this artifact still holds their
+        copy: where that matters, the team gets a new key and its files are sealed again (a later piece).
+
+        Args:
+            arg1 (str): The team's key.
+            arg2 (str): The person's key that loses its copy.
+            force (bool): Take the last copy too (-f too): then only a vault's copy opens the team's files.
+        """
+        con = _control(ctx).get('con', False)
+        team, e = self._find(arg1, TEAM)
+        if e:
+            return e
+        person, e = self._find(arg2, PERSON)
+        if e:
+            return e
+
+        there = self._holder(team, person)
+        if not there:
+            return _err('%s holds no copy of %s' % (person['name'], team['name']), 16)
+
+        holders = team['desc'].get('holders') or []
+        if len(holders) == 1 and not (force or f):
+            return _err('%s holds the last copy of %s: without a copy in a vault the key is lost with it (--force takes it all the same)'
+                        % (person['name'], team['name']))
+
+        path = _inside(team['path'], there.get('copy'))
+        if path and os.path.isfile(path):
+            os.remove(path)
+        team['desc']['holders'] = [h for h in holders if h is not there]
+        e = self._save(team)
+        if e:
+            return e
+
+        if con:
+            print('cMeta info: the copy of %s kept for %s is deleted; %d holder(s) left' % (team['name'], person['name'], len(team['desc']['holders'])))
+            print('cMeta info: what that person opened before, they may have kept: a new key seals the files again for the others')
+        return {'return': 0, 'name': team['name'], 'holder': person['name'], 'holders_left': len(team['desc']['holders'])}
+
+    ########################################################################################################
+    def open_(self, ctx, arg1 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None):
+        """Does a key open here? It says yes with the key's fingerprint, or why not. The key is never shown.
+
+        A team's key is opened by the person's key that says who I am; a person's key by its passphrase. Code of
+        the same process hands over a dictionary (into) and finds there the team's key ("key"), or the private
+        half of a person's key ("private") - which a later call takes back in the same dictionary instead of
+        asking the passphrase again. Nothing of that is in the answer.
+
+        Args:
+            arg1 (str): The key: a team's or a person's.
+            identity (str): For a team's key: the person's key that opens it.
+            passphrase_file (str): A file whose first line is the passphrase of the person's key.
+            passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
+            ask (bool): The passphrase may be asked at the console (a command typed by a person asks by itself).
+        """
+        con = _control(ctx).get('con', False)
+        key, e = self._find(arg1)
+        if e:
+            return e
+        P, sodium, e = self._sodium(ctx)
+        if e:
+            return e
+        handed = into if isinstance(into, dict) else None
+
+        if key['kind'] == PERSON:
+            private, e = self._private(ctx, P, sodium, key, passphrase_file, passphrase_env, ask)
+            if e:
+                return e
+            if handed is not None:
+                handed['private'] = private
+            if con:
+                print('cMeta info: the private half of %s opens here (public fingerprint %s)' % (key['name'], key['desc'].get('public_fingerprint')))
+            return {'return': 0, 'name': key['name'], 'kind': PERSON, 'opens': True, 'public_fingerprint': key['desc'].get('public_fingerprint')}
+
+        value, me, e = self._team_key(ctx, P, sodium, key, identity, passphrase_file, passphrase_env, ask,
+                                      handed.get('private') if handed is not None else None)
+        if e:
+            return e
+        if handed is not None:
+            handed['key'] = value
+        if con:
+            print('cMeta info: %s opens here with %s (fingerprint %s)' % (key['name'], me['name'], key['desc']['fingerprint']))
+        return {'return': 0, 'name': key['name'], 'kind': TEAM, 'opens': True, 'fingerprint': key['desc']['fingerprint'], 'identity': me['name']}
+
+    ########################################################################################################
+    def status_(self, ctx, arg1 = None):
+        """What the keys of this machine are: their kind, who holds a team's key, which person I am here.
+
+        Nothing secret is printed and no passphrase is asked. With a key, its details: for a person's key the
+        public half to hand to whoever gives them a team's key; for a team's key its holders.
+
+        Args:
+            arg1 (str): One key (default: all of them).
+        """
+        con = _control(ctx).get('con', False)
+
+        said, where = self._identity_name()
+        if arg1:
+            key, e = self._find(arg1)
+            if e:
+                return e
+            keys = [key]
+        else:
+            keys = [k for k in self._all() if k['kind'] in (PERSON, TEAM)]
+
+        rows = []
+        for k in keys:
+            d = k['desc']
+            if k['kind'] == PERSON:
+                rows.append({'name': k['name'], 'kind': PERSON, 'who': d.get('who'), 'made': d.get('made'), 'public': d.get('public'),
+                             'public_fingerprint': d.get('public_fingerprint'), 'private': self._private_state(k)[0], 'path': k['path']})
+            else:
+                rows.append({'name': k['name'], 'kind': TEAM, 'team': d.get('team'), 'made': d.get('made'), 'state': d.get('state'),
+                             'fingerprint': d.get('fingerprint'), 'path': k['path'],
+                             'holders': [{'key': h.get('key'), 'who': h.get('who'), 'added': h.get('added'), 'by': h.get('by')} for h in d.get('holders') or []]})
+
+        if con:
+            print('cMeta info: I am %s' % (('%s (said by %s)' % (said, where)) if said else
+                                           'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
+            if not rows:
+                print('cMeta info: no key is kept on this machine (cx protection.key person <alias> makes a person\'s key)')
+            for row in rows:
+                if row['kind'] == PERSON:
+                    print('cMeta info: person  %s%s' % (row['name'], ('  - ' + row['who']) if row['who'] else ''))
+                    print('cMeta info:           public fingerprint %s; private half: %s' % (row['public_fingerprint'], row['private']))
+                    if arg1:
+                        print('cMeta info:           public: %s' % row['public'])
+                        print('cMeta info:           in %s' % row['path'])
+                else:
+                    print('cMeta info: team    %s%s' % (row['name'], ('  - ' + row['team']) if row['team'] else ''))
+                    print('cMeta info:           fingerprint %s; %d holder(s)%s' % (row['fingerprint'], len(row['holders']),
+                          '' if arg1 or not row['holders'] else ': ' + '; '.join(str(h['key']) for h in row['holders'])))
+                    if arg1:
+                        for h in row['holders']:
+                            print('cMeta info:           holder %s%s, since %s%s' % (h['key'], (' (%s)' % h['who']) if h['who'] else '', h['added'],
+                                                                              (', given by %s' % h['by']) if h['by'] else ''))
+                        print('cMeta info:           in %s' % row['path'])
+        return {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
+
+    ########################################################################################################
+    def selftest_(self, ctx, work = None, inside = None):
+        """The checks of keys kept as artifacts, on this machine, with every libsodium this Python reaches.
+
+        Everything happens in a throwaway cMeta home made for it (a new temporary folder, removed after; or
+        --work=<folder>, which is kept for a look at the files): persons' keys with and without a passphrase, a
+        team's key, give and take, who opens what, changed and exchanged copies, a file sealed with a team's key,
+        and that no command prints a key. Throwaway keys and made-up names only; the cMeta home in use is not
+        touched.
+
+        Args:
+            work (str): The folder for the throwaway home; it is kept.
+            inside (str): Used by the command itself: the throwaway home it runs in.
+        """
+        if not inside:
+            own = not work
+            work = os.path.abspath(work) if work else tempfile.mkdtemp(prefix = 'cmeta-protection-key-')
+            home = os.path.join(work, 'home')
+            if os.path.exists(home):
+                return _err('%s is there already: name a folder without a "home" in it' % home)
+            os.makedirs(home)
+
+            env = dict(os.environ)
+            for name in ('CMETA_HOME2', 'VIRTUAL_ENV', 'CONDA_PREFIX', IDENTITY_ENV, PASSPHRASE_ENV, 'CMETA_PROTECTION_KEY'):
+                env.pop(name, None)
+            env['CMETA_HOME'] = home
+            try:
+                rc = subprocess.run([sys.executable, '-m', 'cmeta', 'protection.key', 'selftest', '--inside=' + home],
+                                    env = env, stdin = subprocess.DEVNULL).returncode
+            finally:
+                if own:
+                    shutil.rmtree(work, ignore_errors = True)
+            if not own:
+                print('cMeta info: the throwaway home is kept in %s' % home)
+            if rc:
+                return _err('the checks of keys failed on this machine (the lines above say which)')
+            return {'return': 0}
+
+        home = os.path.abspath(inside)
+        if os.path.normcase(os.path.abspath(str(self.cm.home_path))) != os.path.normcase(home):
+            return _err('--inside is the command\'s own: this cMeta home is %s, not the throwaway one' % self.cm.home_path)
+
+        P, e = self._protection()
+        if e:
+            return e
+        results = []
+
+        def say(ok, text, detail = ''):
+            results.append(bool(ok))
+            print('%s  %s%s' % ('PASS' if ok else 'FAIL', text, ('  - ' + detail) if detail else ''), flush = True)
+
+        def call(category, command, arg1 = None, arg2 = None, **params):
+            request = dict(params, category = category, command = command, con = False)
+            if arg1 is not None:
+                request['arg1'] = arg1
+            if arg2 is not None:
+                request['arg2'] = arg2
+            return self.cm.access(request)
+
+        def keys(command, arg1 = None, arg2 = None, **params):
+            return call(CATEGORY, command, arg1, arg2, **params)
+
+        def ok(r):
+            return r.get('return') == 0
+
+        def why(*answers):
+            return '; '.join(str(r.get('error')) for r in answers if r.get('return'))
+
+        def cx(*words, env = None):
+            e2 = dict(os.environ)
+            e2.update(env or {})
+            try:
+                p = subprocess.run([sys.executable, '-m', 'cmeta'] + list(words), env = e2, stdin = subprocess.DEVNULL,
+                                   stdout = subprocess.PIPE, stderr = subprocess.STDOUT, timeout = 300)
+            except subprocess.TimeoutExpired:                 # a command that waits for someone: a failure, not a wait
+                return 124, 'FAILED: cx %s did not end in 300 s' % ' '.join(words)
+            return p.returncode, p.stdout.decode('utf-8', 'replace')
+
+        try:
+            found, rows = P.providers()
+        except P.Refused as x:
+            return _err('%s' % x)
+        import platform
+        print('system: %s, Python %s, %s' % (sys.platform, platform.python_version(), platform.machine()))
+        for r in rows:
+            if not r['works']:
+                print('note  %s is not here: %s' % (r['name'], r['detail'][:160]))
+        say(bool(found), 'a libsodium is found', '; '.join('%s = %s' % (s.name, s.detail) for s in found))
+        if not found:
+            self.cm.access({'category': PROTECTION, 'command': 'check', 'con': True})
+            return _err('keys need libsodium and this Python reaches none')
+
+        files = os.path.join(home, 'files')
+        os.makedirs(files, exist_ok = True)
+
+        def text_file(name, text):
+            p = os.path.join(files, name)
+            with open(p, 'w', encoding = 'utf-8', newline = '\n') as fh:
+                fh.write(text + '\n')
+            return p
+
+        forced = os.environ.get('CMETA_PROTECT_PROVIDER')
+        made_by_first = None
+        try:
+            for n, s in enumerate(found):
+                os.environ['CMETA_PROTECT_PROVIDER'] = s.name
+                t = '%s-' % s.name
+                ana, ben, guest, hr, hr2 = t + 'ana-key', t + 'ben-key', t + 'guest-key', t + 'team-hr-key', t + 'team-hr-again'
+                phrase = text_file(t + 'ana.phrase', 'a made-up phrase of %s' % s.name)
+                wrong = text_file(t + 'wrong.phrase', 'another made-up phrase')
+                vault = os.path.join(files, t + 'hr.vault')
+
+                # persons' keys
+                t0 = time.perf_counter()
+                r1 = keys('person', ana, who = 'Ana (made up)', passphrase_file = phrase)
+                d = _read_yaml(os.path.join(r1.get('path', ''), '_desc.yaml'))
+                private = os.path.join(r1.get('path', ''), str(d.get('private')))
+                say(ok(r1) and d.get('kind') == PERSON and d.get('private_sealed') == SEALED and os.path.isfile(private) and os.path.getsize(private) == 32 + 89 and
+                    len(_unb64(d.get('public'))) == 32,
+                    '%s: a person\'s key with a passphrase: a public half in clear, a private half of 121 sealed bytes' % s.name, why(r1) or '%.2f s' % (time.perf_counter() - t0))
+
+                r2 = keys('person', ben, who = 'Ben (made up)', no_passphrase = True)
+                d2 = _read_yaml(os.path.join(r2.get('path', ''), '_desc.yaml'))
+                say(ok(r2) and d2.get('private') == PLAIN_FILE and d2.get('private_sealed') == PLAIN, '%s: a person\'s key without a passphrase: a plain private half' % s.name, why(r2))
+
+                r3 = keys('person', guest, public = _b64(s.box_pair()[0]))
+                d3 = _read_yaml(os.path.join(r3.get('path', ''), '_desc.yaml'))
+                say(ok(r3) and 'private' not in d3 and len(os.listdir(r3.get('path', '.'))) == 2, '%s: a person known by the public half only' % s.name, why(r3))
+
+                r = keys('person', t + 'short', passphrase_file = text_file(t + 'short.phrase', 'short'))
+                left = keys('find', t + 'short').get('artifacts') or []
+                say(not ok(r) and not left, '%s: a new passphrase of 5 characters is refused and no artifact is left' % s.name)
+
+                # a team's key
+                r = keys('team', t + 'nobody')
+                say(not ok(r), '%s: a team\'s key that nobody would hold is refused' % s.name)
+
+                r4 = keys('team', hr, holders = [ana], team = 'HR (made up)', out = vault)
+                key = _first_line(vault) if os.path.isfile(vault) else ''
+                d4 = _read_yaml(os.path.join(r4.get('path', ''), '_desc.yaml'))
+                copy = _inside(r4.get('path', ''), (d4.get('holders') or [{}])[0].get('copy'))
+                say(ok(r4) and P.GENERATED.match(key) and d4.get('fingerprint') == P.fingerprint(key) and copy and os.path.getsize(copy) == 43 + 48,
+                    '%s: a team\'s key: a fingerprint, one copy of 91 bytes for its holder, the key itself in the vault\'s file' % s.name, why(r4))
+
+                everywhere = []
+                for root, _, names in os.walk(home):
+                    for name in names:
+                        p = os.path.join(root, name)
+                        if os.path.getsize(p) < 4000000:
+                            with open(p, 'rb') as fh:
+                                if key and key.encode() in fh.read():
+                                    everywhere.append(os.path.relpath(p, home))
+                say(everywhere == [os.path.relpath(vault, home)], '%s: the key is in no file of the home but the vault\'s' % s.name, '; '.join(everywhere))
+
+                # who opens it
+                got = {}
+                r5 = keys('open', hr, identity = ana, passphrase_file = phrase, into = got)
+                say(ok(r5) and got.get('key') == key and 'key' not in r5 and r5.get('fingerprint') == P.fingerprint(key),
+                    '%s: its holder opens it with their passphrase; the answer holds the fingerprint, not the key' % s.name, why(r5))
+                r = keys('open', hr, identity = ana, passphrase_file = wrong, into = {})
+                say(not ok(r), '%s: another passphrase is refused' % s.name)
+                r = keys('open', hr, identity = ben, into = {})
+                say(not ok(r) and 'holds no copy' in str(r.get('error')), '%s: a person who holds no copy is refused' % s.name)
+                r = keys('open', hr, into = {})
+                say(not ok(r) and ana in str(r.get('error')), '%s: without an identity nothing is guessed: the answer lists the keys to choose from' % s.name)
+                r = keys('open', hr, identity = ana)
+                say(not ok(r) and 'passphrase' in str(r.get('error')), '%s: without a console the passphrase is asked for by name, not waited for' % s.name)
+
+                os.environ[IDENTITY_ENV] = ana
+                r6 = keys('open', hr, passphrase_file = phrase, into = {})
+                del os.environ[IDENTITY_ENV]
+                rc = call('config', 'set', 'default', meta = {IDENTITY_KEY: ana})
+                r7 = keys('open', hr, passphrase_file = phrase, into = {})
+                st = keys('status')
+                call('config', 'set', 'default', meta = {IDENTITY_KEY: ''})
+                say(ok(r6) and ok(rc) and ok(r7) and st.get('identity') == ana, '%s: the identity from the variable, and from the default config' % s.name, why(r6, rc, r7))
+
+                # one passphrase, then no more: the private half handed back by the same process
+                got = {}
+                r8 = keys('open', ana, passphrase_file = phrase, into = got)
+                r9 = keys('open', hr, identity = ana, into = got)
+                say(ok(r8) and ok(r9) and got.get('key') == key and len(got.get('private') or b'') == 32,
+                    '%s: a private half opened once opens the team\'s key without the passphrase again' % s.name, why(r8, r9))
+                r = keys('open', hr, identity = ana, into = {'private': s.box_pair()[1]})
+                say(not ok(r), '%s: a private half of someone else, handed over, is refused' % s.name)
+
+                # give and take
+                r10 = keys('give', hr, ben, identity = ana, passphrase_file = phrase)
+                got = {}
+                r11 = keys('open', hr, identity = ben, into = got)
+                say(ok(r10) and ok(r11) and got.get('key') == key, '%s: given by its holder, the key opens for the new holder, who was asked nothing' % s.name, why(r10, r11))
+                r = keys('give', hr, guest, identity = guest)
+                say(not ok(r), '%s: a person who holds no copy cannot give the key' % s.name)
+                r12 = keys('give', hr, guest, identity = ben)
+                say(ok(r12) and len(_read_yaml(os.path.join(r4['path'], '_desc.yaml')).get('holders') or []) == 3,
+                    '%s: a copy for a person whose private half is elsewhere' % s.name, why(r12))
+
+                r13 = keys('take', hr, ben)
+                r = keys('open', hr, identity = ben, into = {})
+                r14 = keys('open', hr, identity = ana, passphrase_file = phrase, into = {})
+                say(ok(r13) and not ok(r) and ok(r14), '%s: taken away, the key no longer opens for that person; the others are not touched' % s.name, why(r13, r14))
+                keys('take', hr, guest)
+                r = keys('take', hr, ana)
+                r15 = keys('open', hr, identity = ana, passphrase_file = phrase, into = {})
+                say(not ok(r) and ok(r15), '%s: the last copy is not taken without --force' % s.name, why(r15))
+
+                # a file sealed with the team's key
+                plain = os.urandom(70000)
+                src, sealed, back = os.path.join(files, t + 'plain.bin'), os.path.join(files, t + 'plain.sealed'), os.path.join(files, t + 'plain.back')
+                with open(src, 'wb') as fh:
+                    fh.write(plain)
+                r16 = call(PROTECTION, 'encode', src, sealed, key = hr, identity = ana, passphrase_file = phrase)
+                r17 = call(PROTECTION, 'decode', sealed, back, key = hr, identity = ana, passphrase_file = phrase)
+                r = call(PROTECTION, 'decode', sealed, back + '2', key = hr, identity = ben)
+                with open(back, 'rb') as fh:
+                    same = fh.read() == plain
+                say(ok(r16) and ok(r17) and same and r16.get('fingerprint') == P.fingerprint(key) and not ok(r) and not os.path.exists(back + '2'),
+                    '%s: a file sealed with --key=<team key> opens for a holder and for nobody else' % s.name, why(r16, r17))
+                r18 = call(PROTECTION, 'decode', sealed, back + '3', key_file = vault)
+                say(ok(r18), '%s: the vault\'s copy of the key opens the same file without any person\'s key' % s.name, why(r18))
+
+                # copies that were changed or exchanged
+                other_vault = os.path.join(files, t + 'other.vault')
+                r19 = keys('team', t + 'team-other', holders = [ana], out = other_vault)
+                d19 = _read_yaml(os.path.join(r19.get('path', ''), '_desc.yaml'))
+                theirs = _inside(r19.get('path', ''), (d19.get('holders') or [{}])[0].get('copy'))
+                with open(copy, 'rb') as fh:
+                    kept = fh.read()
+                shutil.copyfile(theirs, copy)
+                r = keys('open', hr, identity = ana, passphrase_file = phrase, into = {})
+                swapped = not ok(r) and 'fingerprints differ' in str(r.get('error'))
+                with open(copy, 'wb') as fh:
+                    fh.write(kept[:-1] + bytes([kept[-1] ^ 1]))
+                r = keys('open', hr, identity = ana, passphrase_file = phrase, into = {})
+                changed = not ok(r)
+                with open(copy, 'wb') as fh:
+                    fh.write(kept)
+                say(swapped and changed and ok(keys('open', hr, identity = ana, passphrase_file = phrase, into = {})),
+                    '%s: a copy of another key in its place, and a changed copy, are noticed' % s.name)
+
+                # a key from a vault kept here again
+                r20 = keys('team', hr2, holders = [ben], key_file = vault)
+                got = {}
+                r21 = keys('open', hr2, identity = ben, into = got)
+                say(ok(r20) and ok(r21) and got.get('key') == key and r20.get('fingerprint') == P.fingerprint(key),
+                    '%s: a key taken from the vault\'s file is kept again, for other holders, with the same fingerprint' % s.name, why(r20, r21))
+
+                if made_by_first and made_by_first[0] != s.name:
+                    got = {}
+                    r = keys('open', made_by_first[1], identity = made_by_first[2], passphrase_file = made_by_first[3], into = got)
+                    say(ok(r) and got.get('key') == made_by_first[4], 'keys made through %s open through %s' % (made_by_first[0], s.name), why(r))
+                if made_by_first is None:
+                    made_by_first = (s.name, hr, ana, phrase, key)
+
+            # the commands as a person types them: nothing they print holds a key
+            os.environ.pop('CMETA_PROTECT_PROVIDER', None)
+            name, hr, ana, phrase, key = made_by_first
+            public = self._find(ana)[0]['desc']['public']
+            printed = ''
+            for words in (['protection.key', 'status'], ['protection.key', 'status', hr], ['protection.key', 'status', ana],
+                          ['protection.key', 'open', hr, '--identity=' + ana, '--passphrase_file=' + phrase],
+                          ['protection.key', 'open', hr, '--identity=' + ana, '--passphrase_file=' + phrase, '-j'],
+                          ['protection.key', 'open', ana, '--passphrase_file=' + phrase, '-j'],
+                          ['protection.key', 'list'], ['protection.key', 'find', hr]):
+                rc, out = cx(*words)
+                printed += out
+                if rc:
+                    printed += '\nFAILED: cx %s (exit %d)' % (' '.join(words), rc)
+            say('FAILED' not in printed and 'Traceback' not in printed and key not in printed and public in printed and
+                'opens here with' in printed and P.fingerprint(key) in printed,
+                'the commands typed by a person (status, open, also with -j, list, find) print fingerprints and public halves, never a key',
+                printed[-300:] if 'FAILED' in printed or 'Traceback' in printed else '')
+
+            rc, out = cx('protection.key', 'open', hr, '--identity=' + ana)
+            say(rc != 0 and 'passphrase' in out and 'Traceback' not in out, 'a typed command without a console does not wait for a passphrase: it says how to give one')
+
+            fake = text_file('not-a-library.bin', 'this is not a library')
+            rc, out = cx('protection.key', 'person', 'nobody-key', '--no_passphrase', env = {'CMETA_PROTECT_PROVIDER': 'ctypes', 'CMETA_LIBSODIUM': fake})
+            say(rc != 0 and 'Traceback' not in out and 'libsodium' in out and not (keys('find', 'nobody-key').get('artifacts') or []),
+                'without a libsodium a command says what gives one, makes nothing and does not crash')
+        finally:
+            if forced is None:
+                os.environ.pop('CMETA_PROTECT_PROVIDER', None)
+            else:
+                os.environ['CMETA_PROTECT_PROVIDER'] = forced
+            os.environ.pop(IDENTITY_ENV, None)
+
+        failed = results.count(False)
+        print('\n%d checks, %d failed (%s, through %s)' % (len(results), failed, sys.platform, ' and '.join(s.name for s in found)))
+        r = {'return': 0, 'checks': len(results), 'failed': failed, 'through': [s.name for s in found]}
+        if failed:
+            r.update({'return': 1, 'error': '%d of %d checks of keys failed on this machine' % (failed, len(results))})
+        return r

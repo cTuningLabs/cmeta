@@ -334,6 +334,10 @@ to be set.
   suits a project-local cMeta, and `pip install cmeta` inside a project virtual
   environment is perfectly good when cMeta *is* a dependency of that project.
 
+**Sealed files and keys** (`cx protection`, `cx protection.key`) need one more package: install
+`"cmeta[server,secure]"` instead of `"cmeta[server]"`, or see
+[docs/installation.md](docs/installation.md#sealed-files-and-keys-the-secure-extra).
+
 An interactive installer that assembles the commands for your OS, shell, and
 package manager lives at
 **[cTuning.ai/project/cmeta/cmeta.install](https://cTuning.ai/project/cmeta/cmeta.install/)**;

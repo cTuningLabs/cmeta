@@ -1,0 +1,90 @@
+# Facts of the category `protection` that a person asks about or that change with time: kept here, not in code.
+
+# The name of a sealed file: <the file's name><extension>. `.fpk` stands for "file protection by key" (decided on
+# 2026-12-02). The extension is this one line. `extensions_read` lists other names a sealed file may be known by, for
+# `decode` to work out the name of the file to make.
+extension: .fpk
+
+extensions_read: []
+
+# Where libsodium comes from, in the order it is looked for: the Python package, the library file a variable names,
+# the system's own library. `cx protection check` prints the entries that fit the system it runs on.
+#
+# A NEW release of a system that names its package otherwise gets a NEW entry (or a new line in `verified`): the
+# entries that are here stay. `verified` says what was really done, where and when.
+libsodium:
+
+  python_package:
+    name: pynacl
+    install: pip install pynacl
+    note: it carries libsodium inside - no compiler, no administrator; the extra cmeta[secure] installs the same
+      package. Ready packages exist for Python 3.9 to 3.15
+      and for free-threaded 3.14 on Windows, Linux and macOS; none for free-threaded 3.13 and 3.15, where pip then
+      fails (2026-12-01) and the system's own library is the way.
+    verified:
+      - {what: 'PyNaCl 1.6.2, Python 3.14, Windows 11', date: '2026-12-01'}
+
+  variable:
+    name: CMETA_LIBSODIUM
+    note: the file of a libsodium library (libsodium.dll, libsodium.so.NN, libsodium.dylib), for a library that
+      the system does not find by itself
+
+  # The names a libsodium library has on Linux, the newest first. Where Python's own search finds none (it needs
+  # ldconfig or a compiler: Alpine, or a Python that is not the system's own), the library is asked for by these
+  # names and the system's loader finds it. A NEW major version of the library gets its name added in front.
+  library_names: [libsodium.so.26, libsodium.so.23, libsodium.so]
+
+  system:
+
+    - when: {os: linux, like: [debian, ubuntu]}
+      install: sudo apt install libsodium23
+      note: the number belongs to the library's version in a release - "apt-cache search libsodium" shows the
+        one a release has
+      verified:
+        - {what: 'Debian 12 and 13, Ubuntu 24.04 and 26.04 (containers): libsodium 1.0.18, found by ctypes', date: '2026-12-01'}
+        - {what: 'Ubuntu 18.04, 20.04, 22.04, 24.04, 26.04 and Debian 11, 12, 13 (containers, a Python that uv
+            brings): sealed files and keys pass through it. Ubuntu 16.04 has libsodium18 (1.0.8): said to be too
+            old and passed over, PyNaCl works there', date: '2026-12-02'}
+
+    - when: {os: linux, like: [fedora, rhel, centos]}
+      install: sudo dnf install libsodium
+      note: on RHEL, Rocky Linux and AlmaLinux the package is in EPEL - "sudo dnf install epel-release" first
+      verified:
+        - {what: 'Fedora 44 (a container): libsodium 1.0.22, found by ctypes', date: '2026-12-01'}
+        - {what: 'Fedora 42 and 44, Rocky Linux 8 and 9 (with EPEL), Amazon Linux 2023 (containers, a Python that uv
+            brings): sealed files and keys pass through it', date: '2026-12-02'}
+
+    - when: {os: linux, like: [alpine]}
+      install: apk add libsodium
+      verified:
+        - {what: 'Alpine 3.24 (a container): libsodium 1.0.22, found by ctypes', date: '2026-12-01'}
+        - {what: 'Alpine 3.18 and 3.24 (containers) with a Python that is not Alpine''s own: Python''s search finds
+            nothing there, the library is found by its name (library_names above); sealed files and keys pass',
+           date: '2026-12-02'}
+
+    - when: {os: linux, like: [suse, opensuse]}
+      install: sudo zypper install libsodium26
+      note: openSUSE Leap 15 names the package libsodium23
+      verified:
+        - {what: 'openSUSE Tumbleweed (a container): libsodium 1.0.22, found by ctypes', date: '2026-12-01'}
+        - {what: 'openSUSE Leap 15.6 (libsodium23) and Tumbleweed (libsodium26), containers, a Python that uv brings:
+            sealed files and keys pass through it', date: '2026-12-02'}
+
+    - when: {os: linux, like: [arch]}
+      install: sudo pacman -S libsodium
+      verified:
+        - {what: 'Arch (a container): the package installs; the lookup by ctypes was not tried', date: '2026-12-01'}
+        - {what: 'Arch (a container, a Python that uv brings): found by ctypes; sealed files and keys pass',
+           date: '2026-12-02'}
+
+    - when: {os: macos}
+      install: brew install libsodium
+      verified:
+        - {what: 'macOS on Apple silicon: Homebrew''s library in /opt/homebrew/lib, found without the variable', date: '2026-11-30'}
+
+    - when: {os: windows}
+      install: cx tool setup lib-sodium
+      note: the tool of cmeta-aops fetches the library's own build, without an administrator; then set
+        CMETA_LIBSODIUM to its libsodium.dll
+      verified:
+        - {what: 'Windows 11: libsodium 1.0.22 of the tool''s cache entry, named in the variable', date: '2026-12-01'}

@@ -278,13 +278,37 @@ Both modes use the same categories, artifacts and commands.
 | `pip install cmeta` | Serial use — the `cx` / `cmeta` CLI and the `CMeta` Python class. |
 | `pip install "cmeta[server]"` | The above **plus** FastAPI, uvicorn, jinja2, starlette and itsdangerous — needed to *host* an async app such as the shipped `cserver`. |
 | `pip install "cmeta[dev]"` | pytest, pytest-cov, flake8 for working on cMeta itself. |
-| `pip install "cmeta[all]"` | dev + async + server. |
+| `pip install "cmeta[secure]"` | PyNaCl (libsodium inside), for sealed files and keys: `cx protection`, `cx protection.key`. Extras combine: `"cmeta[server,secure]"`. |
+| `pip install "cmeta[all]"` | dev + async + server (not `secure`: see below). |
 
 The async class `CMetaAsync` needs **no extra** — it is built on `asyncio` and
 `concurrent.futures` from the standard library, so the base install is enough
 to `await cm.access(...)`. The `[server]` extra is only about the web stack you
 run it in. (There is also an `[async]` extra; it is intentionally empty and
 exists so `cmeta[server]` can reference it.)
+
+### Sealed files and keys: the `secure` extra
+
+The categories `protection` and `protection.key` seal a file with a key and keep keys as artifacts
+(a key per person, a team's key held by its members). They need libsodium, which nothing else in
+cMeta needs:
+
+```bash
+uv tool install --with pip "cmeta[server,secure]"            # a new installation
+uv tool install --force --with pip "cmeta[server,secure]"    # add it to one made with uv tool
+pip install "cmeta[secure]"                                  # in a virtual environment (or: pip install pynacl)
+
+cx protection check                                          # which libsodium this Python reaches, or what gives one
+```
+
+- The extra brings PyNaCl, which carries libsodium inside: no compiler, no administrator.
+- It is not part of `cmeta[all]`. PyNaCl has no ready package for free-threaded Python 3.13 and
+  3.15, and there pip would fail as a whole.
+- Without PyNaCl the system's own libsodium is used: `sudo apt install libsodium23`,
+  `sudo dnf install libsodium` (from EPEL on RHEL, Rocky Linux and AlmaLinux), `apk add libsodium`,
+  `brew install libsodium`. `cx protection check` prints the line for the system it runs on. On
+  Windows the variable `CMETA_LIBSODIUM` names a `libsodium.dll`.
+- Without any libsodium, cMeta works as before; only sealed files stay closed.
 
 cMeta is designed for **concurrent use**: several processes may share one
 `<CMETA_HOME>`, with file locks and atomic writes protecting the index and the
