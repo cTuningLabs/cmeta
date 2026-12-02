@@ -699,10 +699,10 @@ def read_hidden(
         out.flush()
 
     if getch is None:
-        if not (hasattr(sys.stdin, 'isatty') and sys.stdin.isatty()):
-            # No console (a pipe, a file): a line, nothing shown
+        if not console_input():
+            # No console (a pipe, a file, the null device): a line, nothing shown
             show(prompt)
-            line = sys.stdin.readline()
+            line = sys.stdin.readline() if sys.stdin is not None else ''
             if line == '':
                 show('\n')
                 raise EOFError('the input ended before a line')
@@ -750,6 +750,35 @@ def read_hidden(
                 show(mask)
     show('\n')
     return ''.join(chars)
+
+
+def console_input():
+    """
+        Whether a person can be asked at the console: the standard input is a console - not a pipe, a file or
+        the null device. On Windows the null device answers isatty() with True (it is a character device), so
+        there the console itself is asked (GetConsoleMode): a command started with its input closed is never
+        left waiting for a key that nobody types.
+
+        Returns:
+            bool: True when the standard input is a console.
+    """
+    import sys
+
+    try:
+        if sys.stdin is None or not sys.stdin.isatty():
+            return False
+        if os.name != 'nt':
+            return True
+
+        import ctypes
+        import msvcrt
+
+        mode = ctypes.c_ulong()
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+
+    except (OSError, ValueError, AttributeError, ImportError):
+        return False
 
 
 def _console_reader():

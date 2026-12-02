@@ -68,6 +68,13 @@ server = [
     "cmeta[async]",
 ]
 
+# Sealed files (the category `protection`): PyNaCl carries libsodium inside, so nothing else is installed. It is not
+# part of `all`: PyNaCl has no ready package for free-threaded Python 3.13 and 3.15 (2026-12-01), where pip would then
+# fail as a whole; there the system's own libsodium is used through ctypes ("cx protection check" says how).
+secure = [
+    "pynacl",
+]
+
 all = ["cmeta[dev,async,server]"]
 
 

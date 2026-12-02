@@ -2,6 +2,52 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.46.0
+- **Files sealed with a key: the category `protection`, and the extra `cmeta[secure]`.** A file is sealed into a
+  file nobody reads without the key, and opened again: `cx protection newkey --out=my.key`,
+  `cx protection encode notes.txt --key_file=my.key` (it makes `notes.txt.fpk` - file protection by key; the file itself stays),
+  `cx protection decode notes.txt.fpk --key_file=my.key`, `cx protection info notes.txt.fpk` (what a sealed
+  file says of itself, without a key). A key is generated - 256 random bits as 43 characters - and comes from a
+  file, from the variable `CMETA_PROTECTION_KEY` or from a hidden prompt, never from the command line; what may be
+  said of a key is its fingerprint. A sealed file is 89 bytes longer than its content, is sealed and opened one
+  chunk at a time whatever its size, and can be bound to a place (`--place`). Another key, a changed byte, a cut
+  file, another place and an output that is there already are refused, and a refusal leaves what was there as it
+  was. It needs libsodium, which cMeta itself does not: `pip install "cmeta[secure]"` brings PyNaCl (libsodium
+  inside; no compiler, no administrator), else the system's own libsodium is used through `ctypes`
+  (`CMETA_LIBSODIUM` names a library file). Where neither is there, `cx protection check` ends with 1 and says what
+  gives one on that system, `info` still reads a header, and nothing else in cMeta is affected. The extra is not part
+  of `cmeta[all]`: PyNaCl has no ready package for free-threaded Python 3.13 and 3.15. `cx protection selftest`
+  checks the format on a machine with every libsodium it reaches. On Linux a library that Python's own search
+  does not find (Alpine with a Python that is not the system's own) is asked for by its name, and a library older
+  than 1.0.14 is said to be too old and passed over. The first piece of protected repositories: repositories whose
+  files are sealed are not there yet.
+- **Keys kept as artifacts: the category `protection.key`.** A person's key is a pair of halves
+  (`cx protection.key person my-key`): the public half, no secret, in the artifact's `_desc.yaml`; the private half
+  a file of the artifact, sealed by a passphrase at the cost of a typed password, or a plain file with
+  `--no_passphrase` for a machine of one's own; `--public=<half>` keeps only the public half of a person whose
+  private half is elsewhere. A team's key (`cx protection.key team <alias> --holders+=<person key>`) is a generated
+  key written nowhere in clear: the artifact keeps its fingerprint and one copy per holder, sealed for that
+  holder's public half (91 bytes); `--out=<file>` also writes the key for a vault and `--key_file=<file>` takes one
+  back from there. `give` makes a copy for one more holder and needs the key of someone who holds it; `take`
+  deletes a holder's copy. `cx protection encode / decode --key=<team key>` seal and open a file with it. Who I am
+  is said, never guessed: `--identity`, the variable `CMETA_PROTECTION_IDENTITY`, or `protection_identity` of the
+  default config. A passphrase comes from a file, a variable or a hidden prompt, never from the command line. No
+  command prints a key and no answer holds one: code of the same process hands over a dictionary (`into`) and
+  finds the key in it. `cx protection.key identity <person key>` (or `--default` when a person's key is made) says
+  once which key is mine on a machine. `cx protection.key selftest` runs its checks in a throwaway cMeta home. The
+  guide is `docs/protection.md`.
+- **Python 3.15 for a machine without a Python.** `docs/installation.md` and the README name the range
+  `--python ">=3.9,<3.16"`: every compiled dependency of `cmeta[server]` has ready packages for 3.15 now (PyYAML
+  had none in October 2026, which is why the range stopped below it).
+- **A place is for a generated key only.** The salt of a file sealed for a place is worked out from the key; with a
+  typed password it would let a guess be checked at once, without the cost that guards a password. Sealing with a
+  typed password and a place is now refused (`cx protection encode` never did it: it takes generated keys only).
+- **A hidden prompt no longer waits when a command's input is closed (Windows).** `utils.sys.read_hidden` took the
+  null device for a console, because Windows answers `isatty()` with True for it, and waited for a key that nobody
+  types - a command started by a program with its input closed never ended. The new `utils.sys.console_input()`
+  asks the console itself on Windows; `read_hidden` and the two protection categories use it. Linux and macOS
+  behave as before.
+
 ## 0.45.7
 - **One UID names one artifact, at every kind of index run.** Two folders with the same UID - a folder copied by
   hand, a file sync that brought back an artifact that had been moved to another repository, two repositories that

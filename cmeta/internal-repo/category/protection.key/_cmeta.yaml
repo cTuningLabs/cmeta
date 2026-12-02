@@ -1,0 +1,26 @@
+artifact: 26da69567c10456c
+category: category,dd9ea50e7f76467f
+tags:
+  - protection
+  - security
+  - keys
+authors: Grigori Fursin
+creation_timestamp: '2026-12-02T12:30:00.000000+00:00'
+generator:
+  method: agent
+  agent: Claude Code 2.1.332
+  via: cmeta 0.45.7
+  by: Grigori Fursin
+last_api_version: 1
+base_category_default_api_versions:
+  '1': 1
+name: Protection keys - a person's key, a team's key
+desc: 'The keys of protected files, kept as artifacts: a person''s key (a public half that is no secret, a private
+  half sealed by a passphrase or kept as a plain file on a machine of one''s own) and a team''s key (written nowhere
+  in clear: one copy per holder, sealed for that holder''s public half). cx protection.key person / team / give /
+  take / open / status / selftest; cx protection encode and decode take --key=<team key>. No command prints a key.'
+uses_categories:
+  protection: protection,f879b85c86694178
+cref_view:
+  text:
+  - README.md

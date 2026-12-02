@@ -1,7 +1,7 @@
-API Reference (v0.45.7)
+API Reference (v0.46.0)
 =======================
 
-This section contains the complete API reference for cMeta v0.45.7.
+This section contains the complete API reference for cMeta v0.46.0.
 
 .. toctree::
    :maxdepth: 2

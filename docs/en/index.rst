@@ -1,11 +1,11 @@
 cMeta Documentation
 ===================
 
-Welcome to cMeta v0.45.7 documentation!
+Welcome to cMeta v0.46.0 documentation!
 
 .. toctree::
    :maxdepth: 2
-   :caption: cMeta v0.45.7 Contents:
+   :caption: cMeta v0.46.0 Contents:
 
    home
 
@@ -23,6 +23,7 @@ Welcome to cMeta v0.45.7 documentation!
    guides/async-and-concurrency
    guides/configuration
    guides/sensitivity
+   guides/protection
    guides/cplatform
    guides/history
    guides/known-issues

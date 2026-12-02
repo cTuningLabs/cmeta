@@ -1,0 +1,29 @@
+# Facts of the category `protection.key` that a person asks about: kept here, not in code.
+
+# The kinds of key an artifact of this category is, by the `kind:` of its own _desc.yaml.
+kinds:
+
+  person:
+    what: a pair of halves that belongs to one person (or to one program, such as a site)
+    files: _desc.yaml with the public half; the private half as a file of the artifact, when it is on this machine
+    private_sealed:
+      passphrase: private.locked - sealed at the cost of a typed password (Argon2id, 3 passes over 256 MB), with a
+        random salt; the same form as every sealed file, another name because it is not sealed by a generated key
+      none: a plain file (private.open) that only its owner should read - a machine of one's own
+
+  team:
+    what: a generated key that seals files, held by several people
+    files: _desc.yaml with the fingerprint and the holders; copies/<holder>.box, the key sealed for that holder's
+      public half (the key's 43 characters and 48 bytes)
+
+# The config key this category reads (shown by the page of all config keys and by the settings page).
+configs:
+  default:
+    keys:
+      protection_identity:
+        desc: the person's key that says who I am on this machine (cx protection.key identity <key> sets it) - the
+          artifact of protection.key (alias, UID or
+          alias,UID) whose private half opens the teams' keys I hold a copy of; --identity on a command and the
+          variable CMETA_PROTECTION_IDENTITY come before it; unset = a command that needs it stops and lists the
+          person's keys of this machine
+        example: my-key,0123456789abcdef

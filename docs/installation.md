@@ -71,14 +71,15 @@ Drop the extra (`uv tool install --with pip cmeta`) if you will never run the
 web app.
 
 **Which Python.** uv uses a Python that is already on the machine; on a machine
-without one it downloads its newest. That is 3.15 today, and not every
-dependency of cMeta ships wheels for 3.15 yet (PyYAML does not), so the install
-would have to compile it and fails without a C compiler. Until they all do, ask
-for an earlier one on such a machine &mdash; the website installer does so by
-default:
+without one it downloads its newest. cMeta supports Python 3.9 to 3.15, and
+every dependency ships ready packages for them. A newer Python comes out before
+the packages for it do: the install would then have to compile them and fails
+without a C compiler (so it was with 3.15 and PyYAML in October 2026). So on a
+machine without a Python, name the range cMeta was checked with &mdash; the
+website installer does so by default:
 
 ```bash
-uv tool install --with pip --python ">=3.9,<3.15" "cmeta[server]"
+uv tool install --with pip --python ">=3.9,<3.16" "cmeta[server]"
 ```
 
 Quote the extra. In `zsh` &mdash; the default shell on macOS &mdash; square
@@ -110,7 +111,7 @@ For when cMeta is a dependency of one project, and its repositories should live
 and die with that project:
 
 ```bash
-uv venv cmeta-env                        # no Python on the machine: uv venv --python ">=3.9,<3.15" cmeta-env (see Option 1)
+uv venv cmeta-env                        # no Python on the machine: uv venv --python ">=3.9,<3.16" cmeta-env (see Option 1)
 source cmeta-env/bin/activate            # Windows: cmeta-env\Scripts\activate.bat
 uv pip install cmeta
 cx --version
@@ -174,8 +175,8 @@ repositories) into these commands.
 **A specific version**, to pin or to go back:
 
 ```bash
-uv tool install --force --with pip "cmeta[server]==0.45.7"
-pip install "cmeta==0.45.7"
+uv tool install --force --with pip "cmeta[server]==0.46.0"
+pip install "cmeta==0.46.0"
 ```
 
 **Moving an install from git to PyPI** (or back) is a reinstall from the other
@@ -278,13 +279,37 @@ Both modes use the same categories, artifacts and commands.
 | `pip install cmeta` | Serial use — the `cx` / `cmeta` CLI and the `CMeta` Python class. |
 | `pip install "cmeta[server]"` | The above **plus** FastAPI, uvicorn, jinja2, starlette and itsdangerous — needed to *host* an async app such as the shipped `cserver`. |
 | `pip install "cmeta[dev]"` | pytest, pytest-cov, flake8 for working on cMeta itself. |
-| `pip install "cmeta[all]"` | dev + async + server. |
+| `pip install "cmeta[secure]"` | PyNaCl (libsodium inside), for sealed files and keys: `cx protection`, `cx protection.key`. Extras combine: `"cmeta[server,secure]"`. |
+| `pip install "cmeta[all]"` | dev + async + server (not `secure`: see below). |
 
 The async class `CMetaAsync` needs **no extra** — it is built on `asyncio` and
 `concurrent.futures` from the standard library, so the base install is enough
 to `await cm.access(...)`. The `[server]` extra is only about the web stack you
 run it in. (There is also an `[async]` extra; it is intentionally empty and
 exists so `cmeta[server]` can reference it.)
+
+### Sealed files and keys: the `secure` extra
+
+The categories `protection` and `protection.key` seal a file with a key and keep keys as artifacts
+(a key per person, a team's key held by its members). They need libsodium, which nothing else in
+cMeta needs:
+
+```bash
+uv tool install --with pip "cmeta[server,secure]"            # a new installation
+uv tool install --force --with pip "cmeta[server,secure]"    # add it to one made with uv tool
+pip install "cmeta[secure]"                                  # in a virtual environment (or: pip install pynacl)
+
+cx protection check                                          # which libsodium this Python reaches, or what gives one
+```
+
+- The extra brings PyNaCl, which carries libsodium inside: no compiler, no administrator.
+- It is not part of `cmeta[all]`. PyNaCl has no ready package for free-threaded Python 3.13 and
+  3.15, and there pip would fail as a whole.
+- Without PyNaCl the system's own libsodium is used: `sudo apt install libsodium23`,
+  `sudo dnf install libsodium` (from EPEL on RHEL, Rocky Linux and AlmaLinux), `apk add libsodium`,
+  `brew install libsodium`. `cx protection check` prints the line for the system it runs on. On
+  Windows the variable `CMETA_LIBSODIUM` names a `libsodium.dll`.
+- Without any libsodium, cMeta works as before; only sealed files stay closed.
 
 cMeta is designed for **concurrent use**: several processes may share one
 `<CMETA_HOME>`, with file locks and atomic writes protecting the index and the

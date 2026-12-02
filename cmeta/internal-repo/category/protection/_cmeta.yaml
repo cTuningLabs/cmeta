@@ -1,0 +1,25 @@
+artifact: f879b85c86694178
+category: category,dd9ea50e7f76467f
+tags:
+  - protection
+  - security
+  - files
+authors: Grigori Fursin
+creation_timestamp: '2026-12-01T20:06:49.077137+00:00'
+generator:
+  method: agent
+  agent: Claude Code 2.1.332
+  via: cmeta 0.45.7
+  by: Grigori Fursin
+last_api_version: 1
+base_category_default_api_versions:
+  '1': 1
+skip_base_category_commands: true
+name: Protection - files sealed with a key
+desc: 'A file sealed with a key into a file nobody reads without that key, and opened again (cx protection encode /
+  decode / info), a new key (newkey), what this machine has for it (check) and the checks of the format (selftest).
+  libsodium comes from PyNaCl or from the system''s library; without one, cMeta works as before and only sealed
+  files stay closed. This category keeps no artifacts: commands only.'
+cref_view:
+  text:
+  - README.md
