@@ -10,6 +10,7 @@ protection.key - the keys of protected files, kept as artifacts (README.md). The
     cx protection.key take <team key> <person key>             a holder's copy removed
     cx protection.key open <key>                               does it open here? The key itself is never shown
     cx protection.key status [<key>]                           what a key is, who holds it, which person I am here
+    cx protection.key identity [<person key>]                  say which person's key is mine on this machine
     cx protection.key selftest                                 the checks, with throwaway keys in a throwaway cMeta home
 
     cx protection encode <file> --key=<team key>               a file sealed with a team's key
@@ -409,7 +410,7 @@ class Category(InitCategory):
 
     ########################################################################################################
     def person_(self, ctx, arg1 = None, who = None, no_passphrase = False, public = None, passphrase_file = None, passphrase_env = None,
-                tags = None):
+                tags = None, default = False):
         """A person's key: a new pair of halves, kept as an artifact.
 
         The public half goes into the artifact's _desc.yaml and is no secret. The private half is sealed by a
@@ -428,10 +429,13 @@ class Category(InitCategory):
             passphrase_file (str): A file whose first line is the new passphrase.
             passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
             tags (str): More tags for the artifact.
+            default (bool): Also make it the key that says who I am on this machine (cx protection.key identity).
         """
         con = _control(ctx).get('con', False)
         if not arg1:
             return _err('which name? cx protection.key person <alias>')
+        if default and public:
+            return _err('--default is for a key whose private half is on this machine; --public keeps the public half only')
 
         P, sodium, e = self._sodium(ctx)
         if e:
@@ -488,8 +492,17 @@ class Category(InitCategory):
             else:
                 print('cMeta info:   private half: %s, a plain file - whoever reads it opens what this person may open.' % secret_name)
                 print('cMeta info:   Keep it on a machine of your own, in a repository that is copied nowhere.')
+
+        mine = False
+        if default:
+            r = self.identity_(ctx, name)
+            if r['return'] > 0:
+                return r
+            mine = True
+        elif con and secret_name and not self._identity_name()[0]:
+            print('cMeta info:   To make it the key that says who you are on this machine: cx protection.key identity "%s"' % name)
         return {'return': 0, 'name': name, 'path': path, 'kind': PERSON, 'public': desc['public'],
-                'public_fingerprint': desc['public_fingerprint'], 'private_sealed': desc.get('private_sealed')}
+                'public_fingerprint': desc['public_fingerprint'], 'private_sealed': desc.get('private_sealed'), 'identity': mine}
 
     ########################################################################################################
     def team_(self, ctx, arg1 = None, holders = None, team = None, key_file = None, out = None, tags = None):
@@ -735,6 +748,45 @@ class Category(InitCategory):
         return {'return': 0, 'name': key['name'], 'kind': TEAM, 'opens': True, 'fingerprint': key['desc']['fingerprint'], 'identity': me['name']}
 
     ########################################################################################################
+    def identity_(self, ctx, arg1 = None):
+        """Say which person's key is mine on this machine, or show what is said now.
+
+        With a person's key whose private half is here, it is written as protection_identity into the default
+        config of this cMeta home (cx config set default --meta.protection_identity=<key>): commands that open a
+        team's key then need no --identity. The variable CMETA_PROTECTION_IDENTITY and --identity on a command
+        still come first. Without a key, it prints who I am and where that is said.
+
+        Args:
+            arg1 (str): The person's key to make mine (default: only show).
+        """
+        con = _control(ctx).get('con', False)
+
+        if not arg1:
+            said, where = self._identity_name()
+            if con:
+                print('cMeta info: I am %s' % (('%s (said by %s)' % (said, where)) if said else
+                                               'nobody yet: cx protection.key identity <person key> says it for this machine'))
+            return {'return': 0, 'identity': said or None, 'identity_from': where or None}
+
+        person, e = self._find(arg1, PERSON)
+        if e:
+            return e
+        words, path = self._private_state(person)
+        if not path:
+            return _err('the private half of %s is %s: it cannot say who I am here' % (person['name'], words))
+
+        r = self.cm.access({'category': 'config,%s' % self.cm.cfg['category_config_uid'], 'command': 'set',
+                            'arg1': self.cm.cfg['default_config_name'], 'meta': {IDENTITY_KEY: person['name']}, 'con': False})
+        if r['return'] > 0:
+            return r
+
+        if con:
+            print('cMeta info: on this machine I am %s (protection_identity of the default config)' % person['name'])
+            if (os.environ.get(IDENTITY_ENV) or '').strip():
+                print('cMeta warning: the variable %s is set in this shell and comes first' % IDENTITY_ENV)
+        return {'return': 0, 'identity': person['name'], 'identity_from': 'the key %s of the default config' % IDENTITY_KEY}
+
+    ########################################################################################################
     def status_(self, ctx, arg1 = None):
         """What the keys of this machine are: their kind, who holds a team's key, which person I am here.
 
@@ -965,6 +1017,14 @@ class Category(InitCategory):
                 st = keys('status')
                 call('config', 'set', 'default', meta = {IDENTITY_KEY: ''})
                 say(ok(r6) and ok(rc) and ok(r7) and st.get('identity') == ana, '%s: the identity from the variable, and from the default config' % s.name, why(r6, rc, r7))
+
+                ri = keys('identity', ben)
+                rj = keys('open', hr, into = {})
+                rk = keys('identity', guest)
+                rl = keys('identity')
+                call('config', 'set', 'default', meta = {IDENTITY_KEY: ''})
+                say(ok(ri) and not ok(rj) and 'holds no copy' in str(rj.get('error')) and not ok(rk) and rl.get('identity', '').startswith(ben),
+                    '%s: identity makes a key mine for this home; a key without its private half is refused for it' % s.name, why(ri, rl))
 
                 # one passphrase, then no more: the private half handed back by the same process
                 got = {}

@@ -33,7 +33,12 @@ All notable changes to cMeta are documented here, newest first.
   is said, never guessed: `--identity`, the variable `CMETA_PROTECTION_IDENTITY`, or `protection_identity` of the
   default config. A passphrase comes from a file, a variable or a hidden prompt, never from the command line. No
   command prints a key and no answer holds one: code of the same process hands over a dictionary (`into`) and
-  finds the key in it. `cx protection.key selftest` runs its checks in a throwaway cMeta home.
+  finds the key in it. `cx protection.key identity <person key>` (or `--default` when a person's key is made) says
+  once which key is mine on a machine. `cx protection.key selftest` runs its checks in a throwaway cMeta home. The
+  guide is `docs/protection.md`.
+- **Python 3.15 for a machine without a Python.** `docs/installation.md` and the README name the range
+  `--python ">=3.9,<3.16"`: every compiled dependency of `cmeta[server]` has ready packages for 3.15 now (PyYAML
+  had none in October 2026, which is why the range stopped below it).
 - **A place is for a generated key only.** The salt of a file sealed for a place is worked out from the key; with a
   typed password it would let a guess be checked at once, without the cost that guards a password. Sealing with a
   typed password and a place is now refused (`cx protection encode` never did it: it takes generated keys only).

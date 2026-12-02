@@ -21,7 +21,8 @@ configs:
   default:
     keys:
       protection_identity:
-        desc: the person's key that says who I am on this machine - the artifact of protection.key (alias, UID or
+        desc: the person's key that says who I am on this machine (cx protection.key identity <key> sets it) - the
+          artifact of protection.key (alias, UID or
           alias,UID) whose private half opens the teams' keys I hold a copy of; --identity on a command and the
           variable CMETA_PROTECTION_IDENTITY come before it; unset = a command that needs it stops and lists the
           person's keys of this machine

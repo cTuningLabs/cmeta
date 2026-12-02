@@ -208,6 +208,39 @@ def test_the_passphrase_its_sources_and_a_closed_input(team):
     assert team.call(KEYS, 'find', 'short-key').get('artifacts', []) == []
 
 
+def test_identity_makes_a_key_mine_on_this_machine(team):
+    rc, out = team.cx('protection.key', 'identity')
+    assert rc == 0 and 'nobody yet' in out
+
+    rc, out = team.cx('protection.key', 'identity', 'ben-key')
+    assert rc == 0 and 'on this machine I am ben-key,' in out, out
+    rc, out = team.cx('protection.key', 'open', 'example-team-key')
+    assert rc != 0 and 'ben-key' in out and 'holds no copy' in out                 # the identity is taken from the config
+
+    rc, out = team.cx('protection.key', 'identity', 'ana-key')
+    assert rc == 0, out
+    rc, out = team.cx('protection.key', 'open', 'example-team-key', '--passphrase_file=' + team.phrase)
+    assert rc == 0 and 'opens here with ana-key,' in out, out
+    rc, out = team.cx('protection.key', 'identity')
+    assert rc == 0 and 'I am ana-key,' in out and 'default config' in out
+
+    # only a person's key whose private half is here can say who I am
+    rc, out = team.cx('protection.key', 'identity', 'example-team-key')
+    assert rc != 0 and "a person's key is needed" in out
+    public = team.desc('ben-key')[1]['public']
+    assert team.cx('protection.key', 'person', 'seen-from-here', '--public=' + public)[0] == 0
+    rc, out = team.cx('protection.key', 'identity', 'seen-from-here')
+    assert rc != 0 and 'not on this machine' in out
+    rc, out = team.cx('protection.key', 'person', 'half-only', '--public=' + public, '--default')
+    assert rc != 0 and '--default' in out
+
+    # at creation
+    rc, out = team.cx('protection.key', 'person', 'dan-key', '--no_passphrase', '--default')
+    assert rc == 0 and 'on this machine I am dan-key,' in out, out
+    rc, out = team.cx('protection.key', 'status')
+    assert 'I am dan-key,' in out
+
+
 ############################################################ halves that are elsewhere, keys from a vault, names
 def test_a_person_known_by_the_public_half_and_a_key_from_a_vault(team):
     public = team.desc('ben-key')[1]['public']

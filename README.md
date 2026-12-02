@@ -51,7 +51,7 @@ curl -fLo uv-install.sh https://astral.sh/uv/install.sh   # uv, if you have none
 sh uv-install.sh
 . "$HOME/.local/bin/env"                           # put uv on PATH in this shell
 uv tool install "cmeta[server]"                    # cx / cmeta / cserver on PATH, in their own environment
-                                                   # (no Python on the machine? add --python ">=3.9,<3.15": see docs/installation.md)
+                                                   # (no Python on the machine? add --python ">=3.9,<3.16": see docs/installation.md)
 
 cx --version                                       # the engine version and its home folder, ~/CMETA
 cx repo get ctuninglabs@cmeta-aops                 # pull the reusable automations from GitHub
@@ -376,6 +376,7 @@ a summary of it.
 | [Error handling](docs/error-handling.md) | The return-dict contract, soft errors (code 16), raising errors, and debugging with `fail_on_error` in an IDE. |
 | [Async & concurrency](docs/async-and-concurrency.md) | `CMeta` vs `CMetaAsync`, parallel calls, FastAPI, and the safety guards for a shared `<CMETA_HOME>`. |
 | [Working with configs](docs/configuration.md) | The `config` category and how categories and apps read their settings. |
+| [Protected files and keys](docs/protection.md) | Files sealed with a key, a key per person, a team's key held by its members: `cx protection`, `cx protection.key`, the extra `cmeta[secure]`. |
 | [Sensitivity and access](docs/sensitivity.md) | **cMeta for organisations**: labels on repositories, a record per person, the scope a server passes per request, `cx repo scope`. |
 | [cTuning.ai platform](docs/cplatform.md) | Connecting cMeta to the hosted platform API. |
 | [History & background](docs/history.md) | Lineage (CK → CM/CMX → cMeta), related publications, how to cite. |

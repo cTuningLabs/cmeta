@@ -8,19 +8,15 @@ It needs libsodium, as `protection` does (`cx protection check` says what this m
 ## Try it
 
 ```
-cx protection.key person my-key --who="Me"                  a passphrase is asked twice
+cx protection.key person my-key --who="Me" --default        a passphrase is asked twice; --default: this key is me here
 cx protection.key team example-team-key --holders+=my-key   a new key that only I hold
-cx protection.key status                                    the keys of this machine
+cx protection.key status                                    the keys of this machine, and who I am
 
-cx protection encode notes.txt --key=example-team-key --identity=my-key
-cx protection decode notes.txt.fpk back.txt --key=example-team-key --identity=my-key
+cx protection encode notes.txt --key=example-team-key
+cx protection decode notes.txt.fpk back.txt --key=example-team-key
 ```
 
-The last two lines ask the passphrase of `my-key`. To be asked for no identity:
-
-```
-cx config set default --meta.protection_identity=my-key
-```
+The last two lines ask the passphrase of `my-key`. A key made with `--no_passphrase` asks nothing.
 
 `cx protection.key selftest` runs every check in a throwaway cMeta home and removes it. With
 `--work=<folder>` the home is kept, for a look at the files.
@@ -85,8 +81,15 @@ A command that opens a team's key is told which person's key opens it, in this o
 2. the environment variable `CMETA_PROTECTION_IDENTITY`;
 3. the key `protection_identity` of the default config.
 
+The third one is the usual way, set once per machine:
+
+```
+cx protection.key identity my-key        this key is me on this machine (person ... --default does the same at creation)
+cx protection.key identity               who am I here, and where is that said
+```
+
 Nothing is guessed. With none of the three, the command stops and lists the person's keys whose private half is
-on this machine.
+on this machine. Only a key whose private half is here can be made the identity.
 
 ## The passphrase
 
