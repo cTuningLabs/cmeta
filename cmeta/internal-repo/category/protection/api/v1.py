@@ -317,7 +317,13 @@ def info(head):
 def seal_stream(read, write, key, place = None, sodium = None, cost = (OPS_LOW, MEM_LOW)):
     """Plain bytes from read(n) sealed into write(bytes). The low cost is for a generated key only, and so is a place:
     the salt of a place is worked out from the key, and from a typed password it would let a guess be checked at once,
-    without the cost that guards it."""
+    without the cost that guards it.
+
+    Nothing is sealed with an empty key, or with one of white space alone: such a file would open for whoever presses
+    Enter. Every way of sealing passes here, so no caller can forget the check. Opening is not refused: a file that
+    was sealed so elsewhere can still be opened and sealed again."""
+    if not isinstance(key, str) or not key.strip():
+        raise Refused('nothing is sealed with an empty key (or one of spaces alone): the file would open for anyone')
     if place and not GENERATED.match(key):
         raise Refused('a place is for a generated key only: with a typed password its salt would let a guess be checked without the cost')
     sodium = sodium or provider()

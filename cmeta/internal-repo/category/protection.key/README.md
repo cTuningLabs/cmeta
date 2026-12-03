@@ -57,6 +57,8 @@ protection.key/example-team-key/
 - **Making it** needs no private half and no passphrase: only the public halves of its holders.
 - **`--out=<new file>`** also writes the key itself into a file, for a vault. That copy opens every file sealed
   with the key, with `cx protection decode --key_file=...`, without any person's key and without this machine.
+  A person at the console who gives no `--out` is asked for the file (Enter alone: none is written). The place is
+  refused inside a repository of this cMeta home: the key in clear would be copied and synced with it.
 - **`--key_file=<file>`** takes the key from a file instead of making one: a key from a vault after a loss.
 - A key that nobody would hold, with no `--out`, is refused.
 
@@ -117,7 +119,8 @@ r = cm.access({'category': 'protection.key,26da69567c10456c', 'command': 'open',
 
 Another passphrase; a person who holds no copy; a private half that is not the other half of the public one; a
 copy that was changed; a copy of another key put in a holder's place (the fingerprints differ); a new passphrase
-of fewer than 8 characters; a team's key nobody would hold; the last copy, without `--force`.
+of fewer than 8 characters, or of spaces alone; a team's key nobody would hold; a recovery copy inside a repository
+or in a folder that is not there; the last copy, without `--force`.
 
 ## Not there yet
 

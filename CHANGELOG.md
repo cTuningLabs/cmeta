@@ -2,6 +2,25 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## DEV VERSION (0.46.0.1)
+- **Nothing is sealed with an empty key, at any level.** No command of 0.46.0 seals with an empty key or passphrase
+  (an empty file, an empty line, an unset variable and an input that ended are each refused). The functions below
+  the commands took any key, though, and a page or a task that calls them could have sealed a file that opens for
+  whoever presses Enter. `seal_stream`, through which every way of sealing passes, now refuses an empty key and one
+  of white space alone. Opening is not refused: a file sealed so elsewhere still opens, to be sealed again.
+- **A new passphrase of spaces alone is refused** (`cx protection.key person`): eight spaces passed the check of
+  length. A key that was made with such a passphrase still opens.
+- **`cx protection.key team` asks where the recovery copy goes.** A person at the console who gives no `--out` is
+  asked for a new file for the copy; Enter alone writes none, as before. Nothing is asked of code, of a page, with
+  `-q`, with the input closed, or when the key comes from a vault's file (`--key_file`). The place - asked or given
+  with `--out` - is refused when it is inside a repository of this cMeta home (the key in clear would be copied and
+  synced with it) or when its folder is not there (said before anything is made, not after).
+- **The tests of sealed files run in a cMeta home of their own.** `tests/internal_repo_tests/test_protection.py` ran
+  in the home of the machine, reading it only. A home that another installation of the engine indexed keeps that
+  installation's categories, so beside an older installed cMeta the category of the tree under test was "not found"
+  and the file ended with 3 failed, 12 skipped and 2 errors of 17. The file now makes a home for itself, as the tests
+  of keys do. The engine is not changed.
+
 ## 0.46.0
 - **Files sealed with a key: the category `protection`, and the extra `cmeta[secure]`.** A file is sealed into a
   file nobody reads without the key, and opened again: `cx protection newkey --out=my.key`,

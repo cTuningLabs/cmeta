@@ -375,3 +375,85 @@ def test_the_self_test_passes_in_a_home_of_its_own(home):
     rc, out = home.cx('protection.key', 'selftest')
     assert rc == 0 and ' 0 failed' in out and 'FAIL  ' not in out, out[-1500:]
     assert home.call(KEYS, 'find', '*').get('artifacts', []) == []          # nothing of it is left in the home it was started from
+
+
+############################################################ what protects nothing; where a key in clear may be written
+def test_a_new_passphrase_of_spaces_alone_is_refused(home):
+    blank = home.text('blank.phrase', ' ' * 12)
+    rc, out = home.cx('protection.key', 'person', 'cleo-key', '--passphrase_file=' + blank)
+    assert rc != 0 and 'spaces alone' in out, out
+    rc, out = home.cx('protection.key', 'person', 'cleo-key', '--passphrase_env=BLANK_PHRASE', env = {'BLANK_PHRASE': ' ' * 10})
+    assert rc != 0 and 'spaces alone' in out, out
+    assert not home.call(KEYS, 'find', 'cleo-key').get('artifacts')
+
+    phrase = home.text('cleo.phrase', '  a made-up phrase with spaces around  ')        # spaces inside a real one are kept
+    rc, out = home.cx('protection.key', 'person', 'cleo-key', '--passphrase_file=' + phrase)
+    assert rc == 0, out
+    rc, out = home.cx('protection.key', 'open', 'cleo-key', '--passphrase_file=' + phrase)
+    assert rc == 0, out
+
+
+def test_a_recovery_copy_is_never_written_inside_a_repository_or_a_missing_folder(team):
+    inside = os.path.join(team.path, 'repos', 'local', 'never.key')
+    rc, out = team.cx('protection.key', 'team', 'second-team-key', '--holders+=ana-key', '--out=' + inside)
+    assert rc != 0 and 'inside the repository' in out, out
+    assert not os.path.exists(inside) and not team.call(KEYS, 'find', 'second-team-key').get('artifacts')
+
+    missing = os.path.join(team.files, 'no-such-folder', 'x.key')
+    rc, out = team.cx('protection.key', 'team', 'second-team-key', '--holders+=ana-key', '--out=' + missing)
+    assert rc != 0 and 'is not there' in out, out
+    assert not team.call(KEYS, 'find', 'second-team-key').get('artifacts')
+
+
+def test_at_the_console_the_place_of_the_recovery_copy_is_asked(team, monkeypatch):
+    import builtins
+
+    monkeypatch.setattr(team.cm.utils.sys, 'console_input', lambda: True)
+    asked = []
+
+    def answer(text):
+        def typed(prompt = ''):
+            asked.append(prompt)
+            if isinstance(text, BaseException):
+                raise text
+            return text
+        return typed
+
+    def make(name, **more):
+        return team.cm.access(dict({'category': KEYS, 'command': 'team', 'arg1': name, 'holders': ['ana-key'], 'con': True}, **more))
+
+    # a place is typed (quotes and spaces around it are a person's habit): the key goes there
+    place = os.path.join(team.files, 'asked.vault')
+    monkeypatch.setattr(builtins, 'input', answer('  "%s"  ' % place))
+    r = make('asked-team-key')
+    assert r['return'] == 0 and r['out'] == os.path.abspath(place) and len(asked) == 1 and 'recovery copy' in asked[0], r
+    with open(place, encoding = 'utf-8') as f:
+        assert len(f.readline().strip()) == 43
+
+    # Enter alone: no copy is written, the key is made (it has a holder)
+    monkeypatch.setattr(builtins, 'input', answer(''))
+    r = make('quiet-team-key')
+    assert r['return'] == 0 and r['out'] is None, r
+
+    # the input ends, or Ctrl-C: nothing is made
+    for end in (EOFError(), KeyboardInterrupt()):
+        monkeypatch.setattr(builtins, 'input', answer(end))
+        r = make('never-team-key')
+        assert r['return'] > 0 and 'no place was given' in r['error'], r
+        assert not team.call(KEYS, 'find', 'never-team-key').get('artifacts')
+
+    # a place inside a repository, typed at the prompt, is refused like one given with --out
+    monkeypatch.setattr(builtins, 'input', answer(os.path.join(team.path, 'repos', 'local', 'typed.key')))
+    r = make('never-team-key')
+    assert r['return'] > 0 and 'inside the repository' in r['error'], r
+
+    # nothing is asked when --out says it, when the key comes from a vault's file, with -q, or without a console
+    def never(prompt = ''):
+        raise AssertionError('asked: ' + prompt)
+
+    monkeypatch.setattr(builtins, 'input', never)
+    assert make('said-team-key', out = os.path.join(team.files, 'said.vault'))['return'] == 0
+    assert make('vault-team-key', key_file = team.vault)['return'] == 0
+    assert make('q-team-key', quiet = True)['return'] == 0
+    monkeypatch.setattr(team.cm.utils.sys, 'console_input', lambda: False)
+    assert make('closed-team-key')['return'] == 0

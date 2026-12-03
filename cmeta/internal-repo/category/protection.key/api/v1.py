@@ -248,6 +248,24 @@ class Category(InitCategory):
             return 'a plain file (no passphrase)', path
         return 'kept in a way this code does not know (%s)' % how, None
 
+    def _repository_of(self, path):
+        """(the folder of the repository that holds this path or '', None) - or (None, the error) when the
+        repositories cannot be listed: a key in clear is not written where nobody can say what copies it."""
+        r = self.cm.access({'category': 'repo,%s' % self.cm.cfg['category_repo_uid'], 'command': 'find', 'con': False})
+        if r['return'] > 0:
+            return None, _err('the repositories of this cMeta home were not listed (%s): nothing was made' % r.get('error', ''))
+        me = os.path.normcase(os.path.realpath(path))
+        for a in r.get('artifacts') or []:
+            if not a.get('path'):
+                continue
+            folder = os.path.normcase(os.path.realpath(a['path']))
+            try:
+                if os.path.commonpath([me, folder]) == folder:
+                    return a['path'], None
+            except ValueError:                       # another drive: not inside
+                continue
+        return '', None
+
     def _holder(self, team, person):
         """The entry of a person's key among a team key's holders, or None."""
         for h in team['desc'].get('holders') or []:
@@ -328,6 +346,9 @@ class Category(InitCategory):
 
         if not text:
             return None, _err('the passphrase from %s is empty' % where)
+        if new and not text.strip():
+            # opening is not refused: a key made before this check may have such a passphrase, and must still open
+            return None, _err('a new passphrase of spaces alone protects nothing (the one from %s): nothing was made' % where)
         if new and len(text) < PASSPHRASE_MIN:
             return None, _err('a new passphrase has %d characters at least (the one from %s has %d)' % (PASSPHRASE_MIN, where, len(text)))
         return text, None
@@ -545,10 +566,32 @@ class Category(InitCategory):
             seen.add(person['uid'])
             people.append((person, public))
 
+        # The recovery copy. A person at the console who did not say --out is asked for its place (a key from a
+        # vault's file has its copy already: nothing is asked then). Code, a page, -q and a closed input are not asked.
+        if not out and not key_file and self._asking(ctx):
+            print('cMeta info: a recovery copy is this key itself in a file, for your own safe place: with it the files sealed')
+            print('cMeta info: with this key open without any person\'s key. It can be written now, once, into a new file')
+            print('cMeta info: outside every repository and every sync.')
+            try:
+                typed = input('A new file for the recovery copy (Enter alone: none is written): ').strip().strip('"').strip()
+            except (KeyboardInterrupt, EOFError):
+                return _err('no place was given for the recovery copy: nothing was made')
+            out = typed or None
+
         if not people and not out:
             return _err('a key that nobody holds is lost at once: name a holder (--holders+=<person key>) or a file for the vault\'s copy (--out=<file>)')
-        if out and os.path.exists(os.path.abspath(out)):
-            return _err('%s is there already: a key file is never replaced' % os.path.abspath(out))
+        if out:
+            out = os.path.abspath(os.path.expanduser(str(out)))
+            if os.path.exists(out):
+                return _err('%s is there already: a key file is never replaced' % out)
+            if not os.path.isdir(os.path.dirname(out)):
+                return _err('the folder of %s is not there: nothing was made' % out)
+            inside, e = self._repository_of(out)
+            if e:
+                return e
+            if inside:
+                return _err('%s is inside the repository %s: the key itself would be copied and synced with it. Name a file outside every repository'
+                            % (out, inside))
 
         if key_file:
             try:

@@ -4,7 +4,8 @@ See the COPYRIGHT and LICENSE files in the project root for details.
 
 Tests of the category protection (the first piece: one file), through the command line as a person types it and
 through cm.access as a page or a task calls it. Throwaway keys and made-up bytes only; every file is made in pytest's
-temporary folder. The cMeta home they run in is read (the category is found in it) and not written.
+temporary folder, in a cMeta home of this file's own: a home that another installation of the engine indexed keeps that
+installation's categories, and a category new in this engine would not be found there.
 
     python -m pytest test_protection.py -q -p no:cacheprovider
 """
@@ -33,9 +34,21 @@ def cx(*args, env = None, cwd = None):
     return p.returncode, p.stdout.decode('utf-8', 'replace')
 
 
+@pytest.fixture(scope = 'module', autouse = True)
+def own_home(tmp_path_factory):
+    """A cMeta home for this file alone, indexed by the engine under test at its first command."""
+    patch = pytest.MonkeyPatch()
+    for name in ('CMETA_HOME2', 'VIRTUAL_ENV', 'CONDA_PREFIX'):
+        patch.delenv(name, raising = False)
+    path = str(tmp_path_factory.mktemp('home'))
+    patch.setenv('CMETA_HOME', path)
+    yield path
+    patch.undo()
+
+
 @pytest.fixture(scope = 'module')
-def cm():
-    return CMeta()
+def cm(own_home):
+    return CMeta(home = own_home)
 
 
 @pytest.fixture(scope = 'module')
@@ -232,3 +245,43 @@ def test_with_the_input_closed_a_command_does_not_wait_for_a_key(box):
     rc, out = cx('protection', 'encode', str(box / 'notes.txt'))
     assert rc != 0 and 'no key' in out and 'Traceback' not in out
     assert not [n for n in os.listdir(box) if n.startswith('notes.txt.')]
+
+
+def _api():
+    """The category's own code, as code of the same process uses it: its sealing functions."""
+    import importlib.util
+
+    import cmeta
+
+    path = os.path.join(os.path.dirname(cmeta.__file__), 'internal-repo', 'category', 'protection', 'api', 'v1.py')
+    spec = importlib.util.spec_from_file_location('protection_api_under_test', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_nothing_is_sealed_with_an_empty_key_by_any_function(works, tmp_path):
+    """Below the commands: a page or a task that calls the sealing functions itself cannot seal with nothing either."""
+    P = _api()
+    (tmp_path / 'notes.txt').write_bytes(PLAIN)
+
+    for key in ('', ' ', '        ', '\t\n', None):
+        with pytest.raises(P.Refused):
+            P.seal(PLAIN, key)
+        with pytest.raises(P.Refused):
+            P.seal_file(str(tmp_path / 'notes.txt'), str(tmp_path / 'notes.txt.fpk'), key)
+        assert os.listdir(str(tmp_path)) == ['notes.txt']                       # no output, no leftover
+
+    key = P.new_key()
+    assert P.unseal(P.seal(PLAIN, key), key) == PLAIN                           # a real key seals as before
+
+
+def test_a_file_sealed_elsewhere_with_an_empty_key_still_opens(works):
+    """Opening is not refused: such a file can be opened and sealed again with a real key."""
+    P = _api()
+    sodium = P.provider()
+    salt = os.urandom(P.SALT)
+    head = P.header(P.OPS_LOW, P.MEM_LOW, salt)
+    state, start = sodium.push_start(sodium.key(b'', salt, P.OPS_LOW, P.MEM_LOW))
+    blob = head + start + sodium.push(state, b'made elsewhere', head, True)
+    assert P.unseal(blob, '') == b'made elsewhere'
