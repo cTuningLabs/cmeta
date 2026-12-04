@@ -596,6 +596,33 @@ def _same_origin(request):
         return False
 
 
+def _own_call(request):
+    """Whether a request may CHANGE something: it is a call of a page of this server (misc.same_origin).
+
+    A POST, or any method but GET and HEAD, as _same_origin says: no browser said it came from a page of another
+    site (a request without a browser's headers - the CLI, curl, a script - did not come from a page at all).
+
+    A GET or a HEAD only when it is shown to be the page's own: the browser says so (Sec-Fetch-Site: same-origin),
+    or - where a browser sends no such header, on a plain-http server reached by a name of the network - the
+    Referer names this server. A link that was followed from a mail, a chat or a document, and a typed address,
+    are reads: until 0.46.0 such a link ran a page's changing action with the rights of whoever followed it (a
+    browser marks it "none", and marks nothing at all on such a plain-http server). The pages call their actions
+    by POST; a program that changes something through a page does too.
+    """
+    if request.method not in ('GET', 'HEAD'):
+        return _same_origin(request)
+
+    said = request.headers.get('sec-fetch-site', '').strip().lower()
+    if said:
+        return said == 'same-origin'
+
+    host = request.headers.get('host', '').strip().lower()
+    try:
+        return bool(host) and urllib.parse.urlsplit(request.headers.get('referer', '').strip().lower()).netloc == host
+    except ValueError:
+        return False
+
+
 VIA_PROXY_BUCKET = 'via-untrusted-proxy'
 
 
@@ -1187,12 +1214,13 @@ async def _serve_page(
     # header that names this machine (a loopback peer alone could be a page reached by DNS rebinding; local_hosts of
     # the config adds names). A page may then offer more than to the network - cserver.browse shows the files of an
     # artifact and opens its folder. (The password gate keeps its own loopback exemption.)
-    # same_origin: no browser said the request came from a page of another site - for actions with side effects.
+    # same_origin: the request is a page's own call (_own_call) - for actions with side effects. A followed link
+    # and a typed address are reads.
     # password_gate: this server asks browsers for its password (the gate runs before any route), so a request that
     # reached the page passed it, or was exempt as local or by an api key - a page with a secret of its own may trust it.
     cmeta_params['misc'] = {'client_local': ((_is_local(_peer_ip(request)) or _own_connection(request))
                                              and not _via_proxy(request) and _host_local(request)),
-                            'same_origin': _same_origin(request),
+                            'same_origin': _own_call(request),
                             'password_gate': _gate_on(),
                             'cserver_proxy': True}
 

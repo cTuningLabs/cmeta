@@ -15,6 +15,15 @@ All notable changes to cMeta are documented here, newest first.
   Apple's copy or no file; `CMETA_SYSTEM_ROOTS=off` switches it off. `cx --version` says which roots are in use
   (`cMeta TLS roots:`, and `tls_roots` with `-j`). Making the file takes a fraction of a second, once; a start after it costs two `stat` calls.
   Linux and Windows are not affected.
+- **A link that is followed changes nothing (the cMeta server).** Every page asks `misc.same_origin` before an
+  action with a side effect - a save, a deletion, a new artifact, a folder opened on the machine. It was true for
+  any request that a browser did not mark as coming from another site, and so for a link in a mail, a chat or a
+  document (a browser marks it "none", and marks nothing at all on a plain-http server reached by a name of the
+  network): the address of a changing action, followed by a person whose browser the server lets in, ran that
+  action with their rights. It is now true for a page's own call only: a POST as before, and a GET when the
+  browser says it is the page's own (`Sec-Fetch-Site: same-origin`) or, where it says nothing, when the Referer
+  names this server. The pages call their actions by POST and are not affected; a program that changed something
+  through a page with a GET sends a POST.
 - **Nothing is sealed with an empty key, at any level.** No command of 0.46.0 seals with an empty key or passphrase
   (an empty file, an empty line, an unset variable and an input that ended are each refused). The functions below
   the commands took any key, though, and a page or a task that calls them could have sealed a file that opens for
