@@ -145,7 +145,21 @@ class CMeta:
             except Exception as e:
                 self.logger.error(f"Error creating home directory: {e}")
                 raise
-        
+
+        #################################################################################
+        # On a Mac: Python's OpenSSL verifies servers against Apple's old copy of a list of roots, not against what
+        # the system trusts. Before any request, cMeta gives its Python - and every process it starts - a file of the
+        # roots macOS trusts, made in the home from the system's own keychains (utils.net.use_macos_trusted_roots).
+        # Elsewhere, or when the person set SSL_CERT_FILE / SSL_CERT_DIR or CMETA_SYSTEM_ROOTS=off, nothing changes.
+        try:
+            self.tls_roots = utils.net.use_macos_trusted_roots(self.home_path,
+                                                               switch=os.environ.get(cfg['env_var_system_roots']),
+                                                               logger=self.logger)
+        except Exception as e:
+            self.logger.info(f'the roots macOS trusts were not used: {e}')
+            self.tls_roots = {'return': 0, 'used': False, 'path': None, 'made': False,
+                              'text': f"Python's own - the roots macOS trusts were not used: {e}"}
+
         #################################################################################
         # Initialize package manager
         self.packages = Packages(
@@ -654,6 +668,12 @@ class CMeta:
                     paths_list = _list_paths(self)
                     for log_path in paths_list:
                         print (log_path)
+
+                # Which roots of trust this cMeta's Python verifies servers against (on a Mac: the roots macOS trusts)
+                tls_roots = getattr(self, 'tls_roots', None) or {}
+                result['tls_roots'] = {k: tls_roots.get(k) for k in ('used', 'path', 'text')}
+                if con:
+                    print (f'cMeta TLS roots:           {tls_roots.get("text", "")}')
 
                 # How this cMeta was installed decides how it is updated: `uv tool`,
                 # uv or pip in an environment, from PyPI or from git, or a checkout

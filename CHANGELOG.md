@@ -3,6 +3,18 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **macOS: downloads verify against the roots macOS trusts.** Python's OpenSSL on a Mac (uv's Python, which
+  `uv tool install cmeta` takes, and python.org's) verifies servers against `/etc/ssl/cert.pem`, Apple's copy of an
+  old list, not what the system trusts: a download whose chain ends in a newer root failed with "self-signed
+  certificate in certificate chain" where curl and Safari passed (an archive of Intel's storage, on macOS 27.2).
+  At its start the engine now gives its Python, and every process it starts, a file of the roots macOS trusts
+  (`SSL_CERT_FILE`): `macos-trusted-roots.pem` in the cMeta home, made from the system's two keychains of roots with
+  Apple's own `security` command - each certificate kept only when the system's verifier trusts it - and made again
+  when a keychain changes (a macOS update, a root an administrator adds). Nothing is kept in cMeta and nothing is
+  downloaded. It acts only on macOS, only when `SSL_CERT_FILE` and `SSL_CERT_DIR` are not set and Python would read
+  Apple's copy or no file; `CMETA_SYSTEM_ROOTS=off` switches it off. `cx --version` says which roots are in use
+  (`cMeta TLS roots:`, and `tls_roots` with `-j`). Making the file takes a fraction of a second, once; a start after it costs two `stat` calls.
+  Linux and Windows are not affected.
 - **Nothing is sealed with an empty key, at any level.** No command of 0.46.0 seals with an empty key or passphrase
   (an empty file, an empty line, an unset variable and an input that ended are each refused). The functions below
   the commands took any key, though, and a page or a task that calls them could have sealed a file that opens for

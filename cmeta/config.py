@@ -47,6 +47,7 @@ cfg = {
         "env_var_cmeta_server_info_url": "CMETA_SERVER_INFO_URL",
         "env_var_pip_install_args": "CMETA_PIP_INSTALL_ARGS",
         "env_var_duplicate_uids": "CMETA_DUPLICATE_UIDS",
+        "env_var_system_roots": "CMETA_SYSTEM_ROOTS",     # off: no file of the roots macOS trusts for cMeta's Python (utils.net)
 
         "repos_config_filename": "repos.json",
         "repos_dir": "repos",

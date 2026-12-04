@@ -428,6 +428,20 @@ Common flags for category `program` include
   number between commits, so a plain upgrade decides there is nothing to do: use
   `uv tool install --force ...` or `pip install --force-reinstall ...`, as
   [Updating cMeta](#updating-cmeta) shows.
+- **macOS: `CERTIFICATE_VERIFY_FAILED ... self-signed certificate in certificate chain`**
+  on a download that curl and Safari make without complaint. Python's OpenSSL
+  on a Mac (uv's Python, python.org's) reads `/etc/ssl/cert.pem`, Apple's copy
+  of an old list of roots, and not the keychains macOS itself trusts. Since
+  0.46.0.1 the engine handles it at its start: it writes the roots macOS trusts
+  into `macos-trusted-roots.pem` in the cMeta home - read from the system's
+  keychains with Apple's own `security` command, each certificate kept only
+  when the system trusts it, made again when a keychain changes - and gives
+  that file to its Python and to every process it starts as `SSL_CERT_FILE`.
+  `cx --version` shows the file in its line `cMeta TLS roots`. A variable
+  `SSL_CERT_FILE` or `SSL_CERT_DIR` of your own always wins, a Python with a
+  file of its own (Homebrew's, conda's) keeps it, and `CMETA_SYSTEM_ROOTS=off`
+  switches the file off. For a Python you start yourself outside cMeta:
+  `export SSL_CERT_FILE=<the file cx --version shows>`.
 - **Windows: `An Application Control policy has blocked this file`** — as
   `ImportError: DLL load failed while importing unicodedata` from `cx`, git
   failing to load `libcurl-4.dll` / `libzstd.dll`, or `cxt.exe` "blocked by
