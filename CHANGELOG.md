@@ -3,6 +3,12 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **`cx protection.key status` shows a key under the name it has today.** A key keeps its UID when it gets a new
+  name, and a record keeps the name the key had when the record was written: the holders of a team's key, and the
+  line "I am", were listed under names that no key of the machine had any more. The listing now shows the name
+  such a key has on this machine today (with one key named, "recorded as ..." beside it). In the answer for code
+  the recorded name stays where it was (`key`, `identity`) and the name of today is added beside it (`now`,
+  `identity_now`) when the two differ. A key that is not on the machine is shown as recorded.
 - **`cx protection.key status` reads as a list.** The listing was a `cMeta info:` line per fact, with the holders
   of a team's key on one long line. It is now the command's own answer: `Self key:` (who this machine says it is,
   and what says so), then `All keys:` (`Key:` when one key is named) with a block per key and one holder of a

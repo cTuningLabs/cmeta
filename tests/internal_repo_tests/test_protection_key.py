@@ -143,6 +143,41 @@ def test_give_and_take(team):
     assert rc == 0, out
 
 
+def test_a_key_that_got_a_new_name_is_listed_under_it(team):
+    """A key keeps its UID when it gets a new name, and a record keeps the name of before: the holders of a team's
+    key and "I am" were listed under names that no key of the machine had any more."""
+    rc, out = team.cx('protection.key', 'give', 'example-team-key', 'ben-key', '--identity=ana-key', '--passphrase_file=' + team.phrase)
+    assert rc == 0, out
+    rc, out = team.cx('protection.key', 'identity', 'ben-key')
+    assert rc == 0, out
+
+    rc, out = team.cx('protection.key', 'mv', 'ben-key', 'ben-renamed-key')
+    assert rc == 0, out
+
+    # the key still opens the team's key (its copy is found by the UID), and a file is opened by the recorded "I am"
+    rc, out = team.cx('protection.key', 'open', 'example-team-key', '--identity=ben-renamed-key')
+    assert rc == 0 and 'opens here with ben-renamed-key,' in out, out
+    rc, out = team.cx('protection.key', 'open', 'example-team-key')
+    assert rc == 0, out
+
+    rc, out = team.cx('protection.key', 'status')
+    lines = [x.strip() for x in out.splitlines()]
+    assert rc == 0 and any(x.startswith('- ben-renamed-key,') for x in lines), out
+    assert not any(x.startswith('- ben-key,') for x in lines), out
+    assert any(x.startswith('I am ben-renamed-key,') and '; recorded there as ben-key,' in x for x in lines), out
+
+    rc, out = team.cx('protection.key', 'status', 'example-team-key')
+    assert rc == 0 and any(x.strip().startswith('- ben-renamed-key,') and ', recorded as ben-key,' in x for x in out.splitlines()), out
+
+    # what code reads: the recorded name stays where it was, the name of today is beside it
+    r = team.call(KEYS, 'status')
+    holders = [h for k in r['keys'] if k['kind'] == 'team' for h in k['holders']]
+    ben = [h for h in holders if h['key'].startswith('ben-key,')]
+    assert r['return'] == 0 and len(ben) == 1 and ben[0]['now'].startswith('ben-renamed-key,'), r
+    assert [h['now'] for h in holders if h['key'].startswith('ana-key,')] == [None]
+    assert r['identity'].startswith('ben-key,') and r['identity_now'].startswith('ben-renamed-key,')
+
+
 def test_a_file_sealed_with_a_teams_key_opens_for_a_holder_and_for_the_vaults_copy(team):
     plain = os.path.join(team.files, 'notes.txt')
     with open(plain, 'wb') as f:

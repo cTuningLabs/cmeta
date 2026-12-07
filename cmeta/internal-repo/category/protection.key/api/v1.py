@@ -850,6 +850,17 @@ class Category(InitCategory):
         else:
             keys = [k for k in self._all() if k['kind'] in (PERSON, TEAM)]
 
+        # A key that got a new name keeps its UID, and a record keeps the name the key had when the record was
+        # written (a holder of a team's key, who gave it, who I am). The listing shows the name such a key has on
+        # this machine today; the recorded name stays in the answer ("key", "identity") and the name of today is
+        # added beside it ("now", "identity_now") when the two differ. A key that is not on this machine is shown
+        # as recorded: nothing here says what it is called elsewhere.
+        present = {k['uid']: k['name'] for k in self._all() if k['kind'] == PERSON}
+
+        def today(name):
+            other = present.get(self.cm.utils.names.split_cmeta_name(name)[1]) if name else None
+            return other if other and other != name else None
+
         rows = []
         for k in keys:
             d = k['desc']
@@ -859,13 +870,16 @@ class Category(InitCategory):
             else:
                 rows.append({'name': k['name'], 'kind': TEAM, 'team': d.get('team'), 'made': d.get('made'), 'state': d.get('state'),
                              'fingerprint': d.get('fingerprint'), 'path': k['path'],
-                             'holders': [{'key': h.get('key'), 'who': h.get('who'), 'added': h.get('added'), 'by': h.get('by')} for h in d.get('holders') or []]})
+                             'holders': [{'key': h.get('key'), 'now': today(h.get('key')), 'who': h.get('who'), 'added': h.get('added'),
+                                          'by': h.get('by')} for h in d.get('holders') or []]})
+
+        said_now = today(said)
 
         if con:
             # The listing is the command's own answer: plain lines under two headings, a holder per line (it was a
             # "cMeta info:" before every line, and the holders of a team's key on one long line).
             print('Self key:')
-            print('  I am %s' % (('%s (said by %s)' % (said, where)) if said else
+            print('  I am %s' % (('%s (said by %s%s)' % (said_now or said, where, ('; recorded there as %s' % said) if said_now else '')) if said else
                                  'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
             print('')
             print('Key:' if arg1 else 'All keys:')
@@ -884,11 +898,17 @@ class Category(InitCategory):
                     # a holder is a person's key for which a copy of this key is kept: its private half opens that copy
                     print('            %d holder(s)%s' % (len(row['holders']), ' - each opens this key with its own private half:' if row['holders'] else ''))
                     for h in row['holders']:
-                        print('              - %s%s' % (h['key'], ('%s, since %s%s' % ((' (%s)' % h['who']) if h['who'] else '', h['added'],
-                                                                                      (', given by %s' % h['by']) if h['by'] else '')) if arg1 else ''))
+                        print('              - %s%s' % (h['now'] or h['key'],
+                                                        ('%s, since %s%s%s' % ((' (%s)' % h['who']) if h['who'] else '', h['added'],
+                                                                               (', given by %s' % (today(h['by']) or h['by'])) if h['by'] else '',
+                                                                               (', recorded as %s' % h['key']) if h['now'] else '')) if arg1 else ''))
                     if arg1:
                         print('            in %s' % row['path'])
-        return {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
+
+        answer = {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
+        if said_now:
+            answer['identity_now'] = said_now
+        return answer
 
     ########################################################################################################
     def selftest_(self, ctx, work = None, inside = None):
