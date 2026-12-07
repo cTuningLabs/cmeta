@@ -3,6 +3,15 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **`cx protection.key status` reads as a list.** The listing was a `cMeta info:` line per fact, with the holders
+  of a team's key on one long line. It is now the command's own answer: `Self key:` (who this machine says it is,
+  and what says so), then `All keys:` (`Key:` when one key is named) with a block per key and one holder of a
+  team's key per line. A holder is a person's key for which a copy of the team's key is kept: each holder opens
+  the team's key with its own private half. What the command returns to code is unchanged.
+- **The error page of the cMeta server follows the theme.** With the dark theme the bar was dark above a white page
+  in the browser's default font: the error page had no style of its own. It now reads the theme every page shares
+  (`cmeta.theme` of the browser), as the bar does, follows a change of it at once, and shows the message in a box.
+  Without the bar (`page_header: no`) it does the same.
 - **macOS: downloads verify against the roots macOS trusts.** Python's OpenSSL on a Mac (uv's Python, which
   `uv tool install cmeta` takes, and python.org's) verifies servers against `/etc/ssl/cert.pem`, Apple's copy of an
   old list, not what the system trusts: a download whose chain ends in a newer root failed with "self-signed

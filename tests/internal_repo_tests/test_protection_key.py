@@ -108,6 +108,17 @@ def test_a_persons_key_and_a_teams_key_as_a_person_types_them(team):
     rc, out = team.cx('protection.key', 'status')
     assert rc == 0 and 'person  ana-key,' in out and 'team    example-team-key,' in out and d['fingerprint'] in out
 
+    # the listing is the command's own answer: two headings, plain lines, a holder of a team's key per line
+    lines = [x.rstrip() for x in out.splitlines()]
+    assert 'Self key:' in lines and 'All keys:' in lines and lines.index('Self key:') < lines.index('All keys:')
+    assert not any(x.startswith('cMeta info:') for x in lines), out
+    assert any(x.strip().startswith('1 holder(s)') for x in lines)
+    assert [x.strip() for x in lines if x.strip().startswith('- ')] == ['- ' + d['holders'][0]['key']]
+
+    rc, out = team.cx('protection.key', 'status', 'example-team-key')
+    assert rc == 0 and 'Key:' in [x.rstrip() for x in out.splitlines()] and 'All keys:' not in out
+    assert any(x.strip().startswith('- ' + d['holders'][0]['key']) and ', since ' in x for x in out.splitlines()), out
+
 
 def test_give_and_take(team):
     rc, out = team.cx('protection.key', 'open', 'example-team-key', '--identity=ben-key')

@@ -862,26 +862,32 @@ class Category(InitCategory):
                              'holders': [{'key': h.get('key'), 'who': h.get('who'), 'added': h.get('added'), 'by': h.get('by')} for h in d.get('holders') or []]})
 
         if con:
-            print('cMeta info: I am %s' % (('%s (said by %s)' % (said, where)) if said else
-                                           'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
+            # The listing is the command's own answer: plain lines under two headings, a holder per line (it was a
+            # "cMeta info:" before every line, and the holders of a team's key on one long line).
+            print('Self key:')
+            print('  I am %s' % (('%s (said by %s)' % (said, where)) if said else
+                                 'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
+            print('')
+            print('Key:' if arg1 else 'All keys:')
             if not rows:
-                print('cMeta info: no key is kept on this machine (cx protection.key person <alias> makes a person\'s key)')
+                print('  no key is kept on this machine (cx protection.key person <alias> makes a person\'s key)')
             for row in rows:
                 if row['kind'] == PERSON:
-                    print('cMeta info: person  %s%s' % (row['name'], ('  - ' + row['who']) if row['who'] else ''))
-                    print('cMeta info:           public fingerprint %s; private half: %s' % (row['public_fingerprint'], row['private']))
+                    print('  person  %s%s' % (row['name'], ('  - ' + row['who']) if row['who'] else ''))
+                    print('            public fingerprint %s; private half: %s' % (row['public_fingerprint'], row['private']))
                     if arg1:
-                        print('cMeta info:           public: %s' % row['public'])
-                        print('cMeta info:           in %s' % row['path'])
+                        print('            public: %s' % row['public'])
+                        print('            in %s' % row['path'])
                 else:
-                    print('cMeta info: team    %s%s' % (row['name'], ('  - ' + row['team']) if row['team'] else ''))
-                    print('cMeta info:           fingerprint %s; %d holder(s)%s' % (row['fingerprint'], len(row['holders']),
-                          '' if arg1 or not row['holders'] else ': ' + '; '.join(str(h['key']) for h in row['holders'])))
+                    print('  team    %s%s' % (row['name'], ('  - ' + row['team']) if row['team'] else ''))
+                    print('            fingerprint %s' % row['fingerprint'])
+                    # a holder is a person's key for which a copy of this key is kept: its private half opens that copy
+                    print('            %d holder(s)%s' % (len(row['holders']), ' - each opens this key with its own private half:' if row['holders'] else ''))
+                    for h in row['holders']:
+                        print('              - %s%s' % (h['key'], ('%s, since %s%s' % ((' (%s)' % h['who']) if h['who'] else '', h['added'],
+                                                                                      (', given by %s' % h['by']) if h['by'] else '')) if arg1 else ''))
                     if arg1:
-                        for h in row['holders']:
-                            print('cMeta info:           holder %s%s, since %s%s' % (h['key'], (' (%s)' % h['who']) if h['who'] else '', h['added'],
-                                                                              (', given by %s' % h['by']) if h['by'] else ''))
-                        print('cMeta info:           in %s' % row['path'])
+                        print('            in %s' % row['path'])
         return {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
 
     ########################################################################################################
