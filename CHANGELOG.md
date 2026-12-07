@@ -3,6 +3,12 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **`cx protection encode --key=<a person's key>` says what such a key is for.** A person's key seals no file: it
+  opens the copies of the team keys that were made for it. Naming one with `--key` asked for its passphrase and
+  then stopped with a Python error (`KeyError: 'key'`). The command now stops before it asks anything and says
+  what does seal a file: a team's key (`cx protection.key status` lists them; `cx protection.key team <alias>
+  --holders+=<the person's key>` makes one that this person alone opens), or a key of one's own (`--key_file`, or
+  typed when no `--key` is given). `cx protection decode` answers the same way.
 - **`cx protection.key status` shows a key under the name it has today.** A key keeps its UID when it gets a new
   name, and a record keeps the name the key had when the record was written: the holders of a team's key, and the
   line "I am", were listed under names that no key of the machine had any more. The listing now shows the name

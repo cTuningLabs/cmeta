@@ -200,6 +200,30 @@ def test_a_file_sealed_with_a_teams_key_opens_for_a_holder_and_for_the_vaults_co
     assert rc == 0 and open(back + '2', 'rb').read() == open(plain, 'rb').read(), out
 
 
+def test_a_persons_key_seals_no_file_and_that_is_said_before_anything_is_asked(team):
+    """--key=<a person's key> asked the passphrase, opened the private half and then ended in a KeyError: a
+    person's key holds nothing to seal a file with. It is said at once, with what does seal."""
+    plain = os.path.join(team.files, 'notes.txt')
+    with open(plain, 'wb') as f:
+        f.write(b'a made-up line\n')
+
+    for words in (['encode', plain, '--key=ana-key', '--passphrase_file=' + team.phrase],           # the right passphrase at hand
+                  ['encode', plain, '--key=ana-key'],                                               # none: nothing is asked for
+                  ['encode', plain, '--key=ben-key'],                                               # a key without a passphrase
+                  ['decode', plain, plain + '.out', '--key=ben-key']):
+        rc, out = team.cx('protection', *words)
+        assert rc != 0 and 'is a person\'s key' in out and 'cx protection.key team' in out, out
+        assert 'Traceback' not in out and 'KeyError' not in out and 'Passphrase' not in out, out
+    assert sorted(os.listdir(team.files)) == sorted(['ana.phrase', 'team.vault', 'notes.txt'])       # nothing was written
+
+    r = team.call(PROTECTION, 'encode', plain, key = 'ana-key', passphrase_file = team.phrase)
+    assert r['return'] > 0 and 'is a person\'s key' in r['error']
+
+    # a key that is not there is said as before
+    rc, out = team.cx('protection', 'encode', plain, '--key=no-such-key')
+    assert rc != 0 and 'no key "no-such-key" is here' in out
+
+
 ############################################################ what is never printed, what is never guessed
 def test_no_command_prints_a_key(team):
     printed = ''

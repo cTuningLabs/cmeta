@@ -520,6 +520,20 @@ class Category(InitCategory):
         """The key of a command: --key=<a key kept as an artifact>, else --key_file, else the variable, else asked at
         the console. Never the command line."""
         if key:
+            # A person's key seals no file: it opens the copies of the team keys that were made for it. That is said
+            # before anything is asked - the passphrase was asked first, and then the command ended in a KeyError
+            # (2026-12-07). What a key is, is no secret: the status says it.
+            s = self.cm.access({'category': KEYS, 'command': 'status', 'arg1': key, 'con': False})
+            if s['return'] > 0:
+                return s
+            row = (s.get('keys') or [{}])[0]
+            if row.get('kind') != 'team':
+                name = row.get('name') or key
+                return _err('%s is a person\'s key: it seals no file itself - it opens the copies of the team keys that were made for it. '
+                            'A file is sealed with a team\'s key (--key=<team key>; "cx protection.key status" lists them, and '
+                            '"cx protection.key team <alias> --holders+=%s" makes one that this person alone opens), or with a key of '
+                            'one\'s own (--key_file=<file>, or typed when no --key is given)' % (name, name))
+
             control = _control(ctx)
             ask = bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
             got = {}                                          # the key is put here, never into an answer
@@ -527,6 +541,8 @@ class Category(InitCategory):
                                 'passphrase_file': passphrase_file, 'passphrase_env': passphrase_env, 'into': got, 'con': False})
             if r['return'] > 0:
                 return r
+            if not got.get('key'):
+                return _err('%s did not hand over a key to seal or open with' % r.get('name', key))
             return {'return': 0, 'key': got.pop('key'), 'from': 'the key %s' % r.get('name', key)}
 
         if key_file:
