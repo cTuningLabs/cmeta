@@ -150,6 +150,7 @@ class Category(InitCategory):
         skip_parent_dir_in_zip: bool = False,  # If True, skip parent directory in zip extraction.
         zip_file: str = None,  # Path to a local zip file to import.
         identity: str = None,  # The identity of the clone: a secret alias (cx secret: kind git or ssh for a git clone, a token for hf://), <category>::<artifact>/<key or token file>, or the file's path.
+        site: str = None,  # A cMeta site (https://...): clone or update every repository it lists for the person whose key it is (its /repositories.json); --identity names where that key comes from, else CMETA_SITE_KEY.
     ):
         """
             Clone or pull CM repository.
@@ -192,6 +193,16 @@ class Category(InitCategory):
                                     returned), <category>::<artifact>/<token file>, or a token file; without it,
                                     the token of this machine (HF_TOKEN, the hf login) when there is one. The
                                     name is kept the same way and used by every later pull of that clone.
+                                    With --site, where the person's key of that site comes from (the same three
+                                    forms); without it, the variable CMETA_SITE_KEY.
+                                site (str): The address of a cMeta site (https://...; http:// on this machine's
+                                    loopback alone): every repository the site lists for the person whose key it is
+                                    (its /repositories.json) is cloned - the site's own from its git door with that
+                                    key, the ones it runs on from where each comes from - or brought up to its
+                                    branch when it is here already, and registered. The key goes to the site in a
+                                    header and to git in git's own environment (git 2.31 or newer), never in an
+                                    address, a command line or a file. Every repository is tried; the command fails
+                                    at the end with the ones it could not pull.
 
             Returns:
               (CM return dict):
@@ -228,6 +239,12 @@ class Category(InitCategory):
         if not status:
             why = self.cm.repos.managing_refused()
             if why: return {'return':1, 'error':why}
+
+        # --site: the set of repositories a cMeta site lists for the person whose key it is (2026-12-08)
+        if site is not None and str(site).strip() != '':
+            if url or zip_file or (arg1 is not None and str(arg1).strip() != ''):
+                return {'return':1, 'error':'--site pulls what the site lists: name no repository, address or file with it'}
+            return self._site_pull(ctx, str(site).strip(), identity)
 
         # --identity: resolved below, once the repository is known - as a git identity, or as the token of a
         # repository of the Hugging Face Hub - and before anything is cloned or pulled, so that a wrong name
@@ -1138,6 +1155,200 @@ class Category(InitCategory):
         return self.cm.access({'category':'secret', 'command':'call', 'arg1':source['secret'], 'func':sync,
                                'con':con, 'quiet':ctx.get('control', {}).get('quiet', False)})
 
+
+    ###############################################################################################
+    def _site_pull(
+        self,
+        ctx: dict,  # cMeta context.
+        site: str,  # The address of a cMeta site (https://..., http:// on this machine's loopback alone).
+        identity: str,  # Where the person's key of the site comes from (as --identity of a Hub repository), or None.
+    ):
+        """
+            cx repo pull --site=<address>: make on this machine the set of repositories a cMeta site lists for the
+            person whose key it is (the site's /repositories.json): the site's own repositories they read, cloned
+            from the site's git door with their key, and the repositories the site runs on, cloned from where each
+            comes from. A repository already here is brought up to its branch (a fast-forward only: a clone with
+            changes of its own is left as it is and named). Every repository is tried; the command fails at the end
+            with the list of the ones it could not clone or update.
+
+            The key: the first non-empty line of a key file, a file inside an artifact (<category>::<artifact>/<file>)
+            or the value of a secret (cx secret, cmeta-aops) named with --identity - else the variable
+            CMETA_SITE_KEY. It goes to the site in a header and to git in git's own environment
+            (GIT_CONFIG_COUNT, git 2.31 or newer), for the site's address alone: never in an address, a command
+            line, a file of a clone or what is printed.
+
+            Returns:
+                dict: return (int), error (str), pulled (list of {repo, path, how}), failed (list of {repo, error}).
+        """
+
+        import base64
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        con = ctx.get('control', {}).get('con', False)
+
+        site = site.rstrip('/')
+        parts = urllib.parse.urlsplit(site)
+        loopback = parts.hostname in ('127.0.0.1', 'localhost', '::1')
+        if parts.scheme not in ('https', 'http') or not parts.hostname or (parts.scheme == 'http' and not loopback) \
+           or parts.query or parts.fragment or parts.username or parts.password:
+            return {'return':1, 'error':f'--site "{site}" is the address of a cMeta site: https://<name>[:port][/path] '
+                                        '(http:// only on this machine\'s loopback)'}
+
+        # git that takes its settings from the environment: the key reaches it nowhere else
+        r = subprocess.run(['git', '--version'], stdin = subprocess.DEVNULL, stdout = subprocess.PIPE, stderr = subprocess.PIPE)
+        m = re.search(r'(\d+)\.(\d+)', r.stdout.decode('utf-8', 'replace')) if r.returncode == 0 else None
+        if not m:
+            return {'return':1, 'error':'--site clones with git, and git is not on this machine'}
+        if (int(m.group(1)), int(m.group(2))) < (2, 31):
+            return {'return':1, 'error':f'--site needs git 2.31 or newer (this one is {m.group(1)}.{m.group(2)}): the key is '
+                                        'given to git in its environment, never on a command line'}
+
+        source = None
+        if identity is not None and str(identity).strip() != '':
+            r = self._hf_identity(identity)
+            if r['return']>0: return r
+            source = r['source']
+        elif not os.environ.get('CMETA_SITE_KEY', '').strip():
+            return {'return':1, 'error':'--site needs your key of the site: --identity=<key file | <category>::<artifact>/<file> | '
+                                        'secret alias>, or the variable CMETA_SITE_KEY (the key is made on the site: Settings > API)'}
+
+        repos_path = self.cm.repos_path
+
+        def say(text):
+            if con:
+                print(text)
+
+        def git(args, env = None, cwd = None, timeout = 1800):
+            # the key never in what is printed: git's own output only, never the environment
+            run_env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('GIT_TRACE', 'GIT_CURL'))}
+            run_env.update(env or {})
+            run_env['GIT_TERMINAL_PROMPT'] = '0'
+            p = subprocess.run(['git'] + args, cwd = cwd, env = run_env, stdin = subprocess.DEVNULL,
+                               stdout = subprocess.PIPE, stderr = subprocess.PIPE, timeout = timeout)
+            return p.returncode, (p.stdout + p.stderr).decode('utf-8', 'replace').strip()
+
+        def work(key):
+            key = str(key or '').strip()
+            if key == '':
+                return {'return':1, 'error':'the key of the site is empty'}
+
+            request = urllib.request.Request(site + '/repositories.json',
+                                             headers = {'Authorization': 'Bearer ' + key, 'Accept': 'application/json'})
+            try:
+                with urllib.request.urlopen(request, timeout = 60) as f:
+                    listed = json.loads(f.read().decode('utf-8'))
+            except urllib.error.HTTPError as e:
+                why = {401: 'the site wants a sign-in', 403: 'the site refused the key', 404: 'the site has no /repositories.json '
+                       '(a cMeta site from 2026-12-08 on)'}.get(e.code, f'HTTP {e.code}')
+                return {'return':1, 'error':f'{site}: {why}'}
+            except Exception as e:
+                return {'return':1, 'error':f'{site}: {type(e).__name__}: {e}'}
+
+            if not isinstance(listed, dict) or listed.get('return', 1) != 0 or not isinstance(listed.get('repositories'), list):
+                return {'return':1, 'error':f'{site}: /repositories.json did not answer a list of repositories'}
+
+            # git's Basic sign-in of the site's git door: the person's address and their key, for that address alone
+            user = str(listed.get('git_user') or listed.get('email') or 'x')
+            basic = base64.b64encode((user + ':' + key).encode('utf-8')).decode('ascii')
+            site_env = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.' + site + '/git/.extraHeader',
+                        'GIT_CONFIG_VALUE_0': 'Authorization: Basic ' + basic}
+
+            say(f'{site}: {len(listed["repositories"])} repositor{"y" if len(listed["repositories"]) == 1 else "ies"} for {listed.get("email", "")}')
+
+            pulled, failed = [], []
+            for item in listed['repositories']:
+                alias = str(item.get('repo') or '').strip()
+                kind = str(item.get('kind') or '')
+                branch = str(item.get('branch') or '').strip()
+                url = str(item.get('git') or '') if kind in ('site', 'git') else str(item.get('source') or '')
+                if not alias or not url or any(c in alias for c in '/\\:') or alias in ('.', '..'):
+                    failed.append({'repo': alias or '?', 'error': 'the site lists it without a name or an address'})
+                    continue
+                if branch.startswith('-') or url.startswith('-'):
+                    failed.append({'repo': alias, 'error': 'the site lists a branch or an address that is not one'})
+                    continue
+                env = site_env if url.startswith(site + '/git/') else {}
+
+                # where it is: the folder this machine has it in, else the repositories' folder
+                r = self.cm.access({'category':'repo', 'command':'find', 'arg1':alias, 'con':False})
+                found = r.get('artifacts', []) if r.get('return', 1) == 0 else []
+                if len(found) > 1:
+                    failed.append({'repo': alias, 'error': f'{len(found)} repositories have that name here'})
+                    continue
+                target = found[0]['path'] if found else os.path.join(repos_path, alias)
+
+                # a repository from elsewhere: the engine's own pull, as for any git repository (it then follows
+                # cx repo pull like the others)
+                if kind == 'source':
+                    if found:
+                        r = self.cm.access({'category':'repo', 'command':'pull', 'arg1':alias, 'con':False})
+                    elif os.path.exists(target):
+                        failed.append({'repo': alias, 'error': f'{target} is there and is not that repository: nothing was changed'})
+                        continue
+                    else:
+                        p = {'category':'repo', 'command':'pull', 'url':url, 'path':target, 'con':False}
+                        if branch:
+                            p['checkout'] = branch
+                        r = self.cm.access(p)
+                    if r['return']>0:
+                        failed.append({'repo': alias, 'error': str(r.get('error', ''))[:300]})
+                        say(f'  {alias}: FAILED - {failed[-1]["error"]}')
+                    else:
+                        pulled.append({'repo': alias, 'path': target, 'how': 'updated' if found else 'cloned'})
+                        say(f'  {alias}: {pulled[-1]["how"]} from {url}' + (f' (branch {branch})' if branch else ''))
+                    continue
+
+                if os.path.isdir(os.path.join(target, '.git')):
+                    # only on the site's branch, and a fast-forward only: a clone with changes of its own is left
+                    code, out = git(['-C', target, 'rev-parse', '--abbrev-ref', 'HEAD'])
+                    if code == 0 and branch and out.strip() != branch:
+                        code, out = 1, f'{target} is on the branch {out.strip()}, the site\'s is {branch}: left as it is'
+                    elif code == 0:
+                        code, out = git(['-C', target, 'pull', '--ff-only', '--quiet', 'origin'] + ([branch] if branch else []), env)
+                    how = 'updated'
+                elif os.path.exists(target):
+                    failed.append({'repo': alias, 'error': f'{target} is there and is not a git clone: nothing was changed'})
+                    continue
+                else:
+                    code, out = git(['clone', '--quiet'] + (['--branch', branch] if branch else []) + [url, target], env)
+                    how = 'cloned'
+                if code != 0:
+                    failed.append({'repo': alias, 'error': (out.splitlines() or ['git failed'])[-1][:300]})
+                    say(f'  {alias}: FAILED - {failed[-1]["error"]}')
+                    continue
+
+                if not found:
+                    r = self.cm.access({'category':'repo', 'command':'plug', 'arg1':target, 'con':False})
+                    if r['return']>0:
+                        failed.append({'repo': alias, 'error': 'cloned into ' + target + ', not registered: ' + str(r.get('error', ''))[:200]})
+                        continue
+                else:
+                    self.cm.access({'category':'repo', 'command':'reindex', 'arg1':alias, 'con':False})
+
+                pulled.append({'repo': alias, 'path': target, 'how': how})
+                say(f'  {alias}: {how}{(" (branch " + branch + ")") if branch else ""} - {target}')
+
+            out = {'return':0, 'pulled':pulled, 'failed':failed}
+            if failed:
+                out.update({'return':1, 'error':f'{len(failed)} of {len(listed["repositories"])} could not be pulled: ' +
+                                                ', '.join(f['repo'] for f in failed)})
+            return out
+
+        if source is None:
+            return work(os.environ.get('CMETA_SITE_KEY', ''))
+
+        if source.get('file'):
+            try:
+                with open(source['file'], encoding = 'utf-8') as f:
+                    key = next((line.strip() for line in f if line.strip()), '')
+            except OSError as e:
+                return {'return':1, 'error':f'the key file {source["file"]} cannot be read: {e}'}
+            return work(key)
+
+        return self.cm.access({'category':'secret', 'command':'call', 'arg1':source['secret'], 'func':work,
+                               'con':con, 'quiet':ctx.get('control', {}).get('quiet', False)})
 
     ###############################################################################################
     def _git_identity(

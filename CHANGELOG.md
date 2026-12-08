@@ -3,6 +3,17 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **`cx repo pull --site=<address>`: the repositories a cMeta site lists for you, on your machine.** A site that
+  answers `/repositories.json` (a site of the general cMeta web server, from 2026-12-08) lists, for the person
+  whose key asks, the site's own repositories they read (with the address of the site's git door) and the
+  repositories the site runs on (with where each comes from). The command clones each one - or brings a clone that is
+  here up to its branch, a fast-forward only - and registers it. The key comes from `--identity` (a key file,
+  `<category>::<artifact>/<file>`, or a secret's alias - as for a repository of the Hugging Face Hub) or from the
+  variable `CMETA_SITE_KEY`; it goes to the site in a header and to git in git's own environment (git 2.31 or newer),
+  never in an address, a command line, a file of a clone or what is printed. A clone on another branch than the
+  site's, or a folder that is there and is not a clone, is left as it is and named; every repository is tried and the
+  command fails at the end with the ones it could not pull. An address is `https://...` (`http://` on this machine's
+  loopback alone). Nothing else of `cx repo pull` changes.
 - **`cx protection encode --key=<a person's key>` says what such a key is for.** A person's key seals no file: it
   opens the copies of the team keys that were made for it. Naming one with `--key` asked for its passphrase and
   then stopped with a Python error (`KeyError: 'key'`). The command now stops before it asks anything and says
