@@ -3,6 +3,16 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **`cx repo duplicates` lists a category that two repositories carry.** A category is an artifact too, and of two
+  repositories with the same category the one that comes first in `repos.json` has always been the one whose
+  commands run. Only two lines in the middle of an index run's output said so; `cx repo plug` said nothing and
+  `cx repo duplicates` did not list it - so the commands that ran could be another copy than the one being edited,
+  unseen. The copy that is passed over is now kept in the index beside the one that is used: `cx repo duplicates`
+  lists it and compares the two copies, and every index command (`cx --reindex`, `cx repo reindex`, `pull`, `plug`)
+  says it at its end and names it in `duplicates` of its answer. It is kept under a key of its own, which no lookup
+  reads: a server that was started before the change, and an older cMeta on the same home, read the index as before. Nothing is refused: the same copy runs as before,
+  with either word of the setting `duplicate_uids`, and no index command fails for a category (a repository may carry
+  a copy of one on purpose). `--fix` asks about it and Enter skips it; `--remove_identical` leaves it where it is.
 - **`cx repo pull --site=<address>`: the repositories a cMeta site lists for you, on your machine.** A site that
   answers `/repositories.json` (a site of the general cMeta web server, from 2026-12-08) lists, for the person
   whose key asks, the site's own repositories they read (with the address of the site's git door) and the

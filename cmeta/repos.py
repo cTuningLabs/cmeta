@@ -266,6 +266,14 @@ class Repos:
         # in which they would take its place
         self.KEY_INDEX_LEFT_OUT = 'left_out'
 
+        # In the index of the categories: UID -> the records of the copies of a category that an index run passed
+        # over because a repository before theirs carries that category (see `index`). A key of its own, on
+        # purpose: a lookup never reads it, so a category that two repositories carry is listed and said, and is
+        # used as it always was - also by a process that loaded an engine from before this key (2026-12-08), and by
+        # an older engine on the same home. Under KEY_INDEX_LEFT_OUT such a process, with the setting duplicate_uids
+        # "error", refused the category and every command of it
+        self.KEY_INDEX_LEFT_OUT_CATEGORIES = 'left_out_categories'
+
         # One UID in two folders, at a lookup: what the setting duplicate_uids says ('warn': the record that is in
         # the index is answered, as since 2026-11-28; 'error': the lookup fails until one of the folders is
         # settled - cx repo duplicates --fix). Resolved once per process, and only when such a UID is met, by
@@ -929,6 +937,7 @@ class Repos:
             Every artifact UID that two or more folders carry, from the index files alone (no scan): the record
             in the index and the folders left out of it (one UID names one artifact, see `index`). A left-out
             folder is listed only while it still carries the UID; the categories in the order of their names.
+            A category that two repositories carry is one of them (`category`: 'category'), since 2026-12-08.
 
             Returns:
                 dict: {'return': 0, 'duplicates': [{'category', 'uid', 'kept': <record>, 'left_out': [<record>, ...]}]}
@@ -950,12 +959,14 @@ class Repos:
 
             index = r['data'] if isinstance(r.get('data'), dict) else {}
 
-            for uid, records in sorted((index.get(self.KEY_INDEX_LEFT_OUT) or {}).items()):
-                kept = (index.get(self.KEY_INDEX_UIDS) or {}).get(uid)
-                left_out = [x for x in records if self._uid_in_folder(x.get('path', '')) == uid]
+            # (the index of the categories keeps the copies it passed over under a key of its own: see __init__)
+            for key in (self.KEY_INDEX_LEFT_OUT, self.KEY_INDEX_LEFT_OUT_CATEGORIES):
+                for uid, records in sorted((index.get(key) or {}).items()):
+                    kept = (index.get(self.KEY_INDEX_UIDS) or {}).get(uid)
+                    left_out = [x for x in records if self._uid_in_folder(x.get('path', '')) == uid]
 
-                if kept is not None and len(left_out) > 0:
-                    out.append({'category': name[:-len(self.index_extension)], 'uid': uid, 'kept': kept, 'left_out': left_out})
+                    if kept is not None and len(left_out) > 0:
+                        out.append({'category': name[:-len(self.index_extension)], 'uid': uid, 'kept': kept, 'left_out': left_out})
 
         return {'return':0, 'duplicates':out}
 
@@ -2548,6 +2559,28 @@ class Repos:
                             print (f'               * kept:    {xpath}')
                             print (f'               * skipped: {category_path}')
                             self.logger.warning(f'duplicate category UID "{uid}": kept "{xpath}", skipped "{category_path}"')
+
+                            # The copy that is skipped is kept beside the records, under a key of its own that no
+                            # lookup reads (KEY_INDEX_LEFT_OUT_CATEGORIES): "cx repo duplicates" lists it from the
+                            # index and the run says it at its end. Until 2026-12-08 only the lines above said it,
+                            # in the middle of a run's output, and a plug said nothing
+                            r = utils.names.parse_cmeta_name(repo_meta['artifact'])
+                            if r['return']>0: return r
+
+                            left_out_parts = {'category_alias':'category', 'category_uid':'dd9ea50e7f76467f', 'artifact_uid':uid}
+
+                            if alias is not None and alias != '':
+                                left_out_parts['artifact_alias'] = alias
+                            if r['name'].get('alias'):
+                                left_out_parts['repo_alias'] = r['name']['alias']
+                            if r['name'].get('uid'):
+                                left_out_parts['repo_uid'] = r['name']['uid']
+
+                            left_out_categories = index_categories.setdefault(self.KEY_INDEX_LEFT_OUT_CATEGORIES, {}).setdefault(uid, [])
+
+                            if not any(self._same_path(x.get('path', ''), category_path) for x in left_out_categories):
+                                left_out_categories.append({'path': category_path, 'cmeta_ref_parts': left_out_parts, 'cmeta': category_meta})
+
                             continue
 
                         if alias is not None and lowercase_alias in index_categories[self.KEY_INDEX_LOWERCASE_ALIASES]:
@@ -2656,6 +2689,12 @@ class Repos:
 
         # The folders left out of the index because another folder carries their UID (see the end of this run)
         duplicates = []
+
+        # A category that two repositories carry is said by every run: the index of the categories is built whole
+        # by every run (see above), so every run meets it
+        for uid, records in sorted(index_categories.get(self.KEY_INDEX_LEFT_OUT_CATEGORIES, {}).items()):
+            for record in records:
+                duplicates.append(self._duplicate_record('category', index_categories[self.KEY_INDEX_UIDS][uid], record))
 
         artifact_num = 0
         if clean or len(add_repo_paths)>0:
@@ -2962,8 +3001,18 @@ class Repos:
             utils.common.console_line(f'{d["category"]} artifact {d["uid"]} is in two folders: "{d["kept"]}" is in the index, '
                                       f'"{d["left_out"]}" is left out of it', 'warning', logger=self.logger, con=con)
 
-        if len(duplicates) > 0:
-            utils.common.console_line(f'{len(duplicates)} folder(s) left out of the index: one UID names one artifact. The copy in the repository '
+        # (a category that two repositories carry is said in its own words: it is used as it always was, and a
+        # repository may carry a copy of one on purpose)
+        of_categories = len([d for d in duplicates if d['category'] == 'category'])
+
+        if of_categories > 0:
+            utils.common.console_line(f'{of_categories} categor{"y is" if of_categories == 1 else "ies are"} carried by two repositories: the '
+                                      f'commands of the copy in the repository that comes first in {repos_config_path} are the ones that run. '
+                                      f'"cx repo duplicates" lists them and says whether the copies differ',
+                                      'warning', logger=self.logger, con=con)
+
+        if len(duplicates) > of_categories:
+            utils.common.console_line(f'{len(duplicates) - of_categories} folder(s) left out of the index: one UID names one artifact. The copy in the repository '
                                       f'that comes first in {repos_config_path} is indexed (in one repository: the folder whose name sorts first). '
                                       f'Remove one of the two folders or give one a UID of its own (the "artifact" key of its meta file), '
                                       f'then run "cx repo reindex <repository>" for the repository of the folder you changed',

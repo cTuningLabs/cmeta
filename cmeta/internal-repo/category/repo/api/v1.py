@@ -2584,6 +2584,12 @@ class Category(InitCategory):
             "error" - such an artifact cannot be used (a lookup of it fails) and an index command that met one ends
             with an error, until it is settled. Every other artifact works in both.
 
+            A category is an artifact too: one that two repositories carry is listed here (category "category")
+            and said by every index run. It is never refused: the copy of the repository that comes first is the
+            one whose commands run, with either word of the setting. --fix asks about it (Enter skips it);
+            --remove_identical leaves it where it is - a copy of a category is code that a repository may carry
+            on purpose.
+
             Args:
                 ctx (dict): cMeta context.
                 fix (bool): Settle them one by one, a question per UID (a person at a terminal: never with -q).
@@ -2629,7 +2635,8 @@ class Category(InitCategory):
 
         if remove_identical:
             for d in duplicates:
-                if not d['identical']:
+                # (a copy of a category is never moved without a question: see the text above)
+                if not d['identical'] or d['category'] == 'category':
                     continue
 
                 rr = self._to_trash(d['left_out'], d, con)
@@ -2657,8 +2664,12 @@ class Category(InitCategory):
                     print ('')
                     print ('\n'.join(self._describe(d, f'{i + 1}.')))
                 print ('')
-                print ('Settle them with "cx repo duplicates --fix" (a question per UID), or "cx repo duplicates --remove_identical" '
-                       '(the left-out copies identical to the one in the index go to the trash)')
+                if all(d['category'] == 'category' for d in duplicates):
+                    print ('Settle them with "cx repo duplicates --fix" (a question per UID), or leave them: a repository may carry '
+                           'a copy of a category on purpose')
+                else:
+                    print ('Settle them with "cx repo duplicates --fix" (a question per UID), or "cx repo duplicates --remove_identical" '
+                           '(the left-out copies identical to the one in the index go to the trash)')
 
         return {'return':0, 'duplicates':duplicates, 'settled':settled}
 
@@ -2696,6 +2707,10 @@ class Category(InitCategory):
                  f'   in the index: {d["kept"]}  (repository {d["kept_repo"]})',
                  f'   left out:     {d["left_out"]}  (repository {d["left_out_repo"]})']
 
+        if d['category'] == 'category':
+            lines.append('   a category: the commands of the copy in the index are the ones that run (never refused, '
+                         'whatever the setting duplicate_uids)')
+
         if 'identical' in d:
             if d['identical']:
                 lines.append('   the two copies are identical')
@@ -2729,9 +2744,15 @@ class Category(InitCategory):
 
             default = 'r' if d['identical'] else 'n'
 
+            # A category: Enter skips it (a copy of a category is code that a repository may carry on purpose,
+            # and a new UID would make two categories of one name)
+            if d['category'] == 'category':
+                default = 's'
+
             print ('')
             print ('\n'.join(self._describe(d, f'{len(asked)}.')))
-            print ('   n  give the copy left out a new UID: both stay, as two artifacts')
+            print ('   n  give the copy left out a new UID: both stay, as two artifacts' +
+                   (' (two categories of one name: an ambiguity at every use of the name)' if d['category'] == 'category' else ''))
             print ('   r  move the copy left out to the trash of this machine')
             print ('   k  keep the copy left out: the copy in the index goes to the trash')
             print ('   s  skip     q  quit')
@@ -2797,8 +2818,9 @@ class Category(InitCategory):
                 r = self._fix(ctx)
                 if r['return']>0: return r
 
+        # (a category that two repositories carry is said and offered, never an error: see duplicates_)
         uid_in = self.cm.repos._uid_in_folder
-        remaining = [d for d in met if uid_in(d['left_out']) == d['uid'] and uid_in(d['kept']) == d['uid']]
+        remaining = [d for d in met if d['category'] != 'category' and uid_in(d['left_out']) == d['uid'] and uid_in(d['kept']) == d['uid']]
 
         if remaining and self.cm.repos.duplicate_uids_mode() == 'error':
             return {'return':1, 'duplicates':remaining,

@@ -2067,6 +2067,16 @@ cx config set default --meta.duplicate_uids=warn    # the default
   and `plug` end with an error when they met one. The index they write is complete
   and every other artifact works; the error stays until the UID is settled.
 
+A **category** is an artifact too. One that two repositories carry is listed by
+`cx repo duplicates` (as a `category artifact`) and said at the end of every index
+run, like any other UID in two folders; the copy of the repository that comes first
+in `repos.json` is the one whose commands run. It is never refused, whatever the
+setting says, and no index command fails for it: a repository may carry a copy of a
+category on purpose (the repository of a site, for example), and refusing it would
+stop every command of that category. `--fix` asks about it, and Enter skips it;
+`--remove_identical` leaves it where it is. When the two copies differ, the list
+says so - then the commands that run may not be the ones you are editing.
+
 `cx --reindex` rebuilds every index file from scratch — after a `CMETA_HOME`
 wipe, a bulk change across repositories, or when in doubt. It's safe, idempotent
 and typically fast. Categories that set `no_index: true` in their `_cmeta.yaml`
