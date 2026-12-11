@@ -30,6 +30,7 @@ from typing import List, Tuple, Any, Dict
 # source tree so they become part of the published site. Order = TOC order.
 GUIDE_FILES = [
     "README.md",
+    "quickstart.md",
     "motivation.md",
     "installation.md",
     "common-commands.md",
@@ -42,6 +43,7 @@ GUIDE_FILES = [
     "protection.md",
     "cplatform.md",
     "history.md",
+    "project-status.md",
     "known-issues.md",
 ]
 

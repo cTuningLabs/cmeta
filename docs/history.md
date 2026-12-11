@@ -111,6 +111,20 @@ welcome and costs you nothing.
 cMeta, or exploring the same problems in your own framework, the author would
 genuinely like to hear about it: [cTuning.ai/@gfursin](https://cTuning.ai/@gfursin).
 
+## Links
+
+- Project page: [https://cTuning.ai/project/cmeta](https://cTuning.ai/project/cmeta) —
+  the [course from 0 to 1](https://cTuning.ai/project/cmeta/cmeta.course/) and the
+  [interactive installer](https://cTuning.ai/project/cmeta/cmeta.install/)
+- Author: [https://cTuning.ai/@gfursin](https://cTuning.ai/@gfursin)
+- Organizations: [cTuning Labs](https://cTuning.ai) and the
+  [cTuning foundation](https://cTuning.org)
+- [Artifact Evaluation and Reproducibility Initiatives](https://cTuning.org/ae)
+
+If cMeta is useful to you, a ⭐ on GitHub helps other people find it —
+[cmeta](https://github.com/cTuningLabs/cmeta) (the engine) and
+[cmeta-aops](https://github.com/cTuningLabs/cmeta-aops) (the automations).
+
 ---
 
 ## License note
