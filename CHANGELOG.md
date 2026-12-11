@@ -3,6 +3,11 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **A full `cx --reindex` keeps every repository when one comes back.** A registered repository that was out of
+  reach at one index run (a detached drive) and is there again at a full `cx --reindex` narrowed that run to itself:
+  the new index held it, and the artifacts of every other repository were left out until one more full reindex. A
+  full rebuild now indexes every repository it reaches with every category, as it always meant to; an incremental
+  run brings such a repository back as before.
 - **A UID read as a number is never turned back into a name; one such file no longer stops the index.** A UID
   written without quotes in a `_cmeta.yaml` or `_cmr.yaml` (`artifact: 1234567890123456`) is read by YAML as a
   number. The engine turned it back into text - a different text when the number had a leading zero or an exponent

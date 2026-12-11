@@ -2331,8 +2331,10 @@ class Repos:
                        f'"cx repo reindex {path}" or "cx --reindex" brings it back when it is there again, "cx repo unplug {path}" forgets it')
             utils.common.console_line(message, 'warning', logger=self.logger, con=con)
 
-        if len(back) > 0:
-            # Reachable again: indexed with this run, as if it had just been plugged
+        if len(back) > 0 and not clean:
+            # Reachable again: indexed with this run, as if it had just been plugged. (A full rebuild indexes every
+            # repository it reaches anyway: naming one there narrowed the run to it, and every other repository's
+            # artifacts were left out of the new index until one more full reindex - 2026-12-11)
             add_repo_paths = list(add_repo_paths) + [path for path in back if path not in add_repo_paths]
 
         if len(newly_unreachable) > 0:
@@ -2776,7 +2778,9 @@ class Repos:
                 if conx:
                     print (f'  Processing repo in {repo_full_path} ...')
 
-                selected_categories = categories_to_index if len(add_repo_paths)>0 and path not in add_repo_paths else categories
+                # (an incremental run alone narrows the other repositories to the categories it found new or changed:
+                # a full rebuild starts from nothing, so every repository is indexed with every category)
+                selected_categories = categories_to_index if not clean and len(add_repo_paths)>0 and path not in add_repo_paths else categories
 #                selected_categories = categories_to_index if len(add_repo_paths)>0 else categories
 
                 for category_mix in selected_categories:

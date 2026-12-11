@@ -137,6 +137,32 @@ def test_an_unreachable_repository_stays_registered_and_comes_back(cm, tmp_path,
     assert access(cm, category='repo', command='find', arg1='mine')['return'] == 0
 
 
+def test_a_full_reindex_keeps_every_repository_when_one_comes_back(cm, tmp_path):
+    # A repository that was out of reach at a full reindex and is there again at the next FULL reindex: the new index
+    # holds it AND every other repository. Until 2026-12-11 the run that brought it back was narrowed to it, and the
+    # other repositories' artifacts were left out of the new index until one more full reindex.
+    repo = make_repo(tmp_path, 'mine', '1111111111111111')
+    other = make_repo(tmp_path, 'other', '2222222222222222')
+    plug(cm, repo)
+    plug(cm, other)
+    uid = make(cm, 'on-the-drive', 'mine')
+    other_uid = make(cm, 'elsewhere', 'other')
+    every = uids(find(cm, '*'))
+    categories = uids(access(cm, category='category', command='find', arg1='*'))
+
+    away = detach(repo)
+    reindex_all(cm)
+    assert uids(find(cm, 'elsewhere')) == [other_uid]
+
+    away.rename(repo)
+    reindex_all(cm)
+    assert marked(tmp_path, repo) is False
+    assert uids(find(cm, 'on-the-drive')) == [uid]
+    assert uids(find(cm, 'elsewhere')) == [other_uid]
+    assert uids(find(cm, '*')) == every
+    assert uids(access(cm, category='category', command='find', arg1='*')) == categories
+
+
 def test_an_incremental_index_drops_its_records_and_brings_them_back(cm, tmp_path):
     repo = make_repo(tmp_path, 'mine', '1111111111111111')
     plug(cm, repo)
