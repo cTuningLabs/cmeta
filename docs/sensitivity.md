@@ -119,6 +119,7 @@ local        personal (this machine)  -     -      above the clearance
 | | |
 |---|---|
 | create, update, delete, move, copy | only into `write_repos`, never into a repository the call does not read; refused before anything is touched |
+| `config set`, `config unset` in a request that carries the scope | the same question (the values of a config artifact lie in a file of their own, which the command writes itself): "changing a config refused: ..." |
 | a connection (`--connect`) | a write on both sides (`--ct`: this side only); under a clearance written on the higher label's side only - the name of a confidential artifact never lands in a general one |
 | move, copy | under a clearance never to a lower label; reclassifying down is done from a shell |
 | repositories | a call with a write scope pulls, creates, unzips, unplugs and deletes none |

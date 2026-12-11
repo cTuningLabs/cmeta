@@ -254,6 +254,15 @@ class Category(InitCategory):
         if r['return']>0: return r
 
         if len(meta)>0:
+            # The values of a config artifact lie in a file of their own (data.json), written below without the base
+            # update: the question every other write asks is asked here - may this call write into the repository
+            # of the artifact? (The machine's settings kept by the code that serves a call: no scope holds here, see
+            # CMeta.access. Without any scope every write goes through, as ever.)
+            parts = (r.get('artifact') or {}).get('cmeta_ref_parts') or {}
+            why = self.cm.repos.write_refused(parts.get('repo_alias'), parts.get('repo_uid'))
+            if why is not None:
+                return {'return':1, 'error':f'changing a config refused: {why}'}
+
             loaded_files = r['loaded_files']
 
             config_file_dict = loaded_files.get('data.json',{})

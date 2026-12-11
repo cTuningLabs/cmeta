@@ -3,6 +3,11 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **`cx config set` and `cx config unset` ask whether the call may write.** The values of a config artifact lie in
+  a file of their own that the command writes itself, and it never asked the scope of the call: a request that may
+  write nowhere (`write_repos`) still changed a config artifact of any repository it could read. It now asks the
+  question every other write asks and answers "changing a config refused: ..." when the scope says no. Without a
+  scope nothing changes, and the code that keeps the machine's own settings for a call works as before.
 - **`cx repo duplicates` lists a category that two repositories carry.** A category is an artifact too, and of two
   repositories with the same category the one that comes first in `repos.json` has always been the one whose
   commands run. Only two lines in the middle of an index run's output said so; `cx repo plug` said nothing and
