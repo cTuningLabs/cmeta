@@ -3,6 +3,11 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **`--load_files` reads the files of the artifact alone.** A name given to `--load_files` of `find` and `read` (and
+  `utils.files.load_files`) was joined to the artifact's folder as it came: `../...`, or a full path elsewhere, read
+  any file the process could read - so a program that passed a person's `load_files` on handed out files outside
+  the artifacts. Such a name is now refused for every call, before anything is read ("... leaves the folder ...");
+  names of files in the folder and its sub-folders work as before.
 - **A full `cx --reindex` keeps every repository when one comes back.** A registered repository that was out of
   reach at one index run (a detached drive) and is there again at a full `cx --reindex` narrowed that run to itself:
   the new index held it, and the artifacts of every other repository were left out until one more full reindex. A

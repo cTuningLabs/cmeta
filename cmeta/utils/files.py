@@ -3906,6 +3906,14 @@ def load_files(
 
     for filename in load_files:
 
+        # A name is of a file INSIDE the folder (an artifact's), in its sub-folders too: a name that leaves it - "..",
+        # a full path, another drive - is refused for every call, before anything is read (2026-12-11). It was joined
+        # as it came, so a command that passed a person's load_files on read any file its process could read
+        if not isinstance(filename, str) or not is_path_within(path, os.path.join(path, filename)):
+            return {'return': 1, 'error': f'load_files: the name {filename!r} leaves the folder "{path}" (a name is of '
+                                          f'a file in that folder or its sub-folders - not "..", a full path elsewhere '
+                                          f'or another drive)'}
+
         file_path = os.path.join(path, filename)
 
         # If filename has no extension, try .json then .yaml if those files exist
