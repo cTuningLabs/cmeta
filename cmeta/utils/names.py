@@ -46,13 +46,41 @@ Find in Fast index:
 """
 
 from typing import Optional, Tuple, Dict, Union, List, Any
+import re
 import uuid
 
 from .common import _error
 
+# A UID that some reader takes for a number when it stands in a file without quotes: digits alone (YAML and JSON;
+# with a leading 0 and no 8 or 9 an octal number for YAML 1.1), digits with one "e" between them (a number with an
+# exponent for JSON and for the YAML libraries of other languages), "0b" and then only 0 and 1 (a binary number for
+# YAML 1.1). About one UID in 770 of the 16 hexadecimal characters has such a shape.
+_UID_READ_AS_NUMBER = re.compile(r'[0-9]+|[0-9]+e[0-9]+|0b[01]+', re.IGNORECASE)
+
+def uid_reads_as_number(
+    uid: str,  # A UID (or any text).
+) -> bool:
+    """
+        Whether a UID has a shape that some reader of YAML or JSON takes for a number when it is written without
+        quotes (see _UID_READ_AS_NUMBER). Such a UID is valid - cMeta writes it in quotes -, but a new one is never
+        made with that shape (generate_cmeta_uid).
+
+        Args:
+            uid (str): A UID (or any text).
+
+        Returns:
+            bool: True for digits alone, digits with one "e" between them, "0b" and then only 0 and 1.
+
+        Raises:
+            Exception: Propagated runtime errors, if any.
+    """
+    return isinstance(uid, str) and _UID_READ_AS_NUMBER.fullmatch(uid) is not None
+
 def generate_cmeta_uid() -> str:
     """
-        Generate a new 16-character UID (from UUID4).
+        Generate a new 16-character UID (from UUID4). It is never one that a reader could take for a number
+        (uid_reads_as_number): such a draw is made again, so that a UID written by hand or by another program
+        without quotes - in YAML, in JSON, in JavaScript - stays the text it was.
 
         Returns:
             str: A new 16-character hexadecimal UID string.
@@ -62,7 +90,10 @@ def generate_cmeta_uid() -> str:
         Raises:
             Exception: Propagated runtime errors, if any.
     """
-    return uuid.uuid4().hex[:16]
+    while True:
+        uid = uuid.uuid4().hex[:16]
+        if not uid_reads_as_number(uid):
+            return uid
 
 def is_valid_cmeta_uid(
     text: str,  # The string to validate as a UID.

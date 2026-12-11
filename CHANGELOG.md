@@ -3,6 +3,10 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **A new UID is never one that a reader could take for a number.** About one UID in 770 was digits alone, digits
+  with one "e" between them, or "0b" and ones and zeros: written without quotes by hand or by another program, in
+  YAML, JSON or JavaScript, such a UID becomes a number. `generate_cmeta_uid()` now draws again in that case
+  (`utils.names.uid_reads_as_number` tells the shape). Existing UIDs are valid as they are and are not judged.
 - **`cx config set` and `cx config unset` ask whether the call may write.** The values of a config artifact lie in
   a file of their own that the command writes itself, and it never asked the scope of the call: a request that may
   write nowhere (`write_repos`) still changed a config artifact of any repository it could read. It now asks the
