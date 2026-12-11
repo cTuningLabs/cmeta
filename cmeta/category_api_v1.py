@@ -1924,7 +1924,13 @@ class Category(InitCategory):
                             existing_meta_file = f
 
                             # Index the artifact under the UID of its meta (an "alias,UID" too),
-                            # not a new one, or alias,UID references to it would not resolve
+                            # not a new one, or alias,UID references to it would not resolve. A UID written
+                            # without quotes that YAML or JSON read as a number is never turned back into a
+                            # name: the folder is refused, with the file and the cure
+                            why = utils.names.name_not_text(meta.get('artifact') if isinstance(meta, dict) else meta, 'artifact', f)
+                            if why is not None:
+                                return {'return':1, 'error':why}
+
                             meta_uid = str(meta.get('artifact') or '').split(',')[-1].strip()
                             if meta_uid and utils.names.is_valid_cmeta_uid(meta_uid):
                                 artifact_uid = meta_uid.lower()
@@ -3245,6 +3251,9 @@ class Category(InitCategory):
 
         entries = [e for e in r['artifacts'] if self._match_tags(e['cmeta'].get('tags', []), tags)]
 
+        # (a folder that is there and was left out because a name in its meta file is not text: the reason is said)
+        left_out = r.get('not_indexed', [])
+
         # 2. The records the index holds for the reference (a migration stub is reindexed as itself)
         r = self.find_(ctx, arg1, tags, sort=False, add_index_file=True, skip_uids=skip_uids, follow_migrated=False)
         if r['return']>0 and r['return']!=16: return r
@@ -3253,7 +3262,7 @@ class Category(InitCategory):
 
         if len(entries) == 0 and len(indexed) == 0:
             x = f'"{arg1}"' if arg1 is not None and str(arg1).strip() != '' else 'artifacts'
-            return {'return':16, 'error':f'{category_alias} {x} not found in the index or on disk'}
+            return {'return':16, 'error':f'{category_alias} {x} not found in the index or on disk' + ''.join(f' - {d["why"]}' for d in left_out)}
 
         seen_paths = {}
         seen_uids = {}

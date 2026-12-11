@@ -720,6 +720,11 @@ class CMeta:
                 r = self.repos.reindex(con=con, verbose=verbose)
                 if self.catch_error(r): return r
 
+                # The folders the index left out because a name in their meta file is not text (said by the index,
+                # with each file and its cure): listed in the answer - no error, everything else is indexed
+                if r.get('not_indexed'):
+                    result['not_indexed'] = r['not_indexed']
+
                 # The folders the index left out because their UID is there at another folder (said by the index):
                 # what an index command does after it met them - at a terminal the offer to settle them now, with the
                 # setting duplicate_uids "error" an error while they remain (the index is complete)

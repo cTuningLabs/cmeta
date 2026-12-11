@@ -112,6 +112,60 @@ def is_valid_cmeta_uid(
     """
     return len(text)==16 and all(c in set("0123456789abcdefABCDEF") for c in text)
 
+def name_not_text(
+    value,  # What a file or a caller gave as a name.
+    key: Optional[str] = None,  # The key it stands under in a meta file ('artifact', 'category'), or None.
+    filename: Optional[str] = None,  # That meta file, or None: a value handed to a function.
+) -> Optional[str]:
+    """
+        Why a value is not taken as a cMeta name: it is not text. A UID or a name that stands in a YAML or JSON
+        file without quotes is read by those readers as what it looks like - digits as a number (with a leading 0
+        an octal one, "0b..." a binary one), yes / no / on / off as a truth value, 2026-01-31 as a date - and what
+        was written cannot always be told from what was read ("0123456701234567" is handed over as 5744368105847).
+        So such a value is never turned back into a name: it is refused, with the file and the cure.
+
+        Args:
+            value: What a file or a caller gave as a name.
+            key (str | None): The key it stands under in a meta file.
+            filename (str | None): That meta file.
+
+        Returns:
+            str | None: The reason, or None for text (and for None: no name at all).
+
+        Raises:
+            Exception: Propagated runtime errors, if any.
+    """
+    if value is None or isinstance(value, str):
+        return None
+
+    if isinstance(value, bool):
+        read = f'the truth value {value}'
+    elif isinstance(value, (int, float)):
+        read = f'the number {value}'
+    elif isinstance(value, (list, tuple)):
+        read = 'a list'
+    elif isinstance(value, dict):
+        read = 'a mapping'
+    else:
+        read = f'a value of the type {type(value).__name__} ({value})'
+
+    if key is None or filename is None:
+        return (f'a cMeta name is text (alias, UID or alias,UID): {read} is not taken as one - in YAML or JSON a name '
+                f'written without quotes can be read as something else than what was written, so write it in quotes')
+
+    if isinstance(value, (bool, int, float)):
+        # 16 digits read as a whole number are the 16 characters that were written (an octal or a binary reading
+        # gives fewer digits): the cure can show them
+        digits = str(value)
+        if isinstance(value, int) and not isinstance(value, bool) and len(digits) == 16 and digits.isdigit():
+            return (f'the "{key}" key of {filename} is written without quotes and was read as a number - '
+                    f"write it in quotes: {key}: '{digits}'")
+
+        return (f'the "{key}" key of {filename} is written without quotes and was read as {read}, which is not '
+                f'what was written - write it in quotes there')
+
+    return f'the "{key}" key of {filename} must be text (alias, UID or alias,UID): it is {read}'
+
 def split_cmeta_name(
     name: Optional[str],  # alias | UID | alias,UID.
 ) -> tuple:
@@ -124,11 +178,15 @@ def split_cmeta_name(
             name (str | None): alias | UID | alias,UID.
 
         Returns:
-            tuple: (alias, uid) - '' for what the name does not hold, the UID lower-cased.
+            tuple: (alias, uid) - '' for what the name does not hold, the UID lower-cased. A value that is not
+            text holds neither: it is never turned into a name (see name_not_text).
 
         Raises:
             Exception: Propagated runtime errors, if any.
     """
+    if name is not None and not isinstance(name, str):
+        return '', ''
+
     name = str(name or '').strip()
 
     if is_valid_cmeta_uid(name):
@@ -250,6 +308,8 @@ def parse_cmeta_name(
             Dict[str, Any]: {'return': 0, 'name': {keyed alias/uid or just alias/uid}}.
                             If error, returns {'return': 1, 'error': ...}
                             If input is dict, returns it unchanged as {'return': 0, 'name': name}
+                            A value that is neither text nor a dict (a number that YAML or JSON made of a
+                            name written without quotes) is an error: it is never turned into a name.
 
         Raises:
             Exception: Propagated runtime errors, if any.
@@ -259,6 +319,8 @@ def parse_cmeta_name(
 
     if name is None:
         alias, uid = None, None
+    elif not isinstance(name, str):
+        return {'return': 1, 'error': name_not_text(name)}
     else:
         # One rule for every name: the part after the last comma is the UID only when it is one (split_cmeta_name)
         name = name.strip()
@@ -351,6 +413,9 @@ def parse_cmeta_obj(
     if obj is None:
         repo = None
         name = None
+    elif not isinstance(obj, str):
+        # (a number that YAML or JSON made of a name written without quotes: never turned into a name)
+        return _error(name_not_text(obj), 1, None, fail_on_error)
     else:
         obj = obj.strip()
         if not obj:
@@ -450,6 +515,8 @@ def parse_cmeta_ref(
 
     if ref is None:
         result = {}
+    elif not isinstance(ref, str):
+        return _error(name_not_text(ref), 1, None, fail_on_error)
     else:
         category_parts = {}
 
@@ -504,6 +571,13 @@ def parse_cmeta_ref_with_path(
     """
 
     ref_path = None
+
+    if isinstance(ref, dict):
+        return {'return': 0, 'ref_parts': ref}
+
+    if not isinstance(ref, str):
+        # (None, or a number that YAML or JSON made of a name written without quotes: a plain error, as documented)
+        return _error(name_not_text(ref) or 'a cMeta ref is text (category::artifact): none was given', 1, None, fail_on_error)
 
     ref = ref.strip()
 

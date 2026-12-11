@@ -3,6 +3,12 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.46.0.1)
+- **A UID read as a number is never turned back into a name; one such file no longer stops the index.** A UID
+  written without quotes in a `_cmeta.yaml` or `_cmr.yaml` (`artifact: 1234567890123456`) is read by YAML as a
+  number. The engine turned it back into text - a different text when the number had a leading zero or an exponent
+  - or stopped the index of the whole home with a Python error that named no file. Now that artifact, category or
+  repository is left out of the index, the run says the file and what to write there, everything else is indexed,
+  and the answers of `cx --reindex`, `cx repo reindex` and `find` name it in `not_indexed`.
 - **A new UID is never one that a reader could take for a number.** About one UID in 770 was digits alone, digits
   with one "e" between them, or "0b" and ones and zeros: written without quotes by hand or by another program, in
   YAML, JSON or JavaScript, such a UID becomes a number. `generate_cmeta_uid()` now draws again in that case

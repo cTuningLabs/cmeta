@@ -1519,7 +1519,8 @@ class Repos:
                 artifact_uid: Optional artifact UID
                 repo_uids: List of repository UIDs to limit file-system search.
             Returns:
-                dict: {'return': 0, 'artifacts': [...]} or error
+                dict: {'return': 0, 'artifacts': [...], 'not_indexed': [the folders left out because a name
+                      in their meta file is not text: {'category', 'path', 'file', 'why'}]} or error
 
             Raises:
                 Exception: Propagated runtime errors, if any.
@@ -1543,6 +1544,9 @@ class Repos:
 
         # Iterate over repos:
         artifacts = []
+
+        # (the folders left out because a name in their meta file is not text: see _find_artifacts)
+        not_indexed = []
 
         for repo_artifact in repo_artifacts:
             repo_meta = repo_artifact['cmeta']
@@ -1573,7 +1577,9 @@ class Repos:
                                          False, False, None, 0, 
                                          artifact_alias = artifact_alias, artifact_uid = artifact_uid)
                 if r['return'] >0: return r
-                
+
+                not_indexed.extend(r.get('not_indexed', []))
+
                 for a in r['artifacts']:
                     # an artifact's own label above the clearance of the call
                     if self.clearance is not None and self.artifact_hidden(a.get('cmeta'), repo_alias, repo_uid):
@@ -1583,8 +1589,8 @@ class Repos:
                         a['sharding_slices_num'] = len(sharding_slices)
 
                     artifacts.append(a)
-        
-        return {'return': 0, 'artifacts': artifacts}
+
+        return {'return': 0, 'artifacts': artifacts, 'not_indexed': not_indexed}
 
     ###################################################################################################
     def find(
@@ -1956,7 +1962,9 @@ class Repos:
                 dict: Operation result; `duplicates` lists the folders left out of the index because another
                       folder carries their UID (each a dict: `category`, `uid`, `kept`, `kept_repo`,
                       `left_out`, `left_out_repo`) - all of them after a full rebuild, those of the
-                      repositories it indexed after an incremental run.
+                      repositories it indexed after an incremental run. `not_indexed` lists the folders it
+                      left out because a name in their meta file is not text - a UID written without quotes
+                      that YAML or JSON read as a number (each a dict: `category`, `path`, `file`, `why`).
             Raises:
                 Exception: Propagated runtime errors, if any.
         """
@@ -2251,7 +2259,24 @@ class Repos:
 
             else:
                 r = utils.files.safe_read_file(path_to_repo_desc, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
+                # (the name of the repository must be text, and both its alias and its UID - <alias>,<UID> -: a UID
+                # written without quotes that YAML read as a number is never turned back into a name, and a name
+                # without one of its two parts names no repository for the index - such a repository is left out,
+                # with the file and the cure, see below. Each ended in a Python error that named no file)
+                not_text = None
+
                 if r['return']==0 and isinstance(r.get('data'), dict) and r['data'].get('artifact'):
+                    not_text = utils.names.name_not_text(r['data']['artifact'], 'artifact', path_to_repo_desc)
+
+                    if not_text is None:
+                        rn = utils.names.parse_cmeta_name(r['data']['artifact'])
+                        if rn['return']>0 or not rn['name'].get('alias') or not rn['name'].get('uid'):
+                            not_text = f'the "artifact" key of {path_to_repo_desc} does not name the repository'
+
+                    if not_text is not None:
+                        not_text += ' (a repository is named there by its alias and its UID: artifact: <alias>,<UID>)'
+
+                if r['return']==0 and isinstance(r.get('data'), dict) and r['data'].get('artifact') and not_text is None:
                     repo_meta = r['data']
 
                     if len(extra_meta)>0:
@@ -2274,7 +2299,9 @@ class Repos:
 
                     continue
 
-                if r['return']==0:
+                if not_text is not None:
+                    why_not = not_text
+                elif r['return']==0:
                     why_not = 'its ' + self.cfg['repo_meta_desc'] + ' names no artifact'
                 else:
                     why_not = 'its ' + self.cfg['repo_meta_desc'] + ' cannot be read' + (f" ({r.get('error')})" if r.get('error') else '')
@@ -2466,6 +2493,12 @@ class Repos:
         categories = []
         categories_to_index = []
 
+        # What this run leaves out of the index because its own name is not text - a UID written without quotes that
+        # YAML or JSON read as a number, above all: {'category', 'path', 'file', 'why'}. Each is said where it is met
+        # and once more at the end of the run; everything else is indexed. Until 2026-12-10 one such file stopped
+        # the index of a whole home with a Python error that named no file
+        not_indexed = []
+
         # The categories as this index knew them, for the rule below (read before the index of categories is rewritten)
         old_category_records = {}
 
@@ -2536,6 +2569,24 @@ class Repos:
 
                     if category_meta:
                         category_path = os.path.join(category_full_path, category)
+
+                        # The category's own name must be there and be text: one whose UID was read as a number is
+                        # never turned back into a name - that category is left out (and with it its artifacts,
+                        # which are found through it), said with the file and the cure; the run goes on
+                        category_meta_file = category_meta_desc_file_yaml if os.path.isfile(category_meta_desc_file_yaml) else category_meta_desc_file_json
+
+                        if not isinstance(category_meta, dict):
+                            why = f'{category_meta_file} holds no keys (it is not a mapping)'
+                        elif not category_meta.get('artifact'):
+                            why = f'{category_meta_file} has no "artifact" key'
+                        else:
+                            why = utils.names.name_not_text(category_meta['artifact'], 'artifact', category_meta_file)
+
+                        if why is not None:
+                            why += ' - the category is left out of the index, and its artifacts with it'
+                            utils.common.console_line(why, 'warning', logger=self.logger, con=con)
+                            not_indexed.append({'category': 'category', 'path': category_path, 'file': category_meta_file, 'why': why})
+                            continue
 
                         category_name = category_meta['artifact']
 #                        if conx:
@@ -2760,6 +2811,8 @@ class Repos:
 
                     an = r['artifact_num']
                     artifact_num = an
+
+                    not_indexed.extend(r.get('not_indexed', []))
 
             if not clean:
                 # The records of the repositories being indexed again are removed from every existing
@@ -3018,7 +3071,18 @@ class Repos:
                                       f'then run "cx repo reindex <repository>" for the repository of the folder you changed',
                                       'warning', logger=self.logger, con=con)
 
-        r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates}
+        # A name that is not text: every case is said once more here, after the progress lines, with its file and
+        # its cure, and the list is in the answer. No error: one line written by hand must not stop a home or a site
+        for d in not_indexed:
+            utils.common.console_line(d['why'], 'warning', logger=None, con=con)
+
+        if len(not_indexed) > 0:
+            utils.common.console_line(f'{len(not_indexed)} artifact(s) left out of the index: a name of theirs is not text (the lines above name '
+                                      f'each file and what to write there). Everything else is indexed. After the cure, run '
+                                      f'"cx repo reindex <repository>" for the repository of the file you changed',
+                                      'warning', logger=self.logger, con=con)
+
+        r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates, 'not_indexed':not_indexed}
         return r
 
 
@@ -3076,6 +3140,10 @@ class Repos:
         from tqdm import tqdm
 
         artifacts = []
+
+        # The folders left out because a name in their meta file is not text (see _index): {'category', 'path',
+        # 'file', 'why'} - said here, where each is met, and handed back as 'not_indexed'
+        not_indexed = []
 
         category = category_alias
 
@@ -3176,6 +3244,24 @@ class Repos:
                 tt2 = time.perf_counter()
 
                 if artifact_meta:
+                    # A name that is not text - a UID written without quotes that YAML or JSON read as a number, above
+                    # all - is never turned back into a name: this one folder is left out, said with its file and
+                    # the cure, and the scan goes on (it ended in a Python error that named no file until 2026-12-10)
+                    artifact_meta_file = artifact_meta_desc_file_yaml if os.path.isfile(artifact_meta_desc_file_yaml) else artifact_meta_desc_file_json
+
+                    if not isinstance(artifact_meta, dict):
+                        why = f'{artifact_meta_file} holds no keys (it is not a mapping)'
+                    else:
+                        why = utils.names.name_not_text(artifact_meta.get('artifact'), 'artifact', artifact_meta_file)
+                        if why is None:
+                            why = utils.names.name_not_text(artifact_meta.get('category'), 'category', artifact_meta_file)
+
+                    if why is not None:
+                        why += ' - the artifact is left out'
+                        utils.common.console_line(why, 'warning', logger=self.logger, con=con)
+                        not_indexed.append({'category': category, 'path': path_to_artifact, 'file': artifact_meta_file, 'why': why})
+                        continue
+
                     if index_artifacts is None:
                         # A meta without a category (or with one that does not parse) is not an artifact of this category
                         if 'category' not in artifact_meta:
@@ -3297,7 +3383,7 @@ class Repos:
 
 #                print (f'  time1 = {tt2-tt1:.4f} ; time2 = {tt3-tt2:.4f}')
 
-        return {'return':0, 'artifact_num': artifact_num, 'artifacts': artifacts}
+        return {'return':0, 'artifact_num': artifact_num, 'artifacts': artifacts, 'not_indexed': not_indexed}
 
 ################################################################################
 def _get_full_path(

@@ -312,6 +312,7 @@ class Category(InitCategory):
 
         reindex = False
         duplicates = []
+        not_indexed = []
 
         add_repo_paths_to_index = []
 
@@ -948,6 +949,9 @@ class Category(InitCategory):
             # The folders the index left out because their UID is there at another folder (said by the index)
             duplicates = r.get('duplicates', [])
 
+            # ... and the ones it left out because a name in their meta file is not text (said by the index too)
+            not_indexed = r.get('not_indexed', [])
+
         # Every repository was tried: the command fails now if any of them could not be updated, naming each
         if len(failed) > 0:
             names = ', '.join(f"{x['repo']} ({x['error']})" for x in failed)
@@ -969,6 +973,9 @@ class Category(InitCategory):
 
         if len(duplicates) > 0:
             result['duplicates'] = duplicates
+
+        if len(not_indexed) > 0:
+            result['not_indexed'] = not_indexed
 
         return result
 
@@ -2537,6 +2544,9 @@ class Category(InitCategory):
         # The folders the index left out because their UID is there at another folder (said by the index)
         duplicates = r.get('duplicates', [])
 
+        # ... and the ones it left out because a name in their meta file is not text (said by the index too)
+        not_indexed = r.get('not_indexed', [])
+
         if con:
             for repo, path in zip(repo_artifacts, paths):
                 repo_cmeta_ref_parts = repo['cmeta_ref_parts']
@@ -2552,7 +2562,7 @@ class Category(InitCategory):
         r = self._after_index(ctx, duplicates)
         if r['return']>0: return r
 
-        return {'return':0, 'artifacts': repo_artifacts, 'paths': paths, 'duplicates': duplicates}
+        return {'return':0, 'artifacts': repo_artifacts, 'paths': paths, 'duplicates': duplicates, 'not_indexed': not_indexed}
 
     ###############################################################################################
     def duplicates_(
