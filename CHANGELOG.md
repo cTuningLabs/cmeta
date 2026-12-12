@@ -2,7 +2,12 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.46.0.1)
+## 0.47.0
+- **A short README, and the documents it points to.** `README.md` is a page now: what cMeta is, how it is installed
+  and a table of where everything is. What it held moved to `docs/quickstart.md` (the first commands),
+  `docs/project-status.md` (how far the project is, how often it is released, what is stable), `docs/motivation.md`
+  and `docs/history.md` (with the project's links); `SECURITY.md` says how to report a weakness privately and points
+  to what cMeta protects. No code changed.
 - **`--load_files` reads the files of the artifact alone.** A name given to `--load_files` of `find` and `read` (and
   `utils.files.load_files`) was joined to the artifact's folder as it came: `../...`, or a full path elsewhere, read
   any file the process could read - so a program that passed a person's `load_files` on handed out files outside

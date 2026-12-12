@@ -175,8 +175,8 @@ repositories) into these commands.
 **A specific version**, to pin or to go back:
 
 ```bash
-uv tool install --force --with pip "cmeta[server]==0.46.0"
-pip install "cmeta==0.46.0"
+uv tool install --force --with pip "cmeta[server]==0.47.0"
+pip install "cmeta==0.47.0"
 ```
 
 **Moving an install from git to PyPI** (or back) is a reinstall from the other
@@ -432,7 +432,7 @@ Common flags for category `program` include
   on a download that curl and Safari make without complaint. Python's OpenSSL
   on a Mac (uv's Python, python.org's) reads `/etc/ssl/cert.pem`, Apple's copy
   of an old list of roots, and not the keychains macOS itself trusts. Since
-  0.46.0.1 the engine handles it at its start: it writes the roots macOS trusts
+  0.47.0 the engine handles it at its start: it writes the roots macOS trusts
   into `macos-trusted-roots.pem` in the cMeta home - read from the system's
   keychains with Apple's own `security` command, each certificate kept only
   when the system trusts it, made again when a keychain changes - and gives
