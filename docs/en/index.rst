@@ -14,6 +14,7 @@ Welcome to cMeta v0.47.0 documentation!
    :caption: Guides:
 
    guides/README
+   guides/quickstart
    guides/motivation
    guides/installation
    guides/common-commands
@@ -26,6 +27,7 @@ Welcome to cMeta v0.47.0 documentation!
    guides/protection
    guides/cplatform
    guides/history
+   guides/project-status
    guides/known-issues
 
 .. toctree::
