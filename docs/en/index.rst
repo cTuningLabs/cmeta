@@ -1,11 +1,11 @@
 cMeta Documentation
 ===================
 
-Welcome to cMeta v0.46.0 documentation!
+Welcome to cMeta v0.47.0 documentation!
 
 .. toctree::
    :maxdepth: 2
-   :caption: cMeta v0.46.0 Contents:
+   :caption: cMeta v0.47.0 Contents:
 
    home
 

@@ -55,7 +55,9 @@ cx protection.key team example-team-key --holders+=my-key --team="An example tea
 - It is a **generated key** that is written nowhere in clear. The artifact keeps its fingerprint and one copy
   per holder, each sealed for that holder's public half.
 - `--out` also writes the key into a new file. Put that line into your organisation's password vault and delete
-  the file: it is the **recovery copy**, and it opens the team's files without any person's key.
+  the file: it is the **recovery copy**, and it opens the team's files without any person's key. Without `--out`
+  the command asks you for the file when you type it at a console (Enter alone: none is written). Name a file
+  outside every repository: a place inside one is refused, since the key would be copied and synced with it.
 - A key that nobody would hold, with no `--out`, is refused.
 
 ## 4. Seal and open files

@@ -2,6 +2,118 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.47.0
+- **A short README, and the documents it points to.** `README.md` is a page now: what cMeta is, how it is installed
+  and a table of where everything is. What it held moved to `docs/quickstart.md` (the first commands),
+  `docs/project-status.md` (how far the project is, how often it is released, what is stable), `docs/motivation.md`
+  and `docs/history.md` (with the project's links); `SECURITY.md` says how to report a weakness privately and points
+  to what cMeta protects. No code changed.
+- **`--load_files` reads the files of the artifact alone.** A name given to `--load_files` of `find` and `read` (and
+  `utils.files.load_files`) was joined to the artifact's folder as it came: `../...`, or a full path elsewhere, read
+  any file the process could read - so a program that passed a person's `load_files` on handed out files outside
+  the artifacts. Such a name is now refused for every call, before anything is read ("... leaves the folder ...");
+  names of files in the folder and its sub-folders work as before.
+- **A full `cx --reindex` keeps every repository when one comes back.** A registered repository that was out of
+  reach at one index run (a detached drive) and is there again at a full `cx --reindex` narrowed that run to itself:
+  the new index held it, and the artifacts of every other repository were left out until one more full reindex. A
+  full rebuild now indexes every repository it reaches with every category, as it always meant to; an incremental
+  run brings such a repository back as before.
+- **A UID read as a number is never turned back into a name; one such file no longer stops the index.** A UID
+  written without quotes in a `_cmeta.yaml` or `_cmr.yaml` (`artifact: 1234567890123456`) is read by YAML as a
+  number. The engine turned it back into text - a different text when the number had a leading zero or an exponent
+  - or stopped the index of the whole home with a Python error that named no file. Now that artifact, category or
+  repository is left out of the index, the run says the file and what to write there, everything else is indexed,
+  and the answers of `cx --reindex`, `cx repo reindex` and `find` name it in `not_indexed`.
+- **A new UID is never one that a reader could take for a number.** About one UID in 770 was digits alone, digits
+  with one "e" between them, or "0b" and ones and zeros: written without quotes by hand or by another program, in
+  YAML, JSON or JavaScript, such a UID becomes a number. `generate_cmeta_uid()` now draws again in that case
+  (`utils.names.uid_reads_as_number` tells the shape). Existing UIDs are valid as they are and are not judged.
+- **`cx config set` and `cx config unset` ask whether the call may write.** The values of a config artifact lie in
+  a file of their own that the command writes itself, and it never asked the scope of the call: a request that may
+  write nowhere (`write_repos`) still changed a config artifact of any repository it could read. It now asks the
+  question every other write asks and answers "changing a config refused: ..." when the scope says no. Without a
+  scope nothing changes, and the code that keeps the machine's own settings for a call works as before.
+- **`cx repo duplicates` lists a category that two repositories carry.** A category is an artifact too, and of two
+  repositories with the same category the one that comes first in `repos.json` has always been the one whose
+  commands run. Only two lines in the middle of an index run's output said so; `cx repo plug` said nothing and
+  `cx repo duplicates` did not list it - so the commands that ran could be another copy than the one being edited,
+  unseen. The copy that is passed over is now kept in the index beside the one that is used: `cx repo duplicates`
+  lists it and compares the two copies, and every index command (`cx --reindex`, `cx repo reindex`, `pull`, `plug`)
+  says it at its end and names it in `duplicates` of its answer. It is kept under a key of its own, which no lookup
+  reads: a server that was started before the change, and an older cMeta on the same home, read the index as before. Nothing is refused: the same copy runs as before,
+  with either word of the setting `duplicate_uids`, and no index command fails for a category (a repository may carry
+  a copy of one on purpose). `--fix` asks about it and Enter skips it; `--remove_identical` leaves it where it is.
+- **`cx repo pull --site=<address>`: the repositories a cMeta site lists for you, on your machine.** A site that
+  answers `/repositories.json` (a site of the general cMeta web server, from 2026-12-08) lists, for the person
+  whose key asks, the site's own repositories they read (with the address of the site's git door) and the
+  repositories the site runs on (with where each comes from). The command clones each one - or brings a clone that is
+  here up to its branch, a fast-forward only - and registers it. The key comes from `--identity` (a key file,
+  `<category>::<artifact>/<file>`, or a secret's alias - as for a repository of the Hugging Face Hub) or from the
+  variable `CMETA_SITE_KEY`; it goes to the site in a header and to git in git's own environment (git 2.31 or newer),
+  never in an address, a command line, a file of a clone or what is printed. A clone on another branch than the
+  site's, or a folder that is there and is not a clone, is left as it is and named; every repository is tried and the
+  command fails at the end with the ones it could not pull. An address is `https://...` (`http://` on this machine's
+  loopback alone). Nothing else of `cx repo pull` changes.
+- **`cx protection encode --key=<a person's key>` says what such a key is for.** A person's key seals no file: it
+  opens the copies of the team keys that were made for it. Naming one with `--key` asked for its passphrase and
+  then stopped with a Python error (`KeyError: 'key'`). The command now stops before it asks anything and says
+  what does seal a file: a team's key (`cx protection.key status` lists them; `cx protection.key team <alias>
+  --holders+=<the person's key>` makes one that this person alone opens), or a key of one's own (`--key_file`, or
+  typed when no `--key` is given). `cx protection decode` answers the same way.
+- **`cx protection.key status` shows a key under the name it has today.** A key keeps its UID when it gets a new
+  name, and a record keeps the name the key had when the record was written: the holders of a team's key, and the
+  line "I am", were listed under names that no key of the machine had any more. The listing now shows the name
+  such a key has on this machine today (with one key named, "recorded as ..." beside it). In the answer for code
+  the recorded name stays where it was (`key`, `identity`) and the name of today is added beside it (`now`,
+  `identity_now`) when the two differ. A key that is not on the machine is shown as recorded.
+- **`cx protection.key status` reads as a list.** The listing was a `cMeta info:` line per fact, with the holders
+  of a team's key on one long line. It is now the command's own answer: `Self key:` (who this machine says it is,
+  and what says so), then `All keys:` (`Key:` when one key is named) with a block per key and one holder of a
+  team's key per line. A holder is a person's key for which a copy of the team's key is kept: each holder opens
+  the team's key with its own private half. What the command returns to code is unchanged.
+- **The error page of the cMeta server follows the theme.** With the dark theme the bar was dark above a white page
+  in the browser's default font: the error page had no style of its own. It now reads the theme every page shares
+  (`cmeta.theme` of the browser), as the bar does, follows a change of it at once, and shows the message in a box.
+  Without the bar (`page_header: no`) it does the same.
+- **macOS: downloads verify against the roots macOS trusts.** Python's OpenSSL on a Mac (uv's Python, which
+  `uv tool install cmeta` takes, and python.org's) verifies servers against `/etc/ssl/cert.pem`, Apple's copy of an
+  old list, not what the system trusts: a download whose chain ends in a newer root failed with "self-signed
+  certificate in certificate chain" where curl and Safari passed (an archive of Intel's storage, on macOS 27.2).
+  At its start the engine now gives its Python, and every process it starts, a file of the roots macOS trusts
+  (`SSL_CERT_FILE`): `macos-trusted-roots.pem` in the cMeta home, made from the system's two keychains of roots with
+  Apple's own `security` command - each certificate kept only when the system's verifier trusts it - and made again
+  when a keychain changes (a macOS update, a root an administrator adds). Nothing is kept in cMeta and nothing is
+  downloaded. It acts only on macOS, only when `SSL_CERT_FILE` and `SSL_CERT_DIR` are not set and Python would read
+  Apple's copy or no file; `CMETA_SYSTEM_ROOTS=off` switches it off. `cx --version` says which roots are in use
+  (`cMeta TLS roots:`, and `tls_roots` with `-j`). Making the file takes a fraction of a second, once; a start after it costs two `stat` calls.
+  Linux and Windows are not affected.
+- **A link that is followed changes nothing (the cMeta server).** Every page asks `misc.same_origin` before an
+  action with a side effect - a save, a deletion, a new artifact, a folder opened on the machine. It was true for
+  any request that a browser did not mark as coming from another site, and so for a link in a mail, a chat or a
+  document (a browser marks it "none", and marks nothing at all on a plain-http server reached by a name of the
+  network): the address of a changing action, followed by a person whose browser the server lets in, ran that
+  action with their rights. It is now true for a page's own call only: a POST as before, and a GET when the
+  browser says it is the page's own (`Sec-Fetch-Site: same-origin`) or, where it says nothing, when the Referer
+  names this server. The pages call their actions by POST and are not affected; a program that changed something
+  through a page with a GET sends a POST.
+- **Nothing is sealed with an empty key, at any level.** No command of 0.46.0 seals with an empty key or passphrase
+  (an empty file, an empty line, an unset variable and an input that ended are each refused). The functions below
+  the commands took any key, though, and a page or a task that calls them could have sealed a file that opens for
+  whoever presses Enter. `seal_stream`, through which every way of sealing passes, now refuses an empty key and one
+  of white space alone. Opening is not refused: a file sealed so elsewhere still opens, to be sealed again.
+- **A new passphrase of spaces alone is refused** (`cx protection.key person`): eight spaces passed the check of
+  length. A key that was made with such a passphrase still opens.
+- **`cx protection.key team` asks where the recovery copy goes.** A person at the console who gives no `--out` is
+  asked for a new file for the copy; Enter alone writes none, as before. Nothing is asked of code, of a page, with
+  `-q`, with the input closed, or when the key comes from a vault's file (`--key_file`). The place - asked or given
+  with `--out` - is refused when it is inside a repository of this cMeta home (the key in clear would be copied and
+  synced with it) or when its folder is not there (said before anything is made, not after).
+- **The tests of sealed files run in a cMeta home of their own.** `tests/internal_repo_tests/test_protection.py` ran
+  in the home of the machine, reading it only. A home that another installation of the engine indexed keeps that
+  installation's categories, so beside an older installed cMeta the category of the tree under test was "not found"
+  and the file ended with 3 failed, 12 skipped and 2 errors of 17. The file now makes a home for itself, as the tests
+  of keys do. The engine is not changed.
+
 ## 0.46.0
 - **Files sealed with a key: the category `protection`, and the extra `cmeta[secure]`.** A file is sealed into a
   file nobody reads without the key, and opened again: `cx protection newkey --out=my.key`,

@@ -80,6 +80,10 @@ that asks for more memory than the limit (before any work is done); a form this 
 that is there already (`--force` or `-f` replaces it). After a refusal no output is made, and a file that was there
 stays as it was.
 
+Sealing with an empty key, or one of white space alone, is refused by the sealing functions themselves, whoever
+calls them: such a file would open for anyone. Opening is not refused, so that a file sealed so elsewhere can be
+opened and sealed again.
+
 ## libsodium
 
 Python's standard library has no cipher of this kind. libsodium is looked for in this order:

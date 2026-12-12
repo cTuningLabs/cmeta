@@ -95,6 +95,26 @@ def test_an_error_page_keeps_the_bar(server):
     assert bar(r.text), 'no way back from an error page'
 
 
+def test_an_error_page_follows_the_theme_every_page_shares(server):
+    """With the dark theme the bar was dark above a white page in the browser's default font: the error page had
+    no style of its own. It reads the shared theme (cmeta.theme) as the bar does and follows a change of it."""
+    _, client = server
+    r = client.get('/no-such-page-of-this-server')
+    head, body = r.text.split('</head>')[0], r.text.split('</head>')[1]
+    assert re.search(r'<div class="cme-box" id="cme-error"><b>cMeta error:</b> [^<]+ not found!</div>', body)
+    assert "localStorage.getItem('cmeta.theme') === 'dark'" in head and "addEventListener('storage'" in head
+    assert 'html.cme-dark, html.cme-dark body' in head and 'html.cme-light, html.cme-light body' in head
+
+    # without the bar (page_header: no) the page still follows the theme: it is its own script
+    app_module, _ = server
+    app_module.cfg['page_header'] = 'no'
+    try:
+        plain = client.get('/no-such-page-of-this-server').text
+        assert not bar(plain) and "localStorage.getItem('cmeta.theme') === 'dark'" in plain and 'id="cme-error"' in plain
+    finally:
+        app_module.cfg['page_header'] = 'yes'
+
+
 def test_page_header_no_keeps_the_pages_as_they_were(server):
     app_module, client = server
     app_module.cfg['page_header'] = 'no'

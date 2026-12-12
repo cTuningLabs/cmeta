@@ -248,6 +248,24 @@ class Category(InitCategory):
             return 'a plain file (no passphrase)', path
         return 'kept in a way this code does not know (%s)' % how, None
 
+    def _repository_of(self, path):
+        """(the folder of the repository that holds this path or '', None) - or (None, the error) when the
+        repositories cannot be listed: a key in clear is not written where nobody can say what copies it."""
+        r = self.cm.access({'category': 'repo,%s' % self.cm.cfg['category_repo_uid'], 'command': 'find', 'con': False})
+        if r['return'] > 0:
+            return None, _err('the repositories of this cMeta home were not listed (%s): nothing was made' % r.get('error', ''))
+        me = os.path.normcase(os.path.realpath(path))
+        for a in r.get('artifacts') or []:
+            if not a.get('path'):
+                continue
+            folder = os.path.normcase(os.path.realpath(a['path']))
+            try:
+                if os.path.commonpath([me, folder]) == folder:
+                    return a['path'], None
+            except ValueError:                       # another drive: not inside
+                continue
+        return '', None
+
     def _holder(self, team, person):
         """The entry of a person's key among a team key's holders, or None."""
         for h in team['desc'].get('holders') or []:
@@ -328,6 +346,9 @@ class Category(InitCategory):
 
         if not text:
             return None, _err('the passphrase from %s is empty' % where)
+        if new and not text.strip():
+            # opening is not refused: a key made before this check may have such a passphrase, and must still open
+            return None, _err('a new passphrase of spaces alone protects nothing (the one from %s): nothing was made' % where)
         if new and len(text) < PASSPHRASE_MIN:
             return None, _err('a new passphrase has %d characters at least (the one from %s has %d)' % (PASSPHRASE_MIN, where, len(text)))
         return text, None
@@ -545,10 +566,32 @@ class Category(InitCategory):
             seen.add(person['uid'])
             people.append((person, public))
 
+        # The recovery copy. A person at the console who did not say --out is asked for its place (a key from a
+        # vault's file has its copy already: nothing is asked then). Code, a page, -q and a closed input are not asked.
+        if not out and not key_file and self._asking(ctx):
+            print('cMeta info: a recovery copy is this key itself in a file, for your own safe place: with it the files sealed')
+            print('cMeta info: with this key open without any person\'s key. It can be written now, once, into a new file')
+            print('cMeta info: outside every repository and every sync.')
+            try:
+                typed = input('A new file for the recovery copy (Enter alone: none is written): ').strip().strip('"').strip()
+            except (KeyboardInterrupt, EOFError):
+                return _err('no place was given for the recovery copy: nothing was made')
+            out = typed or None
+
         if not people and not out:
             return _err('a key that nobody holds is lost at once: name a holder (--holders+=<person key>) or a file for the vault\'s copy (--out=<file>)')
-        if out and os.path.exists(os.path.abspath(out)):
-            return _err('%s is there already: a key file is never replaced' % os.path.abspath(out))
+        if out:
+            out = os.path.abspath(os.path.expanduser(str(out)))
+            if os.path.exists(out):
+                return _err('%s is there already: a key file is never replaced' % out)
+            if not os.path.isdir(os.path.dirname(out)):
+                return _err('the folder of %s is not there: nothing was made' % out)
+            inside, e = self._repository_of(out)
+            if e:
+                return e
+            if inside:
+                return _err('%s is inside the repository %s: the key itself would be copied and synced with it. Name a file outside every repository'
+                            % (out, inside))
 
         if key_file:
             try:
@@ -807,6 +850,17 @@ class Category(InitCategory):
         else:
             keys = [k for k in self._all() if k['kind'] in (PERSON, TEAM)]
 
+        # A key that got a new name keeps its UID, and a record keeps the name the key had when the record was
+        # written (a holder of a team's key, who gave it, who I am). The listing shows the name such a key has on
+        # this machine today; the recorded name stays in the answer ("key", "identity") and the name of today is
+        # added beside it ("now", "identity_now") when the two differ. A key that is not on this machine is shown
+        # as recorded: nothing here says what it is called elsewhere.
+        present = {k['uid']: k['name'] for k in self._all() if k['kind'] == PERSON}
+
+        def today(name):
+            other = present.get(self.cm.utils.names.split_cmeta_name(name)[1]) if name else None
+            return other if other and other != name else None
+
         rows = []
         for k in keys:
             d = k['desc']
@@ -816,30 +870,45 @@ class Category(InitCategory):
             else:
                 rows.append({'name': k['name'], 'kind': TEAM, 'team': d.get('team'), 'made': d.get('made'), 'state': d.get('state'),
                              'fingerprint': d.get('fingerprint'), 'path': k['path'],
-                             'holders': [{'key': h.get('key'), 'who': h.get('who'), 'added': h.get('added'), 'by': h.get('by')} for h in d.get('holders') or []]})
+                             'holders': [{'key': h.get('key'), 'now': today(h.get('key')), 'who': h.get('who'), 'added': h.get('added'),
+                                          'by': h.get('by')} for h in d.get('holders') or []]})
+
+        said_now = today(said)
 
         if con:
-            print('cMeta info: I am %s' % (('%s (said by %s)' % (said, where)) if said else
-                                           'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
+            # The listing is the command's own answer: plain lines under two headings, a holder per line (it was a
+            # "cMeta info:" before every line, and the holders of a team's key on one long line).
+            print('Self key:')
+            print('  I am %s' % (('%s (said by %s%s)' % (said_now or said, where, ('; recorded there as %s' % said) if said_now else '')) if said else
+                                 'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
+            print('')
+            print('Key:' if arg1 else 'All keys:')
             if not rows:
-                print('cMeta info: no key is kept on this machine (cx protection.key person <alias> makes a person\'s key)')
+                print('  no key is kept on this machine (cx protection.key person <alias> makes a person\'s key)')
             for row in rows:
                 if row['kind'] == PERSON:
-                    print('cMeta info: person  %s%s' % (row['name'], ('  - ' + row['who']) if row['who'] else ''))
-                    print('cMeta info:           public fingerprint %s; private half: %s' % (row['public_fingerprint'], row['private']))
+                    print('  person  %s%s' % (row['name'], ('  - ' + row['who']) if row['who'] else ''))
+                    print('            public fingerprint %s; private half: %s' % (row['public_fingerprint'], row['private']))
                     if arg1:
-                        print('cMeta info:           public: %s' % row['public'])
-                        print('cMeta info:           in %s' % row['path'])
+                        print('            public: %s' % row['public'])
+                        print('            in %s' % row['path'])
                 else:
-                    print('cMeta info: team    %s%s' % (row['name'], ('  - ' + row['team']) if row['team'] else ''))
-                    print('cMeta info:           fingerprint %s; %d holder(s)%s' % (row['fingerprint'], len(row['holders']),
-                          '' if arg1 or not row['holders'] else ': ' + '; '.join(str(h['key']) for h in row['holders'])))
+                    print('  team    %s%s' % (row['name'], ('  - ' + row['team']) if row['team'] else ''))
+                    print('            fingerprint %s' % row['fingerprint'])
+                    # a holder is a person's key for which a copy of this key is kept: its private half opens that copy
+                    print('            %d holder(s)%s' % (len(row['holders']), ' - each opens this key with its own private half:' if row['holders'] else ''))
+                    for h in row['holders']:
+                        print('              - %s%s' % (h['now'] or h['key'],
+                                                        ('%s, since %s%s%s' % ((' (%s)' % h['who']) if h['who'] else '', h['added'],
+                                                                               (', given by %s' % (today(h['by']) or h['by'])) if h['by'] else '',
+                                                                               (', recorded as %s' % h['key']) if h['now'] else '')) if arg1 else ''))
                     if arg1:
-                        for h in row['holders']:
-                            print('cMeta info:           holder %s%s, since %s%s' % (h['key'], (' (%s)' % h['who']) if h['who'] else '', h['added'],
-                                                                              (', given by %s' % h['by']) if h['by'] else ''))
-                        print('cMeta info:           in %s' % row['path'])
-        return {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
+                        print('            in %s' % row['path'])
+
+        answer = {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
+        if said_now:
+            answer['identity_now'] = said_now
+        return answer
 
     ########################################################################################################
     def selftest_(self, ctx, work = None, inside = None):

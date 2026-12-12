@@ -9,6 +9,7 @@ Start here. These guides are the full documentation for the framework; the
 
 | Guide | What it covers |
 |-------|----------------|
+| [quickstart.md](quickstart.md) | **Try it in two minutes**: install, pull the automations, set up a tool, run a benchmark and a task, open the web pages, serve them behind one shared password, and the same from Python. |
 | [motivation.md](motivation.md) | Why cMeta exists: the problem, the six aims (collaborative, reproducible, reusable, scalable, portable, sustainable), how complexity becomes abstractions you can operate, the design principles, and FAIR by construction. |
 | [installation.md](installation.md) | Install as a global CLI (`uv tool`) or into a venv (`uv` / pip), from source, where repositories live, verify, first configuration, troubleshooting. |
 | [common-commands.md](common-commands.md) | **Cheatsheet** — the commands you use daily: discovery, the `cx .` current-directory shortcut, `cx . info`, artifacts, UIDs, repos, configs, index/cache, scripting and debugging flags. |
@@ -21,6 +22,7 @@ Start here. These guides are the full documentation for the framework; the
 | [protection.md](protection.md) | **Protected files and keys**: a file sealed with a key (`<file>.fpk`), your own key, a team's key kept once per holder, give and take, the recovery copy, the extra `cmeta[secure]` - what protects a copy of the files, where a label protects access through a server. |
 | [cplatform.md](cplatform.md) | Connecting cMeta to the cTuning.ai platform API and testing the connection. |
 | [history.md](history.md) | Lineage (cTuning framework → CK → CM/CMX → cMeta), related publications, and how to cite. |
+| [project-status.md](project-status.md) | How the project is run: releases, compatibility by extension, where it runs, its scope, contributing. |
 | [known-issues.md](known-issues.md) | Tracked defects and planned improvements (`KI-nnn`), with reproductions and workarounds. |
 
 ### Suggested reading order

@@ -926,6 +926,261 @@ def hf_sync(repo_id, repo_type = 'dataset', revision = 'main', folder = '.', tok
             'bytes': total, 'seconds': time.monotonic() - started}
 
 ##################################################################################################
+##################################################################################################
+# The roots macOS trusts, for cMeta's Python (use_macos_trusted_roots at the engine's start).
+#
+# Python's OpenSSL on a Mac (uv's Python, python.org's, a venv of either) verifies a server against one file,
+# /etc/ssl/cert.pem: Apple's copy of an old list, not the roots the system trusts (measured 2026-12-03 on macOS 27.2:
+# 128 certificates, 12 of them expired, 63 of the system's 151 roots missing - a download whose chain ends in one of
+# those failed with "self-signed certificate in certificate chain" where curl and Safari passed). macOS keeps the roots
+# it trusts in two keychains: Apple's root store, which macOS updates bring, and the system keychain, where an
+# administrator or a device management adds a root (a company's proxy). Apple's own command reads both, and tells
+# for each certificate whether the system trusts it. Nothing is kept in cMeta and nothing is downloaded.
+
+MACOS_SECURITY = '/usr/bin/security'
+MACOS_KEYCHAINS = ['/System/Library/Keychains/SystemRootCertificates.keychain', '/Library/Keychains/System.keychain']
+MACOS_STATIC_CAFILE = '/etc/ssl/cert.pem'          # Apple's copy (/private/etc/ssl/cert.pem): the file it replaces
+MACOS_ROOTS_FILE = 'macos-trusted-roots.pem'        # in the cMeta home
+SYSTEM_ROOTS_OFF = ('0', 'off', 'false', 'no')     # CMETA_SYSTEM_ROOTS: the person's own word against the cure
+
+
+def pem_certificates(
+    text,  # A text of PEM blocks (what "security find-certificate -p" writes).
+):
+    """
+        The certificates of a PEM text, each from its BEGIN to its END line, in their order and each once (a root
+        that is in both keychains is written by Apple's command twice). Anything around the blocks is left out.
+
+        Returns:
+            list: the certificates as text, each without blanks around it.
+    """
+
+    out = []
+    seen = set()
+
+    for block in re.findall(r'-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----', text or ''):
+        block = '\n'.join(line.strip() for line in block.splitlines() if line.strip())
+        key = re.sub(r'\s', '', block)
+        if key not in seen:
+            seen.add(key)
+            out.append(block)
+
+    return out
+
+
+def macos_trusted_roots(
+    path,  # The file to write.
+    security = MACOS_SECURITY,  # Apple's command.
+    keychains = MACOS_KEYCHAINS,  # The keychains whose certificates are asked about.
+    workers = 8,  # Certificates asked about at a time.
+    run = None,  # subprocess.run (a stand-in in tests).
+):
+    """
+        Writes into `path` the certificates of the keychains that macOS itself trusts.
+
+        Every certificate of the keychains is exported by Apple's command (security find-certificate -a -p) and asked
+        of the system's own verifier, one by one (security verify-cert -c <certificate> -l -L -R offline: the
+        certificate checked as a root, with the system's trust settings, nothing fetched - Homebrew makes its file of
+        roots on a Mac the same way). Only what the system trusts is written: a root that macOS distrusts, an expired
+        one, an identity of the system itself and an intermediate are left out. The file is written whole or not at
+        all (a temporary file, then a rename), so that a process that reads it never sees half of it.
+
+        Returns:
+            dict: {'return': 0, 'path', 'count': certificates written, 'exported': certificates asked about} or
+                  {'return': 1, 'error': ...} (nothing is written then).
+    """
+
+    import subprocess
+    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
+
+    run = run or subprocess.run
+
+    present = [k for k in keychains if os.path.isfile(k)]
+    if not present:
+        return _error('none of the keychains of roots is there: ' + ', '.join(keychains))
+
+    try:
+        p = run([security, 'find-certificate', '-a', '-p'] + present, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return _error(f'"{security} find-certificate" could not run: {e}')
+
+    if p.returncode != 0:
+        said = ' '.join((p.stderr or b'').decode('utf-8', 'replace').split())
+        return _error(f'"{security} find-certificate" ended with {p.returncode}: {said or "nothing said"}')
+
+    certificates = pem_certificates((p.stdout or b'').decode('ascii', 'replace'))
+    if not certificates:
+        return _error(f'"{security} find-certificate" gave no certificate of ' + ', '.join(present))
+
+    with tempfile.TemporaryDirectory(prefix='cmeta-roots-') as folder:
+        files = []
+        for i, certificate in enumerate(certificates):
+            name = os.path.join(folder, f'{i}.pem')
+            with open(name, 'w', encoding='ascii', newline='\n') as f:
+                f.write(certificate + '\n')
+            files.append(name)
+
+        def trusted(name):
+            try:
+                q = run([security, 'verify-cert', '-c', name, '-l', '-L', '-R', 'offline'], stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            return q.returncode == 0
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            answers = list(pool.map(trusted, files))
+
+    kept = [c for c, ok in zip(certificates, answers) if ok]
+    if not kept:
+        return _error(f'"{security} verify-cert" trusted none of the {len(certificates)} certificates of ' + ', '.join(present))
+
+    import time
+    head = ('# The roots macOS trusts, written by cMeta for its Python (SSL_CERT_FILE) on '
+            f'{time.strftime("%Y-%m-%d %H:%M:%S")}: the certificates of\n'
+            f'# {", ".join(present)}\n'
+            f'# that "security verify-cert" trusts ({len(kept)} of {len(certificates)}). Made again when a keychain changes; '
+            'not to be edited.\n\n')
+
+    tmp = f'{path}.tmp-{os.getpid()}'
+    try:
+        with open(tmp, 'w', encoding='ascii', newline='\n') as f:
+            f.write(head + '\n\n'.join(kept) + '\n')
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return _error(f'cannot write {path}: {e}')
+
+    return {'return': 0, 'path': path, 'count': len(kept), 'exported': len(certificates)}
+
+
+def roots_file_fresh(
+    path,  # The file of roots.
+    keychains = MACOS_KEYCHAINS,  # What it was made of.
+):
+    """
+        True when the file of roots is there and no keychain changed after it was written (a macOS update rewrites
+        Apple's root store; a root added or removed by an administrator changes the system keychain).
+    """
+
+    try:
+        made = os.stat(path).st_mtime
+    except OSError:
+        return False
+
+    for keychain in keychains:
+        try:
+            if os.stat(keychain).st_mtime > made:
+                return False
+        except OSError:
+            continue
+
+    return True
+
+
+def macos_roots_wanted(
+    environ,  # The environment of the process (os.environ).
+    default_cafile = None,  # The file of roots Python's OpenSSL reads when nothing is said (ssl.get_default_verify_paths().cafile).
+    switch = None,  # The value of CMETA_SYSTEM_ROOTS.
+    static_cafile = MACOS_STATIC_CAFILE,  # Apple's copy of the old list.
+):
+    """
+        Whether cMeta gives its Python the roots macOS trusts, on a Mac: only when the person said nothing about roots
+        (neither SSL_CERT_FILE nor SSL_CERT_DIR is set, CMETA_SYSTEM_ROOTS is not off) and Python reads Apple's old copy
+        or no file at all - a Python that brings a file of its own (Homebrew's, conda's, python.org's after its
+        "Install Certificates") keeps it.
+
+        Returns:
+            tuple: (True or False, why - the words "cx --version" shows).
+    """
+
+    if str(switch or '').strip().lower() in SYSTEM_ROOTS_OFF:
+        return False, f"Python's own - CMETA_SYSTEM_ROOTS={switch}"
+
+    for variable in ('SSL_CERT_FILE', 'SSL_CERT_DIR'):
+        if (environ.get(variable) or '').strip():
+            return False, f'{variable}={environ.get(variable)} (set before cMeta started)'
+
+    if default_cafile and os.path.realpath(default_cafile) != os.path.realpath(static_cafile):
+        return False, f"Python's own file of roots: {default_cafile}"
+
+    return True, ''
+
+
+def use_macos_trusted_roots(
+    folder,  # The folder of the file of roots (the cMeta home).
+    switch = None,  # The value of CMETA_SYSTEM_ROOTS.
+    logger = None,  # The engine's logger.
+    environ = None,  # The environment to set (os.environ).
+    platform = None,  # sys.platform (another in tests).
+):
+    """
+        At the engine's start: on a Mac, cMeta's Python - and every process the engine starts, which inherits the
+        variable - verifies servers against the roots macOS trusts, not against Apple's old copy that Python's OpenSSL
+        reads by default.
+
+        The file (MACOS_ROOTS_FILE in `folder`) is made by macos_trusted_roots when it is not there or a keychain
+        changed after it; otherwise two stat calls. SSL_CERT_FILE is set in this process's environment before its
+        first request: Python reads it when it makes a TLS context (urllib keeps the first one it made). Nothing
+        happens on another system, when the person said something about roots (macos_roots_wanted), or when the file
+        cannot be made and none was made before: cMeta then works as it did, and "cx --version" says why.
+
+        Returns:
+            dict: {'return': 0, 'used': True or False, 'path': the file or None, 'made': True when written now,
+                   'text': what "cx --version" shows}.
+    """
+
+    environ = os.environ if environ is None else environ
+
+    if platform is None:
+        import sys
+        platform = sys.platform
+
+    if platform != 'darwin':
+        return {'return': 0, 'used': False, 'path': None, 'made': False, 'text': "Python's own (the system's roots)"}
+
+    path = os.path.join(str(folder), MACOS_ROOTS_FILE)
+    used = {'return': 0, 'used': True, 'path': path, 'made': False,
+            'text': f'{path} (the roots macOS trusts, given to Python as SSL_CERT_FILE by cMeta)'}
+
+    # set by this cMeta before: an earlier engine of this process, or the process that started this one
+    if (environ.get('SSL_CERT_FILE') or '') == path and not (environ.get('SSL_CERT_DIR') or '').strip():
+        return used
+
+    # Python's own file: the one its OpenSSL was built to read (not .cafile, which follows SSL_CERT_FILE of the process)
+    import ssl
+    built = ssl.get_default_verify_paths().openssl_cafile
+    default_cafile = built if built and os.path.isfile(built) else None
+
+    wanted, why = macos_roots_wanted(environ, default_cafile, switch, MACOS_STATIC_CAFILE)
+    if not wanted:
+        return {'return': 0, 'used': False, 'path': None, 'made': False, 'text': why}
+
+    if not roots_file_fresh(path, MACOS_KEYCHAINS):
+        r = macos_trusted_roots(path, keychains=MACOS_KEYCHAINS)
+        if r['return'] > 0:
+            if logger is not None:
+                logger.info(f'the roots macOS trusts were not read: {r["error"]}')
+            if not os.path.isfile(path):
+                return {'return': 0, 'used': False, 'path': None, 'made': False,
+                        'text': f"Python's own ({default_cafile or 'no file'}) - the roots macOS trusts were not read: {r['error']}"}
+            # an older file of the same roots is better than Apple's old copy
+            used['text'] += f' - not made again: {r["error"]}'
+        else:
+            used['made'] = True
+            if logger is not None:
+                logger.info(f'the roots macOS trusts were written to {path} ({r["count"]} of {r["exported"]} certificates)')
+
+    environ['SSL_CERT_FILE'] = path
+
+    return used
+
+##################################################################################################
 if __name__ == '__main__':
     # A launcher's questions (the cserver app's _run.bat / _run.sh): tailscale_ipv4 - the address alone on stdout
     # (--param.host=tailscale); port_free <host> <port> - nothing while no server listens there (before a start).

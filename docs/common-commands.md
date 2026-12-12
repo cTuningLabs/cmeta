@@ -244,7 +244,9 @@ place at once. `cx repo duplicates` lists them and compares the copies;
 `cx repo duplicates --fix` settles them one by one (a new UID for one copy, or one
 copy moved to the trash). With `cx config set default --meta.duplicate_uids=error`
 such an artifact cannot be used and the index commands end with an error until it
-is settled ([using-cmeta.md §11](using-cmeta.md)).
+is settled ([using-cmeta.md §11](using-cmeta.md)). A category that two repositories
+carry is listed and said in the same way, and never refused: the copy of the
+repository that comes first is the one whose commands run.
 
 Categories holding very many artifacts can spread them into sub-directories
 (`sharding_slices`) and/or skip the index entirely (`no_index: true`) — see

@@ -117,7 +117,8 @@ request. See [`AGENTS.md`](AGENTS.md) for architecture and conventions.
    agreed before you invest time.
 2. Create a branch from `dev` (`YYYYMMDD-<short-topic>`), make your change, and add or update tests.
 3. Ensure `python -m pytest tests` and `flake8 cmeta` pass locally.
-4. Commit with `-s` (DCO sign-off).
+4. Commit with `-s` (DCO sign-off). Optional: the maintainers write the longer story of a change into a
+   development log with `cx devlog` (a category of [cMeta AOps](https://github.com/cTuningLabs/cmeta-aops)).
 5. Open a pull request into `dev`, describing the change and referencing any related issue.
 
 Please do not include local paths, credentials, API keys, or personal workflow
@@ -139,7 +140,7 @@ The current terms are DCO sign-off as described above.
 ## Reporting security issues
 
 Please do **not** open a public issue for a security vulnerability or a leaked
-secret. Email **gfursin@gmail.com** directly.
+secret. Email **gfursin@gmail.com** directly (the same in [SECURITY.md](SECURITY.md)).
 
 ---
 

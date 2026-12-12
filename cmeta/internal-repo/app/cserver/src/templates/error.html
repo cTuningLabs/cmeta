@@ -2,8 +2,39 @@
 
 {% block title %}cMeta error{% endblock %}
 
+{% block extrastyle %}
+  {{ super() }}
+
+  <!-- The error page follows the theme every page of the server shares (cmeta.theme of this browser, as the bar
+       above it does): with the dark theme the whole page is dark, not the bar alone. The page is the server's
+       own, so it colours the document itself; its classes start with "cme-". -->
+  <style>
+    html.cme-dark, html.cme-dark body { background: #14161a; color: #e8eaee; }
+    html.cme-light, html.cme-light body { background: #ffffff; color: #14161a; }
+    body { font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .cme-box { max-width: 900px; margin: 26px auto 0; padding: 14px 18px; border: 1px solid #e3e6ec;
+               border-left: 4px solid #d1453b; border-radius: 8px; background: #ffffff; overflow-wrap: anywhere; }
+    html.cme-dark .cme-box { border-color: #2c3038; border-left-color: #f0766b; background: #1b1e24; }
+  </style>
+
+  <script>
+    (function () {
+      function apply() {
+        var dark = false;
+        try { dark = window.localStorage.getItem('cmeta.theme') === 'dark'; } catch (e) { /* no storage: light */ }
+        var root = document.documentElement;
+        root.classList.toggle('cme-dark', dark);
+        root.classList.toggle('cme-light', !dark);
+      }
+      apply();
+      // the switch of the bar, and another tab: the page follows at once
+      window.addEventListener('storage', function (e) { if (e.key === 'cmeta.theme') apply(); });
+    })();
+  </script>
+{% endblock %}
+
 {% block content %}
 
-<b>cMeta error:</b> {{ message }}!
+<div class="cme-box" id="cme-error"><b>cMeta error:</b> {{ message }}!</div>
 
 {% endblock %}

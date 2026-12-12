@@ -65,6 +65,7 @@ Reference content repository: https://github.com/cTuningLabs/cmeta-aops
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Quickstart](docs/quickstart.md): try it in two minutes - the first commands, the web pages, the same from Python
 - [Installation](docs/installation.md): pip / uv / source, extras for serial vs async use
 - [Common commands](docs/common-commands.md): everyday cheatsheet
 - [Using cMeta](docs/using-cmeta.md): the full guide — CLI flags, artifacts, ctx, resolution, repositories, configs, adding categories, scaling, indexing
@@ -72,6 +73,9 @@ Reference content repository: https://github.com/cTuningLabs/cmeta-aops
 - [Async and concurrency](docs/async-and-concurrency.md): CMeta vs CMetaAsync, FastAPI, and the locking/atomic-write guards for a shared CMETA_HOME
 - [Configuration](docs/configuration.md): the `config` category
 - [cTuning.ai platform](docs/cplatform.md): connecting to the hosted API
+- [Sensitivity and access](docs/sensitivity.md): labels on repositories and the scope a server passes with every call
+- [Protected files and keys](docs/protection.md): files sealed with a key, a person's and a team's keys
+- [Project status](docs/project-status.md): releases, compatibility by extension, scope
 - [Known issues](docs/known-issues.md): tracked defects and planned improvements
 
 ## For AI agents extending cMeta
@@ -82,7 +86,8 @@ Reference content repository: https://github.com/cTuningLabs/cmeta-aops
 
 ## Optional
 
-- [README](README.md): project overview and quickstart
+- [README](README.md): project overview and where everything is
+- [SECURITY](SECURITY.md): how to report a vulnerability or a leaked secret
 - [CONTRIBUTING](CONTRIBUTING.md): DCO-based contribution policy
 - [CHANGELOG](CHANGELOG.md): release notes
 - Source of truth for dispatch: `cmeta/core.py` (`CMeta.access`)

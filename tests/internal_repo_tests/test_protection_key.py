@@ -108,6 +108,17 @@ def test_a_persons_key_and_a_teams_key_as_a_person_types_them(team):
     rc, out = team.cx('protection.key', 'status')
     assert rc == 0 and 'person  ana-key,' in out and 'team    example-team-key,' in out and d['fingerprint'] in out
 
+    # the listing is the command's own answer: two headings, plain lines, a holder of a team's key per line
+    lines = [x.rstrip() for x in out.splitlines()]
+    assert 'Self key:' in lines and 'All keys:' in lines and lines.index('Self key:') < lines.index('All keys:')
+    assert not any(x.startswith('cMeta info:') for x in lines), out
+    assert any(x.strip().startswith('1 holder(s)') for x in lines)
+    assert [x.strip() for x in lines if x.strip().startswith('- ')] == ['- ' + d['holders'][0]['key']]
+
+    rc, out = team.cx('protection.key', 'status', 'example-team-key')
+    assert rc == 0 and 'Key:' in [x.rstrip() for x in out.splitlines()] and 'All keys:' not in out
+    assert any(x.strip().startswith('- ' + d['holders'][0]['key']) and ', since ' in x for x in out.splitlines()), out
+
 
 def test_give_and_take(team):
     rc, out = team.cx('protection.key', 'open', 'example-team-key', '--identity=ben-key')
@@ -132,6 +143,41 @@ def test_give_and_take(team):
     assert rc == 0, out
 
 
+def test_a_key_that_got_a_new_name_is_listed_under_it(team):
+    """A key keeps its UID when it gets a new name, and a record keeps the name of before: the holders of a team's
+    key and "I am" were listed under names that no key of the machine had any more."""
+    rc, out = team.cx('protection.key', 'give', 'example-team-key', 'ben-key', '--identity=ana-key', '--passphrase_file=' + team.phrase)
+    assert rc == 0, out
+    rc, out = team.cx('protection.key', 'identity', 'ben-key')
+    assert rc == 0, out
+
+    rc, out = team.cx('protection.key', 'mv', 'ben-key', 'ben-renamed-key')
+    assert rc == 0, out
+
+    # the key still opens the team's key (its copy is found by the UID), and a file is opened by the recorded "I am"
+    rc, out = team.cx('protection.key', 'open', 'example-team-key', '--identity=ben-renamed-key')
+    assert rc == 0 and 'opens here with ben-renamed-key,' in out, out
+    rc, out = team.cx('protection.key', 'open', 'example-team-key')
+    assert rc == 0, out
+
+    rc, out = team.cx('protection.key', 'status')
+    lines = [x.strip() for x in out.splitlines()]
+    assert rc == 0 and any(x.startswith('- ben-renamed-key,') for x in lines), out
+    assert not any(x.startswith('- ben-key,') for x in lines), out
+    assert any(x.startswith('I am ben-renamed-key,') and '; recorded there as ben-key,' in x for x in lines), out
+
+    rc, out = team.cx('protection.key', 'status', 'example-team-key')
+    assert rc == 0 and any(x.strip().startswith('- ben-renamed-key,') and ', recorded as ben-key,' in x for x in out.splitlines()), out
+
+    # what code reads: the recorded name stays where it was, the name of today is beside it
+    r = team.call(KEYS, 'status')
+    holders = [h for k in r['keys'] if k['kind'] == 'team' for h in k['holders']]
+    ben = [h for h in holders if h['key'].startswith('ben-key,')]
+    assert r['return'] == 0 and len(ben) == 1 and ben[0]['now'].startswith('ben-renamed-key,'), r
+    assert [h['now'] for h in holders if h['key'].startswith('ana-key,')] == [None]
+    assert r['identity'].startswith('ben-key,') and r['identity_now'].startswith('ben-renamed-key,')
+
+
 def test_a_file_sealed_with_a_teams_key_opens_for_a_holder_and_for_the_vaults_copy(team):
     plain = os.path.join(team.files, 'notes.txt')
     with open(plain, 'wb') as f:
@@ -152,6 +198,30 @@ def test_a_file_sealed_with_a_teams_key_opens_for_a_holder_and_for_the_vaults_co
 
     rc, out = team.cx('protection', 'decode', sealed, back + '2', '--key_file=' + team.vault)
     assert rc == 0 and open(back + '2', 'rb').read() == open(plain, 'rb').read(), out
+
+
+def test_a_persons_key_seals_no_file_and_that_is_said_before_anything_is_asked(team):
+    """--key=<a person's key> asked the passphrase, opened the private half and then ended in a KeyError: a
+    person's key holds nothing to seal a file with. It is said at once, with what does seal."""
+    plain = os.path.join(team.files, 'notes.txt')
+    with open(plain, 'wb') as f:
+        f.write(b'a made-up line\n')
+
+    for words in (['encode', plain, '--key=ana-key', '--passphrase_file=' + team.phrase],           # the right passphrase at hand
+                  ['encode', plain, '--key=ana-key'],                                               # none: nothing is asked for
+                  ['encode', plain, '--key=ben-key'],                                               # a key without a passphrase
+                  ['decode', plain, plain + '.out', '--key=ben-key']):
+        rc, out = team.cx('protection', *words)
+        assert rc != 0 and 'is a person\'s key' in out and 'cx protection.key team' in out, out
+        assert 'Traceback' not in out and 'KeyError' not in out and 'Passphrase' not in out, out
+    assert sorted(os.listdir(team.files)) == sorted(['ana.phrase', 'team.vault', 'notes.txt'])       # nothing was written
+
+    r = team.call(PROTECTION, 'encode', plain, key = 'ana-key', passphrase_file = team.phrase)
+    assert r['return'] > 0 and 'is a person\'s key' in r['error']
+
+    # a key that is not there is said as before
+    rc, out = team.cx('protection', 'encode', plain, '--key=no-such-key')
+    assert rc != 0 and 'no key "no-such-key" is here' in out
 
 
 ############################################################ what is never printed, what is never guessed
@@ -375,3 +445,85 @@ def test_the_self_test_passes_in_a_home_of_its_own(home):
     rc, out = home.cx('protection.key', 'selftest')
     assert rc == 0 and ' 0 failed' in out and 'FAIL  ' not in out, out[-1500:]
     assert home.call(KEYS, 'find', '*').get('artifacts', []) == []          # nothing of it is left in the home it was started from
+
+
+############################################################ what protects nothing; where a key in clear may be written
+def test_a_new_passphrase_of_spaces_alone_is_refused(home):
+    blank = home.text('blank.phrase', ' ' * 12)
+    rc, out = home.cx('protection.key', 'person', 'cleo-key', '--passphrase_file=' + blank)
+    assert rc != 0 and 'spaces alone' in out, out
+    rc, out = home.cx('protection.key', 'person', 'cleo-key', '--passphrase_env=BLANK_PHRASE', env = {'BLANK_PHRASE': ' ' * 10})
+    assert rc != 0 and 'spaces alone' in out, out
+    assert not home.call(KEYS, 'find', 'cleo-key').get('artifacts')
+
+    phrase = home.text('cleo.phrase', '  a made-up phrase with spaces around  ')        # spaces inside a real one are kept
+    rc, out = home.cx('protection.key', 'person', 'cleo-key', '--passphrase_file=' + phrase)
+    assert rc == 0, out
+    rc, out = home.cx('protection.key', 'open', 'cleo-key', '--passphrase_file=' + phrase)
+    assert rc == 0, out
+
+
+def test_a_recovery_copy_is_never_written_inside_a_repository_or_a_missing_folder(team):
+    inside = os.path.join(team.path, 'repos', 'local', 'never.key')
+    rc, out = team.cx('protection.key', 'team', 'second-team-key', '--holders+=ana-key', '--out=' + inside)
+    assert rc != 0 and 'inside the repository' in out, out
+    assert not os.path.exists(inside) and not team.call(KEYS, 'find', 'second-team-key').get('artifacts')
+
+    missing = os.path.join(team.files, 'no-such-folder', 'x.key')
+    rc, out = team.cx('protection.key', 'team', 'second-team-key', '--holders+=ana-key', '--out=' + missing)
+    assert rc != 0 and 'is not there' in out, out
+    assert not team.call(KEYS, 'find', 'second-team-key').get('artifacts')
+
+
+def test_at_the_console_the_place_of_the_recovery_copy_is_asked(team, monkeypatch):
+    import builtins
+
+    monkeypatch.setattr(team.cm.utils.sys, 'console_input', lambda: True)
+    asked = []
+
+    def answer(text):
+        def typed(prompt = ''):
+            asked.append(prompt)
+            if isinstance(text, BaseException):
+                raise text
+            return text
+        return typed
+
+    def make(name, **more):
+        return team.cm.access(dict({'category': KEYS, 'command': 'team', 'arg1': name, 'holders': ['ana-key'], 'con': True}, **more))
+
+    # a place is typed (quotes and spaces around it are a person's habit): the key goes there
+    place = os.path.join(team.files, 'asked.vault')
+    monkeypatch.setattr(builtins, 'input', answer('  "%s"  ' % place))
+    r = make('asked-team-key')
+    assert r['return'] == 0 and r['out'] == os.path.abspath(place) and len(asked) == 1 and 'recovery copy' in asked[0], r
+    with open(place, encoding = 'utf-8') as f:
+        assert len(f.readline().strip()) == 43
+
+    # Enter alone: no copy is written, the key is made (it has a holder)
+    monkeypatch.setattr(builtins, 'input', answer(''))
+    r = make('quiet-team-key')
+    assert r['return'] == 0 and r['out'] is None, r
+
+    # the input ends, or Ctrl-C: nothing is made
+    for end in (EOFError(), KeyboardInterrupt()):
+        monkeypatch.setattr(builtins, 'input', answer(end))
+        r = make('never-team-key')
+        assert r['return'] > 0 and 'no place was given' in r['error'], r
+        assert not team.call(KEYS, 'find', 'never-team-key').get('artifacts')
+
+    # a place inside a repository, typed at the prompt, is refused like one given with --out
+    monkeypatch.setattr(builtins, 'input', answer(os.path.join(team.path, 'repos', 'local', 'typed.key')))
+    r = make('never-team-key')
+    assert r['return'] > 0 and 'inside the repository' in r['error'], r
+
+    # nothing is asked when --out says it, when the key comes from a vault's file, with -q, or without a console
+    def never(prompt = ''):
+        raise AssertionError('asked: ' + prompt)
+
+    monkeypatch.setattr(builtins, 'input', never)
+    assert make('said-team-key', out = os.path.join(team.files, 'said.vault'))['return'] == 0
+    assert make('vault-team-key', key_file = team.vault)['return'] == 0
+    assert make('q-team-key', quiet = True)['return'] == 0
+    monkeypatch.setattr(team.cm.utils.sys, 'console_input', lambda: False)
+    assert make('closed-team-key')['return'] == 0

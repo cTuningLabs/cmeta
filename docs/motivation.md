@@ -143,6 +143,23 @@ artifacts live in **content repositories** that you pull in, index, and share.
 That is nearly the whole model. The engine stays small on purpose; capability
 comes from the repositories plugged into it.
 
+### If you know a "second brain" tool
+
+If you know **Obsidian** or other "second brain" tools, the idea will feel familiar:
+local plain files, links between everything, an open format you are never locked
+into, and plugins. cMeta applies that idea to R&D work and adds one thing — the
+artifacts are **live**. A toolchain, a benchmark, a model, a dataset, a measured
+number or a report is something you *run* or *query* through the same interface,
+not only something you read, and an AI agent can do it exactly as a person does.
+
+### Works with the tools people already use
+
+cMeta works with the tools people already use: any operating system and target
+platform, from the data center to edge and mobile devices; AI coding assistants
+and agents such as Claude Code, OpenAI Codex, and OpenClaw; automation and
+workflow frameworks, through the same `cx` CLI and `access()` API; and
+knowledge-management systems such as Notion and Obsidian.
+
 ## Design principles
 
 **Complexity becomes artifacts.** The unit of everything is one small,
@@ -221,6 +238,17 @@ create themselves — which is why they reappear behind every aim above.
 
 cMeta is an engine; what it actually does depends on the content repositories
 plugged into it. These are the uses it is designed around.
+
+**Two ways people describe it.** As a *common engine for "operating systems for
+AI"*: a thin, uniform layer that connects, abstracts, and orchestrates the code,
+data, models, agents, and hardware that modern AI systems are assembled from, much
+as an operating system manages the resources of a machine. And as the *substrate
+of a research assistant*: AI agents operating a growing body of machine-readable,
+self-describing automations instead of improvised scripts, discovering what
+exists, composing it, extending it, and handing the result back in a form a person
+can read and rerun. The aim is deliberately modest — not a system that invents
+science, but one that lets experiments, builds, and benchmarks be set up, varied, and
+repeated without re-deriving the same work each time.
 
 **A research assistant for open science.** The recurring problem in research
 engineering is that knowledge about *how* something was done lives in prose,

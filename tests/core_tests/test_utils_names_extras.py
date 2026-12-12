@@ -20,6 +20,7 @@ from cmeta.utils.names import (
     parse_cmeta_ref_with_path,
     restore_cmeta_ref,
     get_sort_key_cmeta_obj_alias_or_uid,
+    uid_reads_as_number,
 )
 
 
@@ -36,6 +37,81 @@ def test_generate_cmeta_uid_is_16_hex_chars():
 def test_generate_cmeta_uid_uniqueness_across_batch():
     seen = {generate_cmeta_uid() for _ in range(100)}
     assert len(seen) == 100
+
+
+@pytest.mark.parametrize("uid,number", [
+    ("f4f792ab40c7498f", False),          # letters among the digits: the usual case
+    ("1234567890123456", True),           # digits alone: a number for YAML and JSON
+    ("9876543210987654", True),
+    ("0123456701234567", True),           # ... an octal number for YAML 1.1: what was written is gone
+    ("0123456789012345", True),           # (text for YAML 1.1, a number for others)
+    ("1234567890e12345", True),           # digits, one e, digits: an exponent for JSON and other YAML libraries
+    ("1e23456789012345", True),
+    ("1234567890E12345", True),
+    ("0b10101010101010", True),           # a binary number for YAML 1.1
+    ("0B10101010101010", True),
+    ("123456789012345e", False),          # an e at the end is no exponent
+    ("e123456789012345", False),
+    ("12345e6789e12345", False),          # two e
+    ("0b10101010101012", False),          # 0b and a 2
+    ("1b10101010101010", False),
+    ("123456789012345a", False),
+    ("abcdefabcdefabcd", False),
+    ("", False),
+])
+def test_uid_reads_as_number(uid, number):
+    assert uid_reads_as_number(uid) is number
+
+
+def test_uid_reads_as_number_takes_text_only():
+    for value in (None, 1234567890123456, 1.5, ['1234567890123456']):
+        assert uid_reads_as_number(value) is False
+
+
+def test_the_shapes_are_the_ones_the_yaml_reader_changes():
+    # what the YAML reader cMeta uses makes of `artifact: <UID>` written without quotes: every UID it hands over as
+    # something else than the text that was written has one of the shapes (the shapes name more: what JSON and the
+    # YAML libraries of other languages read as a number)
+    import yaml
+
+    for uid in ("1234567890123456", "9876543210987654", "0123456701234567", "0b10101010101010"):
+        read = yaml.safe_load('artifact: ' + uid)['artifact']
+        assert not isinstance(read, str) and uid_reads_as_number(uid), uid
+    for uid in ("f4f792ab40c7498f", "123456789012345e", "0b10101010101012", "abcdefabcdefabcd"):
+        assert yaml.safe_load('artifact: ' + uid)['artifact'] == uid and not uid_reads_as_number(uid), uid
+
+
+def test_a_new_uid_is_never_one_that_reads_as_a_number(monkeypatch):
+    import uuid
+
+    import cmeta.utils.names as names
+
+    # the draws: three that a reader takes for a number, then one that stays text
+    draws = iter(['1234567890123456', '1234567890e12345', '0b10101010101010', 'f4f792ab40c7498f', 'aaaaaaaaaaaaaaaa'])
+
+    class Drawn:
+        def __init__(self, text):
+            self.hex = text + '0' * 16
+
+    monkeypatch.setattr(names.uuid, 'uuid4', lambda: Drawn(next(draws)))
+    assert generate_cmeta_uid() == 'f4f792ab40c7498f'
+    assert generate_cmeta_uid() == 'aaaaaaaaaaaaaaaa'
+    monkeypatch.undo()
+
+    # ... and with the real draws: valid, and none with such a shape
+    for _ in range(20000):
+        uid = generate_cmeta_uid()
+        assert is_valid_cmeta_uid(uid) and not uid_reads_as_number(uid), uid
+
+
+def test_a_uid_with_such_a_shape_that_exists_stays_valid():
+    # nothing existing changes: the UIDs of today are valid, cMeta writes such a one in quotes
+    import yaml
+
+    for uid in ("1234567890123456", "0123456701234567", "0b10101010101010"):
+        assert is_valid_cmeta_uid(uid)
+        assert parse_cmeta_name('some-alias,' + uid) == {'return': 0, 'name': {'alias': 'some-alias', 'uid': uid.lower()}}
+        assert yaml.safe_load(yaml.safe_dump({'artifact': uid}))['artifact'] == uid
 
 
 @pytest.mark.parametrize("uid,ok", [

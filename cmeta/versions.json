@@ -293,6 +293,10 @@
     {
       "version": "0.46.0",
       "version_date": "20261202"
+    },
+    {
+      "version": "0.47.0",
+      "version_date": "20261212"
     }
   ]
 }
