@@ -143,17 +143,19 @@ reads. It also rewrites the tracked `.rst` files under `docs/en/`; commit them o
 ## 8. Tell `cx --version` about it
 
 `cx --version` asks the cTuning.ai API (`default_ctuning_api`, command `get-last-cmeta-version`) for the
-latest version. It warns when the installed one is older. The API answers the newer of two versions:
-the platform's `cmeta_last_version` setting and the cMeta that the platform server itself runs.
+latest version. It warns when the installed one is older. The site answers the newer of two versions:
+the cMeta that the site itself runs on, and `cmeta_last_version` of the site's settings when that names
+a newer one.
 
-This is deliberate: users are told to update only when the maintainer says so. Change the setting only
-**after** the PyPI upload. Before it, `cx --version` would tell people to update to a version that pip
-cannot find.
+This is deliberate: users are told to update only when the maintainer says so, and only **after** the
+PyPI upload. Before it, `cx --version` would tell people to update to a version that pip cannot find.
 
-- **Set it.** In the cTuning platform, set `cmeta_last_version` to `X.Y.Z` in
-  `repo/app/ctuning.server/dev/config.py` (`DEF_ENV_VALUES`). The environment variable
-  `CTUNING_SERVER_CMETA_LAST_VERSION` on the server overrides it.
-- **Deploy.** Deploy the platform and restart it; the setting is read when the server starts.
+- **The usual way: upgrade the site.** After the PyPI upload, upgrade the cMeta that the cTuning.ai site
+  runs on and restart the site. It then announces the version it runs on; nothing else is set (0.47.0
+  was announced this way).
+- **Or announce without upgrading the site.** Set `cmeta_last_version: X.Y.Z` in the site's settings and
+  restart the site; the setting is read when the server starts. Remove the line once the site itself
+  runs that version.
 - **Check.**
 
   ```bash
