@@ -103,8 +103,8 @@ configs:
         desc: the Far Manager (or far2l) to run, when it is not on PATH or in its usual folder
         type: path
       browse_terminal:
-        desc: the terminal of the Shell button (default - COMSPEC on Windows, Terminal on macOS, the first terminal
-          emulator found on Linux)
+        desc: the terminal of the Shell button, and the one far2l draws in for the Far button on Linux and macOS
+          (default - COMSPEC on Windows, Terminal on macOS, the first terminal emulator found on Linux)
         type: path
       browse_title:
         desc: the heading and title of the page

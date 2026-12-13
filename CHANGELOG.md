@@ -3,6 +3,14 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.47.0.1)
+- **The Far button opens far2l on Linux and macOS.** far2l, the port of Far Manager to Linux and macOS, draws in a
+  terminal; started by the page's server, which has none, it showed nothing. On macOS the button now opens a Terminal
+  window that runs far2l at the folder (a `.command` file that removes itself - no Apple Events, so no permission is
+  asked); on Linux far2l opens its own window when its window backend (far2l-wx) is there, else it runs in the first
+  terminal found (`browse_terminal` of the cserver config first), each terminal with its own way to run a program
+  (`gnome-terminal --`, `xfce4-terminal -x`, `-e` ...). far2l is also looked for in `/opt/homebrew/bin`,
+  `/usr/local/bin` and `/usr/bin`: a server started by a service or over ssh may not have them on its PATH. A file
+  the search found opens with `far2l -cd <file>`. Checked on macOS 27 (a real Terminal window) and Ubuntu 26.04.
 - **`--url` links to the artifact's page.** `cx <category> find <artifact> --url` (and `cx . info --url`) printed
   and copied `<server>/far?hcref=<cRef>` - a page that no cMeta ships. Unset, it is now `<server>/cref/<cRef>`, the
   engine's own page of the artifact (`cserver_url` of the config `default`, else `http://127.0.0.1:8004`), with its

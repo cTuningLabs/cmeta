@@ -866,6 +866,62 @@ def test_open_a_folder_only_from_this_machine_and_from_a_page_of_this_server(cm)
     assert 'error' in web(cm, BOTH, native_action='open', uid=uid, dry='1')['json']
 
 
+def _browse_module():
+    """The module of cserver.browse loaded from its file, for its helpers (the open commands)."""
+    import importlib.util
+    import cmeta.core
+    path = os.path.join(os.path.dirname(os.path.abspath(cmeta.core.__file__)), 'internal-repo', 'category',
+                        'cserver.browse', 'api', 'v1.py')
+    spec = importlib.util.spec_from_file_location('cserver_browse_under_test', path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_far2l_on_macos_and_linux_draws_in_a_terminal(monkeypatch, tmp_path):
+    """far2l (Far on Linux and macOS, 2026-12-13) is a terminal program: started by a server with no terminal it
+    showed nothing. macOS: Terminal runs a .command file (no Apple Events, no permission to ask); Linux: its own
+    window when far2l-wx is there, else the first terminal, each with its own way to run a program."""
+    import shlex
+    m = _browse_module()
+    far, target = '/usr/bin/far2l', str(tmp_path)
+    a_file = tmp_path / 'a b.txt'
+    a_file.write_text('x')
+
+    monkeypatch.setattr(m.sys, 'platform', 'darwin')
+    argv, err = m._far_posix(far, target, '')
+    assert not err and argv[:3] == ['open', '-a', 'Terminal'] and isinstance(argv[3], m._TerminalScript)
+    assert argv[3].command == 'cd %s && exec /usr/bin/far2l -cd %s' % (shlex.quote(target), shlex.quote(target))
+    argv, err = m._far_posix(far, str(a_file), 'iTerm')            # a file: its folder, the cursor on the file
+    assert argv[2] == 'iTerm' and argv[3].command == 'cd %s && exec /usr/bin/far2l -cd %s' % (
+        shlex.quote(target), shlex.quote(str(a_file)))
+    assert str(argv[3]).startswith('<a .command file that runs: cd ')    # what a dry run shows
+
+    monkeypatch.setattr(m.sys, 'platform', 'linux')
+    monkeypatch.setattr(m, '_far2l_gui', lambda f: False)
+    found = {'gnome-terminal': '/usr/bin/gnome-terminal', 'xterm': '/usr/bin/xterm'}
+    monkeypatch.setattr(m.shutil, 'which', lambda name: found.get(name))
+    assert m._far_posix(far, target, '') == (['/usr/bin/gnome-terminal', '--', far, '-cd', target], '')
+    found.pop('gnome-terminal')
+    assert m._far_posix(far, target, '')[0] == ['/usr/bin/xterm', '-e', far, '-cd', target]
+    found.clear()
+    argv, err = m._far_posix(far, target, '')
+    assert argv is None and 'browse_terminal' in err
+    monkeypatch.setattr(m, '_far2l_gui', lambda f: True)
+    assert m._far_posix(far, target, '') == ([far, '-cd', target], '')     # far2l-wx: a window of its own
+
+    if os.name != 'nt':                             # the .command file is written only when it really runs
+        started = []
+        monkeypatch.setattr(m.subprocess, 'Popen', lambda argv, **kw: started.append(list(argv)))
+        m._launch(['open', '-a', 'Terminal', m._TerminalScript('exit 0')], target)
+        script = started[0][-1]
+        assert started[0][:3] == ['open', '-a', 'Terminal'] and script.endswith('.command')
+        with open(script) as f:
+            assert f.read() == '#!/bin/sh\nrm -f "$0"\nexit 0\n'
+        assert os.access(script, os.X_OK)
+        os.remove(script)
+
+
 def test_a_bare_page_opens_with_the_presets_of_the_server(cm):
     r = cm.access({'category': 'config', 'command': 'set', 'arg1': 'cserver', 'con': False, 'meta': {
         'browse_title': 'Acme <knowledge>', 'browse_default_query': 'tag:sla', 'browse_default_repos': 'local',

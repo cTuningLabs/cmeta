@@ -168,9 +168,11 @@ import json
 import os
 import pickle
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -297,6 +299,11 @@ LINUX_TERMINALS = (              # (program, the flag that sets the working dire
     ('tilix', '--working-directory='), ('terminator', '--working-directory='),
     ('alacritty', '--working-directory='), ('kitty', '--directory='), ('foot', '--working-directory='),
     ('xterm', None))
+# How each terminal runs a program with its arguments (far2l, a terminal program, needs a terminal to draw in);
+# a terminal not named here takes -e
+TERMINAL_RUN = {'gnome-terminal': ['--'], 'xfce4-terminal': ['-x'], 'mate-terminal': ['-x'], 'terminator': ['-x'],
+                'kitty': [], 'foot': []}
+POSIX_FAR_DIRS = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/home/linuxbrew/.linuxbrew/bin')
 
 # What a bare /browse opens with: page state key -> cserver config key
 DEFAULT_KEYS = (('q', 'browse_default_query'), ('repos', 'browse_default_repos'),
@@ -1529,7 +1536,47 @@ def _find_far(cfg):
             f = os.path.join(d, 'Far.exe')
             if os.path.isfile(f):
                 return f, False
+    else:
+        # a server started by a service or over ssh may have no Homebrew or /usr/local on its PATH
+        for d in POSIX_FAR_DIRS:
+            f = os.path.join(d, 'far2l')
+            if os.path.isfile(f) and os.access(f, os.X_OK):
+                return f, False
     return wrapper, bool(wrapper)
+
+
+class _TerminalScript(str):
+    """The last word of a command that runs in Terminal.app: a .command file that _launch writes when the command
+    really runs (a dry run writes nothing). As text it says what the file runs."""
+    def __new__(cls, command):
+        obj = super().__new__(cls, '<a .command file that runs: %s>' % command)
+        obj.command = command
+        return obj
+
+
+def _far2l_gui(far):
+    """True when far2l has its window backend beside it (far2l-wx: <prefix>/lib/far2l/far2l_gui.so): started with
+    no terminal, it then opens a window of its own."""
+    prefix = os.path.dirname(os.path.dirname(os.path.realpath(far)))
+    return os.path.isfile(os.path.join(prefix, 'lib', 'far2l', 'far2l_gui.so'))
+
+
+def _far_posix(far, target, term):
+    """far2l on Linux or macOS, at target (a folder, or a file: its folder with the cursor on it) -> (argv, error).
+    far2l draws in a terminal: macOS - a Terminal window (a .command file: no Apple Events, so no permission to ask
+    for); Linux - its own window when it has one (far2l-wx), else the first terminal found."""
+    run = [far, '-cd', target]
+    if sys.platform == 'darwin':
+        folder = target if os.path.isdir(target) else os.path.dirname(target)
+        command = 'cd %s && exec %s' % (shlex.quote(folder), ' '.join(shlex.quote(a) for a in run))
+        return ['open', '-a', term or 'Terminal', _TerminalScript(command)], ''
+    if _far2l_gui(far):
+        return run, ''
+    for name, _flag in ([(term, None)] if term else []) + list(LINUX_TERMINALS):
+        exe = shutil.which(name)
+        if exe:
+            return [exe] + TERMINAL_RUN.get(os.path.basename(exe), ['-e']) + run, ''
+    return None, 'far2l needs a terminal to draw in, and none was found: set browse_terminal in the cserver config'
 
 
 def _desktop():
@@ -1552,7 +1599,11 @@ def _open_cmd(what, path, cfg, file=None):
             return None, ('Far Manager was not found: put it on PATH, or set browse_far in the cserver config '
                           '(far2l on macOS and Linux)')
         # Far given a file opens its folder with the cursor on it; a wrapper starts in the folder, without arguments
-        return ([far] if wrapper else [far, file or path]), ''
+        if wrapper:
+            return [far], ''
+        if os.name == 'nt':
+            return [far, file or path], ''
+        return _far_posix(far, file or path, term)
     if os.name == 'nt':
         if what == 'folder':
             return (['explorer', '/select,', file] if file else ['explorer', path]), ''
@@ -1591,6 +1642,13 @@ def _launch(argv, cwd):
         except OSError:                            # a job object that forbids breaking away
             subprocess.Popen(argv, cwd=cwd, creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)
         return
+    if argv and isinstance(argv[-1], _TerminalScript):
+        # Terminal.app runs a .command file in a new window; the file removes itself first
+        fd, script = tempfile.mkstemp(prefix='cmeta-open-', suffix='.command')
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('#!/bin/sh\nrm -f "$0"\n%s\n' % argv[-1].command)
+        os.chmod(script, 0o700)
+        argv = list(argv[:-1]) + [script]
     subprocess.Popen(argv, cwd=cwd, start_new_session=True, close_fds=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
