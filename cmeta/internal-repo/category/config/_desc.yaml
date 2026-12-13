@@ -14,10 +14,11 @@ configs:
         example: fgg
       url_cserver_info:
         desc: the address "cx <category> find <artifact> --url" prints and copies, the artifact's cRef appended to
-          it; the environment variable CMETA_SERVER_INFO_URL goes first; unset = cserver_url (this machine's cMeta
-          server as a browser reaches it) with /far?hcref=, else the default
+          it (quoted whole); the environment variable CMETA_SERVER_INFO_URL goes first; unset = cserver_url (this
+          machine's cMeta server as a browser reaches it) with /cref/ - the artifact's page - else the default; any
+          prefix works, also a link type that a program of the machine is registered for (my-scheme:)
         type: url
-        default: http://127.0.0.1:8004/far?hcref=
+        default: http://127.0.0.1:8004/cref/
       duplicate_uids:
         desc: an artifact UID that two folders carry (one UID names one artifact; the index holds the copy of the
           repository that comes first in repos.json) - warn = the copy in the index is used and every index run says

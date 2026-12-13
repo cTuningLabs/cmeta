@@ -661,13 +661,14 @@ class Category(InitCategory):
                     cfg = r['config_cmeta']
                     url = cfg.get('url_cserver_info', '')
 
-                    # Unset: the far page of this machine's cMeta server where a browser reaches it - cserver_url of
-                    # the same config, the address cx utils view_cref opens (2026-11-19: one key to change)
+                    # Unset: the artifact's page (/cref/<cRef>) on this machine's cMeta server where a browser reaches
+                    # it - cserver_url of the same config, the address cx utils view_cref opens (2026-11-19: one key
+                    # to change). Since 2026-12-13 the engine's own page, not /far: no cMeta ships a /far page.
                     base = str(cfg.get('cserver_url') or '').strip().rstrip('/')
                     if url == '' and base:
                         if not base.lower().startswith(('http://', 'https://')):
                             base = 'http://' + base
-                        url = base + '/far?hcref='
+                        url = base + '/cref/'
 
                 if url == '':
                     url = self.cm.cfg['url_cserver_info']

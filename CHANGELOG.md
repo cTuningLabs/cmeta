@@ -2,6 +2,14 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## DEV VERSION (0.47.0.1)
+- **`--url` links to the artifact's page.** `cx <category> find <artifact> --url` (and `cx . info --url`) printed
+  and copied `<server>/far?hcref=<cRef>` - a page that no cMeta ships. Unset, it is now `<server>/cref/<cRef>`, the
+  engine's own page of the artifact (`cserver_url` of the config `default`, else `http://127.0.0.1:8004`), with its
+  Open folder / Shell / Far buttons for a browser on the server's own machine. `url_cserver_info` and
+  `CMETA_SERVER_INFO_URL` still go first, and any prefix they name is used as it is - a link type that a program of
+  the machine is registered for too.
+
 ## 0.47.0
 - **A short README, and the documents it points to.** `README.md` is a page now: what cMeta is, how it is installed
   and a table of where everything is. What it held moved to `docs/quickstart.md` (the first commands),
