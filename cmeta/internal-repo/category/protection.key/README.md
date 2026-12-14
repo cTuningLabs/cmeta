@@ -123,8 +123,39 @@ Nothing is guessed. With none of the three, the command stops and lists the pers
 on this machine. Only a key whose private half is here can be made the identity.
 
 The same three say for whom `cx protection encode <file>` seals when no key is named at all: for my own key,
-with a warning that names it (the README of `protection`, "No key named"). With none of the three, that command
-asks a key at the console as before.
+with a warning that names it (the README of `protection`, "No key named") - unless this machine says a key to
+lock for (the next section). With none of them, that command asks a key at the console as before.
+
+## The key to lock for
+
+Who I am opens things. A file sealed with no key named may be meant for another key: a team's key held by my own
+key and a recovery key kept elsewhere, so that a backup opens with either. The key to lock for says it, apart from
+who I am:
+
+```
+cx protection.key lock_for example-team-key      with no key named, files are sealed FOR this key on this machine
+cx protection.key lock_for                       which key that is, and where that is said
+cx protection.key lock_for --unset               none: files are sealed for who I am again
+```
+
+- It is the key `protection_lock_for` of the default config, written as `alias,UID` (the same as `cx config set
+  default --meta.protection_lock_for=<key>`; `cx config unset default --meta.protection_lock_for` removes it).
+  `status` shows it under `Lock for:`, and its answer holds `lock_for`, `lock_for_from` and - for a key renamed
+  since - `lock_for_now`. Without it nothing is shown and everything is as before.
+- **A person's key or a team's key**, also one whose private half or key is elsewhere: only its public half
+  seals. A team's key without a recorded public half (made by cMeta 0.46 or 0.47) can be named: the task
+  `lock-file` of cMeta AOps locks for its holders, and `cx protection encode` refuses it with the line that records
+  the half (`cx protection.key team <key> --public`).
+- **Who reads it:** `cx protection encode <file>` and the task `lock-file` when no key is named. `--for`, `--key`,
+  a key file, the variable `CMETA_PROTECTION_KEY`, `--key_typed`, `--place` and `--identity` on the command come
+  first; then the key to lock for; then who I am (the variable `CMETA_PROTECTION_IDENTITY`, `protection_identity`).
+  The warning line says which: `(the key to lock for on this machine, said by the key protection_lock_for of the
+  default config)`.
+- **Found by its UID.** A key renamed since (`cx protection.key mv`) is still the key to lock for, under its name of
+  today ("recorded there as" the name said); another key that took its old alias is not.
+- **Never guessed, never replaced.** A name that is no key here is refused by `lock_for <key>`. A key said before
+  and gone since is shown as "NOT a key of this machine", and a command with no key named then seals nothing and
+  says so - it does not seal for who I am instead.
 
 ## The passphrase
 

@@ -31,3 +31,9 @@ configs:
           variable CMETA_PROTECTION_IDENTITY come before it; unset = a command that needs it stops and lists the
           person's keys of this machine
         example: my-key,0123456789abcdef
+      protection_lock_for:
+        desc: the key a file is locked FOR when no key is named (cx protection.key lock_for <key> sets it, as
+          alias,UID; found again by its UID) - a person's or a team's key of protection.key, apart from who I am;
+          cx protection encode <file> and the task lock-file of cMeta AOps seal for it; --for, --key and --identity
+          on a command come before it; unset = such a file is sealed for who I am (protection_identity)
+        example: my-team-key,0123456789abcdef

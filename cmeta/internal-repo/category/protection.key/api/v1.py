@@ -13,6 +13,7 @@ protection.key - the keys of protected files, kept as artifacts (README.md). The
     cx protection.key open <key>                               does it open here? The key itself is never shown
     cx protection.key status [<key>]                           what a key is, who holds it, which person I am here
     cx protection.key identity [<person key>]                  say which person's key is mine on this machine
+    cx protection.key lock_for [<key>] [--unset]               the key a file is locked FOR when no key is named
     cx protection.key selftest                                 the checks, with throwaway keys in a throwaway cMeta home
 
     cx protection encode <file> --key=<team key>               a file sealed with a team's key
@@ -36,6 +37,11 @@ and only who holds the team's key opens it. A machine may keep only the public h
 WHO I AM: a command that opens a team's key is told which person's key opens it: --identity=<person key>, else the
 variable CMETA_PROTECTION_IDENTITY, else the key protection_identity of the default config. Nothing is guessed: with
 none of them the command stops and lists the person's keys whose private half is on this machine.
+
+THE KEY TO LOCK FOR (2026-12-14): a person's or a team's key that a file is sealed FOR when no key is named (cx
+protection encode <file>, the task lock-file of cMeta AOps), apart from who I am - say a team's key held by my own
+key and a recovery key. The key protection_lock_for of the default config, written as alias,UID by `cx
+protection.key lock_for <key>` and found again by its UID. Without it, such a file is sealed for who I am, as before.
 
 THE PASSPHRASE of a person's key: --passphrase_file=<file> (its first line), else the variable
 CMETA_PROTECTION_PASSPHRASE (--passphrase_env=<NAME> names another one), else asked at the console and not shown.
@@ -63,6 +69,7 @@ CATEGORIES = 'category,dd9ea50e7f76467f'
 
 IDENTITY_ENV = 'CMETA_PROTECTION_IDENTITY'
 IDENTITY_KEY = 'protection_identity'             # of the default config
+LOCK_FOR_KEY = 'protection_lock_for'             # of the default config: the key a file is sealed FOR when no key is named
 PASSPHRASE_ENV = 'CMETA_PROTECTION_PASSPHRASE'
 PASSPHRASE_MIN = 8                               # characters of a new passphrase, at least
 
@@ -287,12 +294,32 @@ class Category(InitCategory):
         control = _control(ctx)
         return bool(ask) or bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
 
-    def _config_identity(self):
+    def _config_value(self, name):
+        """A key of the default config of this cMeta home, as a text ('' when it is not set)."""
         r = self.cm.access({'category': 'config,%s' % self.cm.cfg['category_config_uid'], 'command': 'read',
                             'arg1': self.cm.cfg['default_config_name'], 'con': False})
         if r['return'] > 0:
             return ''
-        return str((r.get('config_cmeta') or {}).get(IDENTITY_KEY) or '').strip()
+        return str((r.get('config_cmeta') or {}).get(name) or '').strip()
+
+    def _config_identity(self):
+        return self._config_value(IDENTITY_KEY)
+
+    def _lock_for_name(self):
+        """(the key a file is sealed FOR when no key is named, where that is said) - ('', '') when nothing says it.
+        Only the default config says it: --for on a command names a key, --identity says who I am."""
+        name = self._config_value(LOCK_FOR_KEY)
+        return (name, 'the key %s of the default config' % LOCK_FOR_KEY) if name else ('', '')
+
+    def _lock_for(self):
+        """The key to lock for, as it is said and as it is today: (what is said, where, the key or None, the error
+        or None). Found by its UID when it is said as alias,UID: a key renamed since is the same key, and another
+        key that took its old alias is not. ('', '', None, None) when nothing says it."""
+        said, where = self._lock_for_name()
+        if not said:
+            return '', '', None, None
+        key, e = self._find(said)
+        return said, where, key, e
 
     def _identity_name(self, identity = None):
         """(the person's key that says who I am, where that was said) - ('', '') when nothing says it."""
@@ -924,8 +951,90 @@ class Category(InitCategory):
         return {'return': 0, 'identity': person['name'], 'identity_from': 'the key %s of the default config' % IDENTITY_KEY}
 
     ########################################################################################################
+    def lock_for_(self, ctx, arg1 = None, unset = False):
+        """Say which key a file is locked FOR on this machine when no key is named, show it, or remove it.
+
+        A person's or a team's key - one whose private half or key is elsewhere too: a file is sealed for its
+        public half (a team's key without a public half yet: for its holders by the task lock-file; cx protection
+        encode refuses it until a holder records the half). It is written as alias,UID into the default config of
+        this cMeta home, as protection_lock_for (cx config set default --meta.protection_lock_for=<key>), and found
+        again by its UID: a key renamed since is the same key. `cx protection encode <file>` and the task lock-file
+        of cMeta AOps then seal for it when no key is named; --for, --key, a key file and --identity on a command
+        still come first. Without it they seal for who I am, as before. Who I am (cx protection.key identity) is not
+        changed by it: that key still opens files and teams' keys.
+
+        Args:
+            arg1 (str): The person's or team's key to lock for (default: only show).
+            unset (bool): Remove it: a file is sealed for who I am again when no key is named.
+        """
+        con = _control(ctx).get('con', False)
+        config = 'config,%s' % self.cm.cfg['category_config_uid']
+        said, where, key, e = self._lock_for()
+        answer = {'return': 0, 'lock_for': said or None, 'lock_for_from': where or None}
+        if key and key['name'] != said:
+            answer['lock_for_now'] = key['name']
+
+        if unset:
+            if arg1:
+                return _err('--unset removes the key to lock for: it takes no key (cx protection.key lock_for <key> says another one)')
+            if not said:
+                if con:
+                    print('cMeta info: no key to lock for is said on this machine: nothing to remove')
+                return dict(answer, removed = None)
+            r = self.cm.access({'category': config, 'command': 'unset', 'arg1': self.cm.cfg['default_config_name'],
+                                'meta': {LOCK_FOR_KEY: True}, 'con': False})
+            if r['return'] > 0:
+                return r
+            if con:
+                me = self._identity_name()[0]
+                print('cMeta info: the key to lock for, %s, is removed from the default config: with no key named, a file is sealed '
+                      'for who I am again (%s)' % ((key or {}).get('name') or said, me or 'nobody yet: cx protection.key identity <person key> says it'))
+            return {'return': 0, 'lock_for': None, 'lock_for_from': None, 'removed': said}
+
+        if not arg1:
+            if con:
+                if not said:
+                    me = self._identity_name()[0]
+                    print('cMeta info: no key to lock for is said on this machine: with no key named, a file is sealed for who I am (%s). '
+                          'cx protection.key lock_for <key> says another one' % (me or 'nobody yet'))
+                elif e:
+                    print('cMeta info: with no key named, a file is locked FOR %s (said by %s)' % (said, where))
+                    print('cMeta warning: %s: nothing is sealed by default until it is a key here, or "cx protection.key lock_for --unset" '
+                          'removes it' % e['error'])
+                else:
+                    print('cMeta info: with no key named, a file is locked FOR %s (said by %s%s)'
+                          % (key['name'], where, ('; recorded there as %s' % said) if key['name'] != said else ''))
+            return dict(answer, kind = key['kind'] if key else None, found = bool(key))
+
+        key, e = self._find(arg1)
+        if e:
+            return e
+        if key['kind'] == PERSON:
+            _, e = self._public(key)
+            if e:
+                return _err('%s: nothing can be sealed for it' % e['error'])
+        elif len(_unb64(key['desc'].get('public'))) != 32 and not key['desc'].get('holders'):
+            return _err('%s has neither a public half nor a holder here: nothing can be sealed for it' % key['name'])
+
+        r = self.cm.access({'category': config, 'command': 'set', 'arg1': self.cm.cfg['default_config_name'],
+                            'meta': {LOCK_FOR_KEY: key['name']}, 'con': False})
+        if r['return'] > 0:
+            return r
+
+        if con:
+            print('cMeta info: with no key named, a file is locked FOR %s on this machine (%s of the default config): cx protection encode '
+                  '<file>, cxt lock-file <file>' % (key['name'], LOCK_FOR_KEY))
+            if key['kind'] == TEAM and len(_unb64(key['desc'].get('public'))) != 32:
+                print('cMeta warning: %s has no public half recorded yet: cx protection encode seals nothing for it until a holder records '
+                      'it (cx protection.key team "%s" --public); the task lock-file locks for its holders' % (key['name'], key['name']))
+            elif key['kind'] == PERSON and not self._private_state(key)[1]:
+                print('cMeta info: its private half is not on this machine: what is sealed for it by default does not open here')
+        return {'return': 0, 'lock_for': key['name'], 'lock_for_from': 'the key %s of the default config' % LOCK_FOR_KEY, 'kind': key['kind']}
+
+    ########################################################################################################
     def status_(self, ctx, arg1 = None):
-        """What the keys of this machine are: their kind, who holds a team's key, which person I am here.
+        """What the keys of this machine are: their kind, who holds a team's key, which person I am here, and the
+        key a file is locked FOR when no key is named, when one is said (cx protection.key lock_for).
 
         Nothing secret is printed and no passphrase is asked. With a key, its details: for a person's key the
         public half to hand to whoever gives them a team's key; for a team's key its holders.
@@ -970,6 +1079,11 @@ class Category(InitCategory):
 
         said_now = today(said)
 
+        # the key to lock for: found by its UID, shown under its name of today ("lock_for_now" beside the recorded
+        # one when they differ); one that is no key here is shown as recorded, and said to be none
+        lock_said, lock_where, lock_key, _ = self._lock_for()
+        lock_now = lock_key['name'] if lock_key and lock_key['name'] != lock_said else None
+
         if con:
             # The listing is the command's own answer: plain lines under two headings, a holder per line (it was a
             # "cMeta info:" before every line, and the holders of a team's key on one long line).
@@ -977,6 +1091,19 @@ class Category(InitCategory):
             print('  I am %s' % (('%s (said by %s%s)' % (said_now or said, where, ('; recorded there as %s' % said) if said_now else '')) if said else
                                  'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
             print('')
+            if lock_said:
+                # only when one is said: without it the listing is the one of before
+                print('Lock for:')
+                if lock_key:
+                    print('  %s (said by %s%s): with no key named, a file is sealed FOR it' % (lock_key['name'], lock_where,
+                                                                                               ('; recorded there as %s' % lock_said) if lock_now else ''))
+                    if lock_key['kind'] == TEAM and len(_unb64(lock_key['desc'].get('public'))) != 32:
+                        print('  its public half is not recorded yet: cx protection encode refuses it until a holder records it '
+                              '(cx protection.key team "%s" --public); the task lock-file locks for its holders' % lock_key['name'])
+                else:
+                    print('  %s (said by %s): NOT a key of this machine - nothing is sealed by default until it is '
+                          '(cx protection.key lock_for --unset removes it)' % (lock_said, lock_where))
+                print('')
             print('Key:' if arg1 else 'All keys:')
             if not rows:
                 print('  no key is kept on this machine (cx protection.key person <alias> makes a person\'s key)')
@@ -1010,9 +1137,12 @@ class Category(InitCategory):
                     if arg1:
                         print('            in %s' % row['path'])
 
-        answer = {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
+        answer = {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows,
+                  'lock_for': lock_said or None, 'lock_for_from': lock_where or None}
         if said_now:
             answer['identity_now'] = said_now
+        if lock_now:
+            answer['lock_for_now'] = lock_now
         return answer
 
     ########################################################################################################

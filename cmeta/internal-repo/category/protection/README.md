@@ -125,8 +125,8 @@ Where a command takes the key from, in this order:
    (`--identity`, `--passphrase_file`, `--passphrase_env` as that category takes them);
 2. `--key_file=<file>`: the first line of the file;
 3. the environment variable `CMETA_PROTECTION_KEY`, or the one `--key_env=<NAME>` names;
-4. `encode` with none of these and no `--for`: no key is taken - the file is sealed **for my own key**, when this
-   machine says who I am (the next section);
+4. `encode` with none of these and no `--for`: no key is taken - the file is sealed **for the key to lock for**,
+   when this machine says one, else **for my own key**, when this machine says who I am (the next section);
 5. asked at the console, not shown (not with `-q`, and not when the command's input is closed): at `decode` of a
    file sealed with a key given directly, at `encode` when nothing says who I am, and at `encode --key_typed`
    whatever says it.
@@ -162,6 +162,29 @@ cMeta warning: the key my-laptop-key,0123456789abcdef is used by default (who I 
   that its private half is not on this machine.
 - Code that calls `encode` gets no line: its answer holds `default_key` and `default_key_from`.
 
+### The key to lock for
+
+A machine may say a key that a file with no key named is sealed for, apart from who I am: a person's or a team's
+key - say a team's key held by my own key and a recovery key, so that what I seal opens with either. It is the key
+`protection_lock_for` of the default config, which `cx protection.key lock_for <key>` writes as `alias,UID` (the
+README of `protection.key`). The order, with no key named:
+
+1. `--identity=<person key>` on the command: who I am for this one command, as above;
+2. the key to lock for;
+3. who I am on this machine: the variable `CMETA_PROTECTION_IDENTITY`, else `protection_identity`.
+
+The file is the one `--for=<that key>` makes - for a team's key, sealed for the team's public half: whoever holds
+the team's key opens it. The warning names it as the key to lock for:
+
+```
+cMeta warning: the key my-team-key,0123456789abcdef is used by default (the key to lock for on this machine, said by the key protection_lock_for of the default config): the file is sealed FOR it. --for=<key> seals for another one, --key_typed takes a key typed at the console
+```
+
+- It is found by its UID: a key renamed since is the same key, a key that took its old alias is not.
+- A key to lock for that is not a key of this machine (removed since, or named by hand), and a team's key without a
+  recorded public half, seal nothing and say so - the file is never sealed for who I am instead.
+- `default_key_from` of the answer is then `the key protection_lock_for of the default config`.
+
 ## A place
 
 `--place=<text>` binds a sealed file to a text, for example an artifact's UID and the file's path. The file then
@@ -181,7 +204,8 @@ stays as it was.
 With `--for`: no reader, a key that is not on this machine, a team's key without a recorded public half, a key
 given beside it (`--key`, `--key_file`, `--key_env`) or a place. With `--key_typed`: any other key beside it, and a
 command with no console to ask at. With no key named: who I am named by a key that is not a person's key of this
-machine. At `decode` of a file sealed for keys: a person
+machine, and a key to lock for that is not a key of this machine or a team's key without a recorded public half.
+At `decode` of a file sealed for keys: a person
 the file was not sealed for, a description that is cut or changed, a reader's copy that was changed or taken from
 another file.
 

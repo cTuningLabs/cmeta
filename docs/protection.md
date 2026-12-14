@@ -100,6 +100,11 @@ cx protection decode report.pdf.fpk                           # by you: asks you
   machine (step 2: `--default`, or `cx protection.key identity <key>`) - and a warning line names that key. It
   opens with `cx protection decode report.pdf.fpk`. On a machine where nothing says who you are, the command asks
   for a key as before; `--key_typed` asks for one in any case.
+- **A key to lock for, apart from who you are.** `cx protection.key lock_for example-team-key` makes a file with no
+  key named sealed for that key instead - a person's or a team's key, for example a team's key held by your own key
+  and a recovery key, so that what you seal opens with either. `cx protection.key lock_for` shows it, `--unset`
+  removes it; `--identity` on a command still comes first. The task `lock-file` of cMeta AOps (`cxt lock-file`)
+  follows it too.
 
 **A machine that only seals** keeps the team's public half and nothing else:
 

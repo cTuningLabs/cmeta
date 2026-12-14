@@ -2,6 +2,22 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## DEV VERSION (0.48.0.1)
+- **A default key to lock for, apart from who I am: `cx protection.key lock_for <key>`.** `cx protection encode
+  <file>` with no key named sealed for who I am - a person's key - so a file meant for a team's key (one's own key
+  and a recovery key together) needed `--for` every time. The key `protection_lock_for` of the default config now
+  names a person's or a team's key that such a file is sealed for: `lock_for <key>` writes it as `alias,UID`,
+  `lock_for` shows it, `lock_for --unset` removes it, and `status` shows it under `Lock for:` (its answer gains
+  `lock_for`, `lock_for_from` and, for a key renamed since, `lock_for_now`). The order with no key named:
+  `--identity` on the command, then the key to lock for, then who I am (the variable `CMETA_PROTECTION_IDENTITY`,
+  `protection_identity`); `--for`, `--key`, a key file, the variable `CMETA_PROTECTION_KEY`, `--key_typed` and
+  `--place` come first as before. A team's key is sealed for its public half. The key is found by its UID: a key
+  renamed since is the same key, another one that took its old alias is not. A key to lock for that is no key of
+  this machine, or a team's key without a recorded public half, seals nothing and says so - never for who I am in
+  its place. The warning line says "the key to lock for on this machine", and `default_key_from` names
+  `protection_lock_for`. Without the config key everything is as before. The task `lock-file` of cMeta AOps reads
+  it too. `category/protection.key/`, `category/protection/`; eight tests (`test_protection_lock_for.py`).
+
 ## 0.48.0
 - **An artifact of a category renamed by hand is found where it was moved.** A category renamed by hand keeps its
   UID, and the `_cmeta` of each of its artifacts still says the old alias. Moved to another repository (Move to of
