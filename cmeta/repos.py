@@ -3561,11 +3561,10 @@ class Repos:
                             self.logger.error (f"           Warning: {artifact} has no category UID in its 'category' key in {path_to_artifact}")
                             continue
 
+                        # (the alias an artifact's _cmeta says is not compared: a category renamed by hand keeps its
+                        # UID, and its artifacts still say the old alias - until 2026-12-14 such an artifact, moved
+                        # to another repository, was not found by `<category> reindex <UID>`)
                         if cmeta_category_name_parts['uid'] != category_uid:
-                            continue
-
-                        cmeta_category_alias = cmeta_category_name_parts.get('alias')
-                        if cmeta_category_alias is not None and cmeta_category_alias !='' and cmeta_category_alias != category_alias:
                             continue
 
                     if 'artifact' not in artifact_meta:

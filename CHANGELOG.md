@@ -3,6 +3,12 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.47.0.1)
+- **An artifact of a category renamed by hand is found where it was moved.** A category renamed by hand keeps its
+  UID, and the `_cmeta` of each of its artifacts still says the old alias. Moved to another repository (Move to of
+  /browse: the folder renamed, then `<category> reindex <UID>`), such an artifact was not found there - the reindex
+  compared that old alias with the category's new one and answered that the artifact is indexed at its old place,
+  and /browse put it back. The category's UID decides, as the comment above that comparison said: the comparison is
+  gone.
 - **`cx protection encode <file>` with no key named seals for my own key.** With none of `--for`, `--key`,
   `--key_file`, `--key_env` and the variable `CMETA_PROTECTION_KEY` not set, the command asked a key at the console.
   When this machine says who I am (`--identity`, the variable `CMETA_PROTECTION_IDENTITY`, or `protection_identity`
