@@ -1443,23 +1443,33 @@ def test_renaming_and_deleting_an_artifact(cm):
 def test_favourite_categories(cm):
     """The Favourites picker (2026-11-12): categories starred in the Categories picker, kept in the server's config
     (browse_favourite_categories, in the order starred) - by a viewer who may write everything, from a page of this
-    server; the page is told them, and whether this viewer may star."""
+    server; the page is told them, and whether this viewer may star. Each is kept as alias,UID (2026-12-14) and
+    answered by its name (favourites, as before) and as {ref, name, uid, here} (favourite_refs); a category is named
+    by its alias, alias,UID or its UID alone."""
     def fav(misc, cat, on='yes'):
         return web(cm, misc, native_action='favourite', cat=cat, on=on)['json']
 
+    def uid(cat):
+        r = cm.access({'category': 'category', 'command': 'find', 'arg1': cat, 'con': False})
+        return r['artifacts'][0]['cmeta_ref_parts']['artifact_uid'].lower()
+
+    log, work = 'log,' + uid('log'), 'work,' + uid('work')
     assert 'page of this server' in fav(LOCAL, 'log')['error']                  # a page of another site
     assert 'may write' in fav({'same_origin': True}, 'log')['error']           # a browser elsewhere, no browse_edit
     assert 'name of a category' in fav(BOTH, '../x')['error']
-    assert fav(BOTH, 'log') == {'favourites': ['log'], 'changed': True}
-    assert fav(BOTH, 'work')['favourites'] == ['log', 'work']                   # in the order starred
+    assert fav(BOTH, 'log') == {'favourites': ['log'], 'changed': True,
+                                'favourite_refs': [{'ref': log, 'name': 'log', 'uid': uid('log'), 'here': True}]}
+    assert fav(BOTH, work)['favourites'] == ['log', 'work']                     # in the order starred
+
     assert fav(BOTH, 'log')['changed'] is False                                 # once is enough
+    assert fav(BOTH, log)['changed'] is False                                   # by alias,UID the same
     r = cm.access({'category': 'config', 'command': 'read', 'arg1': 'cserver', 'con': False})
-    assert r['config_cmeta']['browse_favourite_categories'] == ['log', 'work']
+    assert r['config_cmeta']['browse_favourite_categories'] == [log, work]
     c = page_config(web(cm, LOCAL))
-    assert c['favourites'] == ['log', 'work'] and c['star'] is True
+    assert c['favourites'] == ['log', 'work'] and c['favourite_refs'] == [log, work] and c['star'] is True
     assert page_config(web(cm, None))['star'] is False                         # a browser elsewhere sees, never stars
-    assert fav(BOTH, 'log', on='no')['favourites'] == ['work']                  # unstarred: out of the Favourites alone
-    assert fav(BOTH, 'work', on='no')['favourites'] == []
+    assert [f['ref'] for f in fav(BOTH, 'log', on='no')['favourite_refs']] == [work]   # unstarred: out of the Favourites alone
+    assert fav(BOTH, uid('work'), on='no')['favourites'] == []                  # by its UID alone too
 
 
 def test_hot_tags(cm):

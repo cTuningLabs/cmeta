@@ -746,6 +746,47 @@ def test_scope_for_turns_a_record_into_the_keys_of_a_call(cm):
     assert 'default_sensitivity' not in scope_for({}, default_sensitivity='') and 'default_sensitivity' not in scope_for({})
 
 
+def test_an_item_alias_uid_names_its_repository_by_the_uid_also_after_a_rename(cm, tmp_path):
+    """2026-12-14 (names change, UIDs stay): an item of a list that is alias,UID - in hide_repos, allow_repos,
+    write_repos, and as a key of a person's record for scope_for - names its repository by the UID, before and after
+    the repository is renamed; until then it named nothing (a hide_repos of ['<alias>,<UID>'] hid nothing). A text
+    keeps its reading: split at its commas, each word an alias, a UID or a pattern."""
+    conf, pub = uid_of(cm, 'conf-repo', 'repo').lower(), uid_of(cm, 'pub-repo', 'repo').lower()
+
+    def scoped(alias_conf, alias_pub, tag):
+        c, p = '%s,%s' % (alias_conf, conf), '%s,%s' % (alias_pub, pub)
+        assert 'pub-note' not in find(cm, hide_repos=[p])                                    # hidden
+        assert 'pub-note' not in find(cm, hide_repos=p)                                      # a text, as before
+        assert 'conf-note' in find(cm, clearance='general', allow_repos=[c])                 # granted
+        assert 'conf-note' not in find(cm, clearance='general', allow_repos=['nothing-like-it,0123456789abcdef'])
+        r = cm.access({'category': 'log', 'command': 'create', 'arg1': '%s:w-%s' % (pub, tag), 'con': False,
+                       'write_repos': [p]})
+        assert r['return'] == 0, r                                                           # written into
+        r = cm.access({'category': 'log', 'command': 'create', 'arg1': '%s:w-%s' % (conf, tag), 'con': False,
+                       'write_repos': [p]})
+        assert r['return'] == 1 and 'may not write' in r['error'], r                         # not another one
+        scope = scope_for({'clearance': 'general', 'repos': {c: 'write', p: 'none'}})
+        assert scope['hide_repos'] == [p] and scope['allow_repos'] == [c] and scope['write_repos'] == [c]
+        assert 'conf-note' in find(cm, **scope) and 'pub-note' not in find(cm, **scope)
+        r = cm.access(dict({'category': 'log', 'command': 'create', 'arg1': '%s:s-%s' % (conf, tag), 'con': False}, **scope))
+        assert r['return'] == 0, r
+        assert clean_scope(cm)
+
+    scoped('conf-repo', 'pub-repo', 'a')
+    # both repositories renamed (their _cmr.yaml, reindexed by the UID): the items that still say the old aliases
+    for alias, uid in (('conf-repo', conf), ('pub-repo', pub)):
+        cmr = tmp_path / 'repos' / alias / '_cmr.yaml'
+        cmr.write_text(cmr.read_text(encoding='utf-8').replace('artifact: %s,' % alias, 'artifact: %s-renamed,' % alias),
+                       encoding='utf-8')
+        r = cm.access({'category': 'repo', 'command': 'reindex', 'arg1': uid, 'con': False})
+        assert r['return'] == 0, r
+    cm = CMeta(home=str(tmp_path))
+    assert uid_of(cm, 'pub-repo-renamed', 'repo').lower() == pub
+    assert 'pub-note' in find(cm, hide_repos=['pub-repo'])                    # the old alias alone names nothing now
+    scoped('conf-repo', 'pub-repo', 'b')
+    scoped('anything', 'else', 'c')                                                # the UID decides, whatever the alias
+
+
 def test_the_browse_page_follows_the_clearance_of_its_request(cm):
     def page(action, scope=None, **query):
         r = cm.access(dict({'category': 'cserver.browse', 'command': 'web', 'con': False, 'urls': dict(URLS),

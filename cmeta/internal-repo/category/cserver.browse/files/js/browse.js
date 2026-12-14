@@ -399,7 +399,7 @@
         });
         var row = h('label', {}, cb, h('span', {class: 'nm', title: x[0]}, x[0]), h('span', {class: 'n'}, String(x[1])));
         // a category's star (2026-11-12): in the Favourites picker or not - its tick here stays as it is
-        if (kind === 'cats' && CFG.star) row.appendChild(starButton(x[0]));
+        if (kind === 'cats' && CFG.star) row.appendChild(starButton(catKey(x[0])));
         box.appendChild(row);
       });
     }
@@ -434,31 +434,59 @@
   // click on any in Favourite category, it will start browsing just that category and allow to add a new artifact
   // there"): browse_favourite_categories of the server's config - the same on every device - starred in the Categories
   // picker (its tick untouched), one click in the Favourites picker browses one alone (+ new there when this viewer
-  // may write); a star again takes it out of the Favourites alone
-  function favourites() { return (CFG.favourites || []).slice(); }
+  // may write); a star again takes it out of the Favourites alone.
+  // Kept as alias,UID and found by the UID (2026-12-14, the user: "everything underneath is using UIDs to make sure
+  // that we can change names"): a renamed category keeps its star and shows its name of today. CFG.favourite_refs is
+  // what the config holds (until the index is read), options.favourite_refs the same found by the server:
+  // [{ref, name, uid, here}].
+  function uidOf(ref) {
+    // the UID of alias,UID (or of a UID alone) - an alias may hold commas, so only a UID after the last one counts
+    var s = String(ref || ''), i = s.lastIndexOf(','), u = (i >= 0 ? s.slice(i + 1) : s).trim().toLowerCase();
+    return /^[0-9a-f]{16}$/.test(u) ? u : '';
+  }
+  function aliasOf(ref) {
+    var s = String(ref || '').trim(), i = s.lastIndexOf(',');
+    return !uidOf(s) ? s : i >= 0 ? s.slice(0, i).trim() : '';
+  }
+  function favourites() {
+    var list = (options && options.favourite_refs) || CFG.favourite_refs || [];
+    return list.map(function (f) {
+      return typeof f === 'string' ? {ref: f, name: aliasOf(f) || f, uid: uidOf(f), here: false} : f;
+    });
+  }
+  // a category of the pickers as the favourites name it: its name and its UID (from the index of the categories)
+  function catKey(alias) {
+    var c = catInfo(alias);
+    return {name: alias, uid: c && c.uid ? String(c.uid).toLowerCase() : ''};
+  }
+  // by its UID; only a category the index gives no UID is compared by its name, with a favourite of no UID
+  function isFavourite(key) {
+    return favourites().some(function (f) { return key.uid ? f.uid === key.uid : (!f.uid && f.name === key.name); });
+  }
   var favBusy = false;
-  function starButton(name) {
+  function starButton(key) {
     var b = h('button', {type: 'button', class: 'cbr-star'});
     function paint() {
-      var on = favourites().indexOf(name) >= 0;
+      var on = isFavourite(key);
       b.classList.toggle('on', on);
       b.textContent = on ? '★' : '☆';
-      b.title = on ? name + ' is a favourite - click: not any more (it stays here)' : 'A favourite: ' + name + ' in ★ Favourites, one click away';
+      b.title = on ? key.name + ' is a favourite - click: not any more (it stays here)' : 'A favourite: ' + key.name + ' in ★ Favourites, one click away';
     }
     paint();
     b.addEventListener('click', function (e) {
       e.preventDefault();                          // inside the row's label: never its tick
       e.stopPropagation();
-      toggleFavourite(name, paint);
+      toggleFavourite(key, paint);
     });
     return b;
   }
-  function toggleFavourite(name, done) {
+  function toggleFavourite(key, done) {
     if (favBusy) return;
     favBusy = true;
-    var on = favourites().indexOf(name) < 0;
-    call('favourite', {cat: name, on: on ? 'yes' : 'no'}, null).then(function (j) {
-      CFG.favourites = j.favourites || [];
+    var on = !isFavourite(key);
+    call('favourite', {cat: key.uid ? (key.name ? key.name + ',' : '') + key.uid : key.name, on: on ? 'yes' : 'no'}, null).then(function (j) {
+      CFG.favourite_refs = j.favourite_refs || [];
+      if (options) options.favourite_refs = j.favourite_refs || [];
       buildFavourites();
       if (done) done();
     }).catch(function (e) {
@@ -472,9 +500,9 @@
     var list = favourites(), counts = {};
     ((options && options.cats) || []).forEach(function (x) { counts[x[0]] = x[1]; });
     btn.innerHTML = '&#9733; Favourites' + (list.length ? ': <b>' + list.length + '</b>' : '') + ' &#9662;';
-    btn.title = list.length ? 'Your favourite categories - one click browses one alone:\n' + list.join('\n')
+    btn.title = list.length ? 'Your favourite categories - one click browses one alone:\n' + list.map(function (f) { return f.name; }).join('\n')
                             : 'No favourite category yet: star one in Categories';
-    btn.classList.toggle('set', list.indexOf(st.cats) >= 0);
+    btn.classList.toggle('set', list.some(function (f) { return f.name === st.cats; }));
     pop.innerHTML = '';
     if (!list.length) {
       pop.appendChild(h('div', {class: 'cbr-fav-note'}, CFG.star
@@ -482,15 +510,16 @@
         : 'No favourite category on this server yet (a viewer who may write here stars them in Categories).'));
     } else {
       var box = h('div', {class: 'cbr-pick-list'});
-      list.forEach(function (name) {
+      list.forEach(function (f) {
+        var name = f.name;                         // its name of today (found by its UID)
         var here = Object.prototype.hasOwnProperty.call(counts, name);
-        var go = h('button', {type: 'button', class: 'cbr-fav-go',
+        var go = h('button', {type: 'button', class: 'cbr-fav-go', 'data-uid': f.uid || '',
                               title: here ? 'Browse ' + name + ' alone' + (CFG.edit ? ' - and add an artifact there (+ new)' : '')
                                           : name + ': not in the repositories plugged here'},
                    h('span', {class: 'nm'}, name), h('span', {class: 'n'}, here ? num(counts[name]) : '-'));
         go.addEventListener('click', function () { closePickers(); pickCategory(name); });
         var row = h('div', {class: 'cbr-fav' + (st.cats === name ? ' on' : '') + (here ? '' : ' gone')}, go);
-        if (CFG.star) row.appendChild(starButton(name));
+        if (CFG.star) row.appendChild(starButton({name: name, uid: f.uid || ''}));
         box.appendChild(row);
       });
       pop.appendChild(box);
@@ -833,7 +862,19 @@
     var pats = Array.isArray(CFG.edit) ? CFG.edit : [];
     return all.filter(function (r) { return pats.some(function (p) { return globMatch(r.toLowerCase(), String(p).toLowerCase()); }); });
   }
-  function lastRepo() { try { return localStorage.getItem('cbr-new-repo') || ''; } catch (e) { return ''; } }
+  // the repository of the last new artifact, kept as alias,UID (2026-12-14): chosen again by its UID, under its name of
+  // today; a bare alias kept before is chosen by its name and kept as alias,UID from then on
+  function lastRepo() {
+    var v = '';
+    try { v = localStorage.getItem('cbr-new-repo') || ''; } catch (e) { return ''; }
+    var uids = (options && options.repo_uids) || {}, u = uidOf(v), r;
+    if (u) {
+      for (r in uids) if (Object.prototype.hasOwnProperty.call(uids, r) && String(uids[r]).toLowerCase() === u) return r;
+      return '';
+    }
+    if (v && uids[v]) { try { localStorage.setItem('cbr-new-repo', v + ',' + String(uids[v]).toLowerCase()); } catch (e) { /* private mode */ } }
+    return v;
+  }
   function newArtifactForm(anchor, cat, preset) {
     var old = root.querySelector('.cbr-newform');
     if (old) { old.remove(); return; }
@@ -867,7 +908,7 @@
       msg.textContent = '';
       ok.disabled = true;
       call('create', {cat: cat, repo: repo.value, alias: name.value.trim(), tags: tags.value, dt: dt.checked ? 1 : 0}, 'creating ' + name.value.trim()).then(function (r) {
-        try { localStorage.setItem('cbr-new-repo', r.repo); } catch (x) {}
+        try { localStorage.setItem('cbr-new-repo', r.repo + (r.repo_uid ? ',' + r.repo_uid : '')); } catch (x) {}
         window.location.href = crefUrl(r.cat, r.created, r.uid);
       }).catch(function (err) { ok.disabled = false; msg.textContent = err.message; });
     });

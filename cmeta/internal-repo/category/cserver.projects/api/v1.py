@@ -37,6 +37,11 @@ the cards). Each button is an artifact of this category, cserver.projects::<name
 
     title:   Browse                the text of its button
     page:    browse                the page it opens on the server that shows it (/browse; a path or ?query may follow)
+    page_category: cserver.browse,14b2334988864507
+                                   the page's category as alias,UID, written by the page with page: and found by its
+                                   UID - a renamed page still opens, under its name of today (2026-12-14); a button of
+                                   before has it from the first read of the view by one who may change it; a page:
+                                   changed without it (an older cMeta, a hand edit) is found by its name again
     url:     https://host:8004/x   or an address of its own (a page of another machine, any link), instead of page
     section: cMeta                 the section it shows in
     order:   10                    its place, the smaller first; a section shows where its first button is
@@ -88,7 +93,8 @@ from cmeta.utils.names import alias_ends_with_uid, split_cmeta_name
 PREFIX = 'cserver.'
 
 # ---------------------------------------------------------------------------------------- the customized view
-VIEW_KEYS = ('title', 'page', 'url', 'section', 'order', 'star', 'note', 'newline')   # a button's _desc.yaml, in this order
+# a button's _desc.yaml, in this order; page_category: the page's category as alias,UID (2026-12-14)
+VIEW_KEYS = ('title', 'page', 'page_category', 'url', 'section', 'order', 'star', 'note', 'newline')
 STEP = 10                       # the distance between two orders numbered again
 FINEST = 1.0 / 1024             # the closest two orders may come before all are numbered again
 TEXT_MAX = 100                  # at most: a title or a section; a note; an address or a page
@@ -227,6 +233,18 @@ def _clean_page(page):
 def _page_name(page):
     """The name of the page a button opens: what its page has before a path or a query."""
     return re.split(r'[/?#]', str(page or ''), maxsplit=1)[0]
+
+
+def _page_tail(page):
+    """What a button's page has after the page's name: its path or its query ('' when none)."""
+    p = str(page or '')
+    return p[len(_page_name(p)):]
+
+
+def _page_ref(p):
+    """A page of this machine as a button keeps it (2026-12-14, names change - UIDs stay): its category's alias,UID."""
+    uid = str(p.get('uid') or '').strip().lower()
+    return '%s,%s' % (p['alias'], uid) if uid else ''
 
 
 def _title_of(url):
@@ -537,8 +555,9 @@ class Category(InitCategory):
 
     def _buttons(self):
         """Every button of the view in the plugged repositories, in no order -> [button]: uid, alias, repo, title,
-        page, url, section, order (None: none), note, marker (the record of a section: no page or address); _path and
-        _repo_uid (never sent to a page)."""
+        page, page_category (the page's category as alias,UID - '' in a button of before), url, section, order (None:
+        none), note, marker (the record of a section: no page or address); _path and _repo_uid (never sent to a
+        page)."""
         r = self.cm.access({'category': self._cat(), 'command': 'find', 'arg1': '', 'con': False})
         if r.get('return', 1) > 0:
             if r.get('return') == 16:
@@ -557,7 +576,8 @@ class Category(InitCategory):
             out.append({'uid': str(parts.get('artifact_uid') or '').lower(), 'alias': alias,
                         'repo': parts.get('repo_alias') or '',
                         'title': '' if marker else (str(d.get('title') or '').strip() or alias),
-                        'page': page, 'url': url,
+                        'page': page, 'page_category': str(d.get('page_category') or '').strip() if page else '',
+                        'url': url,
                         'section': str(d.get('section') or '').strip(), 'order': order if _num(order) else None,
                         'star': _yes(d.get('star')), 'note': str(d.get('note') or '').strip(), 'marker': marker,
                         'newline': _yes(d.get('newline')),
@@ -614,37 +634,83 @@ class Category(InitCategory):
             return '', 'the engine\'s own repository keeps no view: choose another one'
         return str(parts.get('artifact_uid') or parts.get('artifact_alias') or repo), ''
 
-    def _view(self, urls):
+    @staticmethod
+    def _page_index(pages):
+        """The pages of this machine by their names and by the UIDs of their categories."""
+        return {p['page']: p for p in pages}, {str(p['uid']).lower(): p for p in pages if p.get('uid')}
+
+    @staticmethod
+    def _page_of(button, by_name, by_uid):
+        """The page of this machine a button opens -> (the page or None, whether its page_category named it): by the
+        UID of its page_category (2026-12-14: a renamed page keeps its UID - never by the name then); a button of
+        before, without one, by the name of its page. The two keys are written together, page_category with the alias
+        of that time: when its alias is not the page its page: names, page: was changed without it (by an older cMeta
+        that keeps the view in the same repository, or by hand) and page: decides."""
+        name = _page_name(button.get('page'))
+        alias, uid = split_cmeta_name(button.get('page_category') or '')
+        if uid and (not alias or alias == PREFIX + name):
+            return by_uid.get(uid), True
+        return by_name.get(name), False
+
+    @staticmethod
+    def _as_today(button, page):
+        """A button with its page named as today: the page's name of today with the button's path or query, and its
+        alias,UID of today (the button as it is when its page is not here)."""
+        if not page or not button.get('page'):
+            return dict(button)
+        return dict(button, page=page['page'] + _page_tail(button['page']), page_category=_page_ref(page) or
+                    button.get('page_category', ''))
+
+    def _view(self, urls, misc=None):
         """The view as the page draws it -> {buttons (in order, with href and missing: a page this machine does not
         have), sections (every one, in order - an empty one too), markers (the records of the sections: [{uid,
         section}]), loose (the pages of this machine the view does not name), home (the repository that holds the
-        view), repos (those that may keep one), default_repo}."""
+        view), repos (those that may keep one), default_repo}. A button's page is found by the UID its page_category
+        keeps and named as today (2026-12-14); a button of before is found by its page's name, and - read for one who
+        may change the view, from a page of this server (misc) - gets its page_category from this first read on (that
+        one key written)."""
         scan = self._scan()
         if scan['return'] > 0:
             return {'error': scan.get('error', 'the index could not be read')}
         url_server = (urls or {}).get('url_server') or '/'
-        pages = {p['page']: p for p in scan['pages']}
+        by_name, by_uid = self._page_index(scan['pages'])
         every = _sort_buttons(self._buttons())
         buttons = [b for b in every if not b['marker']]
-        out = []
+        # written only for a page's own call (a followed link changes nothing) by one who may change the view
+        keep = misc is not None and bool(misc.get('same_origin')) and self._may_write(misc)[0]
+        out, named, kept = [], set(), []
         for b in buttons:
-            x = self._public(b)
             if b['page']:
-                p = pages.get(_page_name(b['page']))
-                x['href'] = url_server + b['page']
+                p, by_ref = self._page_of(b, by_name, by_uid)
+                if p is not None and not by_ref and keep and _page_ref(p):
+                    try:
+                        desc = dict(_read_desc(b['_path']))
+                        desc['page_category'] = _page_ref(p)
+                        _write_desc(b['_path'], desc)
+                        kept.append(b['alias'])
+                    except Exception as e:
+                        print('cMeta warning: cserver.projects: the button %s could not keep its page as alias,UID: %s'
+                              % (b['alias'], e))
+                x = self._public(self._as_today(b, p))
+                x['href'] = url_server + x['page']
                 x['missing'] = p is None
                 x['about'] = (p['desc'] or p['name']) if p else ''
+                if p is not None:
+                    named.add(str(p.get('uid') or '').lower() or p['page'])
             else:
+                x = self._public(b)
                 x['href'] = _clean_url(b['url'])[0]
                 x['missing'] = False
                 x['about'] = ''
             out.append(x)
-        named = {_page_name(b['page']) for b in buttons if b['page']}
+        if kept:
+            print('cMeta info: cserver.projects: %d button(s) of the view keep their page as alias,UID from now on '
+                  '(page_category): %s' % (len(kept), ', '.join(kept)))
         hide = _patterns(self._cserver_config().get('hide_repos'))
         loose = [{'page': p['page'], 'title': _card_title(p), 'about': p['desc'] or p['name'], 'repo': p['repo'],
                   'href': url_server + p['page']}
-                 for p in scan['pages'] if p['page'] not in named and not p['self'] and p['card']
-                 and not _hidden(p['repo'], hide)]
+                 for p in scan['pages'] if (str(p.get('uid') or '').lower() or p['page']) not in named
+                 and not p['self'] and p['card'] and not _hidden(p['repo'], hide)]
         pages_here = [{'page': p['page'], 'title': _card_title(p)} for p in scan['pages'] if not p['self'] and p['card']]
         return {'buttons': out, 'sections': _sections_of(every), 'loose': loose, 'pages': pages_here,
                 'markers': [{'uid': b['uid'], 'section': b['section']} for b in every if b['marker']],
@@ -759,7 +825,8 @@ class Category(InitCategory):
             b, error = self._create(where, _card_title(p), section, taken, generator)
             if error:
                 return {'error': error, 'made': len(made)}
-            b.update(title=_card_title(p), page=p['page'], url='', section=section, order=STEP * (k + 1), star=False, note='')
+            b.update(title=_card_title(p), page=p['page'], page_category=_page_ref(p), url='', section=section,
+                     order=STEP * (k + 1), star=False, note='')
             self._write(b, {})
             made.append(b)
         home = made[0]['repo'] if made else ''
@@ -774,17 +841,24 @@ class Category(InitCategory):
         before: before that button, order: exactly there - Undo) -> {'button', 'created'} and, for a change, 'old'
         and 'changed'; or {'error'}."""
         buttons = self._buttons()
-        given = {}
+        given, pages = {}, None
         if page not in (None, ''):
             given['page'], error = _clean_page(page)
             if error:
                 return {'error': error}
             given['url'] = ''
+            # the page's category as alias,UID (2026-12-14): found by the name given; a page this machine does not have
+            # has none (None: a change of a button keeps its own when the page is the one it has)
+            scan = self._scan()
+            pages = (scan.get('pages') or []) if scan.get('return', 1) == 0 else []
+            p = self._page_index(pages)[0].get(_page_name(given['page']))
+            given['page_category'] = (_page_ref(p) or None) if p else None
         elif url not in (None, ''):
             given['url'], error = _clean_url(url)
             if error:
                 return {'error': error}
             given['page'] = ''
+            given['page_category'] = ''
         if title is not None:
             given['title'], error = _clean_text(title, 'title', TEXT_MAX)
             if error:
@@ -811,15 +885,14 @@ class Category(InitCategory):
                 return {'error': 'order: a number is expected'}
 
         if str(uid or '').strip():
-            return self._view_change(buttons, uid, given, before)
+            return self._view_change(buttons, uid, given, before, pages)
 
         # a new button: a page or an address, a section; a title (else the page's card heading, the site's name)
         if not given.get('page') and not given.get('url'):
             return {'error': 'page: a page of this server or an address is needed'}
         if not given.get('title'):
             if given.get('page'):
-                scan = self._scan()
-                p = {x['page']: x for x in (scan.get('pages') or [])}.get(_page_name(given['page']))
+                p = self._page_index(pages or [])[0].get(_page_name(given['page']))
                 given['title'] = _card_title(p) if p else _page_name(given['page'])
             else:
                 given['title'] = _title_of(given['url']) or given['url'][:TEXT_MAX]
@@ -836,8 +909,9 @@ class Category(InitCategory):
         made, error = self._create(where, given['title'], sec, {x['alias'].lower() for x in buttons}, generator)
         if error:
             return {'error': error}
-        made.update(title=given['title'], page=given.get('page', ''), url=given.get('url', ''), section=sec,
-                    star=given.get('star', False), note=given.get('note', ''), newline=given.get('newline', False), order=None)
+        made.update(title=given['title'], page=given.get('page', ''), page_category=given.get('page_category') or '',
+                    url=given.get('url', ''), section=sec, star=given.get('star', False), note=given.get('note', ''),
+                    newline=given.get('newline', False), order=None)
         seq = [made if x['uid'] == '' else x for x in seq]
         if 'order' in given:
             made['order'] = _tidy(given['order'])
@@ -847,10 +921,22 @@ class Category(InitCategory):
         print('cMeta info: cserver.projects: added the button %s (%s) in %s' % (made['alias'], sec, made['repo']))
         return {'button': self._public(made), 'created': True}
 
-    def _view_change(self, buttons, uid, given, before):
+    def _view_change(self, buttons, uid, given, before, pages=None):
         button, error = self._one([x for x in buttons if not x['marker']], uid)
         if error:
             return {'error': error}
+        # its page as the view shows it - found by its UID, named as today (2026-12-14): what is written back with any
+        # change, and what Undo gives back
+        if button['page']:
+            if pages is None:
+                scan = self._scan()
+                pages = (scan.get('pages') or []) if scan.get('return', 1) == 0 else []
+            by_name, by_uid = self._page_index(pages)
+            button = self._as_today(button, self._page_of(button, by_name, by_uid)[0])
+        given = dict(given)
+        if 'page_category' in given and given['page_category'] is None:
+            # a page this machine does not have: the button keeps its own alias,UID when the page is the one it has
+            given['page_category'] = button['page_category'] if given.get('page') == button['page'] else ''
         old = {k: button[k] for k in ('title', 'page', 'url', 'section', 'star', 'note', 'newline', 'order')}
         new = dict(button, **{k: v for k, v in given.items() if k != 'order'})
         if not new['section']:
@@ -1062,9 +1148,12 @@ class Category(InitCategory):
         if error:
             return {'error': error}
         order = desc.get('order')
-        made.update(title='' if marker else (clean['title'] or alias), page=page, url=url, section=clean['section'],
-                    note=clean['note'], star=_yes(desc.get('star')), newline=_yes(desc.get('newline')),
-                    order=order if _num(order) else None, marker=marker)
+        # the page's category as alias,UID it kept (2026-12-14) - only a text that holds a UID
+        ref = str(desc.get('page_category') or '').strip() if page else ''
+        ref = ref if len(ref) <= TEXT_MAX and not CTRL_RE.search(ref) and split_cmeta_name(ref)[1] else ''
+        made.update(title='' if marker else (clean['title'] or alias), page=page, page_category=ref, url=url,
+                    section=clean['section'], note=clean['note'], star=_yes(desc.get('star')),
+                    newline=_yes(desc.get('newline')), order=order if _num(order) else None, marker=marker)
         self._write(made, {k: v for k, v in desc.items() if k not in VIEW_KEYS})
         print('cMeta info: cserver.projects: restored %s %s in %s' % ('the record of the section' if marker else 'the button',
                                                                       alias, made['repo']))
@@ -1085,7 +1174,7 @@ class Category(InitCategory):
                     r.pop('return', None)
                     return {'return': 0, 'json': r}
                 if na == 'view':
-                    out = self._view(urls)
+                    out = self._view(urls, misc)
                     out['edit'] = self._may_write(misc)[0]
                     return {'return': 0, 'json': out}
                 if na in VIEW_WRITES:

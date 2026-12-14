@@ -86,7 +86,24 @@
     toastTimer = setTimeout(function () { if (t.parentNode) { t.remove(); } }, action ? 10000 : (bad ? 8000 : 4000));
   }
 
-  function lastUsed() { try { return localStorage.getItem(LAST) || ''; } catch (e) { return ''; } }
+  // the repository moved to last, kept as alias,UID (2026-12-14, names change - UIDs stay): chosen again by its UID
+  // (repos: [alias, count, UID]), under its name of today; a bare alias kept before is chosen by its name once and kept
+  // as alias,UID from then on
+  function uidOf(ref) {
+    var s = String(ref || ''), i = s.lastIndexOf(','), u = (i >= 0 ? s.slice(i + 1) : s).trim().toLowerCase();
+    return /^[0-9a-f]{16}$/.test(u) ? u : '';
+  }
+  function keepLast(alias, uid) {
+    try { localStorage.setItem(LAST, uid ? alias + ',' + uid : alias); } catch (e) { /* private mode */ }
+  }
+  function lastUsed(repos) {
+    var v = '';
+    try { v = localStorage.getItem(LAST) || ''; } catch (e) { return ''; }
+    var u = uidOf(v), hit = null;
+    repos.forEach(function (r) { if (!hit && (u ? String(r[2] || '').toLowerCase() === u : r[0] === v)) { hit = r; } });
+    if (hit && !u && hit[2]) { keepLast(hit[0], String(hit[2]).toLowerCase()); }
+    return hit ? hit[0] : '';
+  }
 
   window.cmetaMove = function (o) {
     style();
@@ -150,11 +167,11 @@
       var to = chosen;
       o.api('move', { uid: o.uid, repo: to }).then(function (out) {
         if (!out || out.error) { err.textContent = (out && out.error) || 'no answer'; err.hidden = false; draw(); return; }
-        try { localStorage.setItem(LAST, to); } catch (e) { /* private mode */ }
+        keepLast(out.to || to, String(out.to_uid || '').toLowerCase());
         close();
         if (o.done) { o.done(out, false); }
         note('Moved ' + info.name + ' from ' + out.from + ' to ' + out.to + '.', false, function () {
-          o.api('move', { uid: o.uid, repo: out.from }).then(function (back2) {
+          o.api('move', { uid: o.uid, repo: out.from_uid || out.from }).then(function (back2) {
             if (!back2 || back2.error) { note((back2 && back2.error) || 'Undo failed', true); return; }
             if (o.done) { o.done(back2, true); }
             note('Moved back to ' + back2.to + '.');
@@ -187,8 +204,7 @@
       from.appendChild(el('b', '', out.from || '(registry)'));
       from.appendChild(document.createTextNode(' to:'));
       repos = out.repos || [];
-      var last = lastUsed();
-      chosen = repos.some(function (r) { return r[0] === last; }) ? last : '';
+      chosen = lastUsed(repos);
       draw();
       filter.focus();
     }, function (e) { from.textContent = ''; err.textContent = (e && e.message) || String(e); err.hidden = false; });

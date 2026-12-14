@@ -3,6 +3,25 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.47.0.1)
+- **An item `alias,UID` of `hide_repos`, `allow_repos` and `write_repos` names its repository by the UID.** One
+  item of a list in these keys of a call (and a key of a person's record for `scope_for`) that was `alias,UID`
+  named no repository at all: a `hide_repos` of `['<alias>,<UID>']` hid nothing, such a grant granted nothing and
+  such a write scope refused every write. It now names the repository of that UID, before and after the repository
+  is renamed. A text keeps its reading (split at its commas, each word an alias, a UID or a pattern), and the UID
+  alone works as before; an item without a UID after its last comma names nothing, as before.
+- **The engine's pages keep what they name by `alias,UID`: a rename loses nothing.** On /browse the favourite
+  categories (`browse_favourite_categories` of the config `cserver`) are kept as `alias,UID` and found by the UID: a
+  renamed category keeps its star and is shown under its new name. A bare alias kept before becomes `alias,UID` at
+  the page's first read by a viewer who may write everything (one that names no category here stays as it is), and a
+  list saved on /settings, which comes back split at its commas, is read whole. The answers keep `favourites` (the
+  names) and add `favourite_refs` (`{ref, name, uid, here}`); a category is starred by its alias, `alias,UID` or its
+  UID. The repository last used for a new artifact and for Move to is kept in the browser as `alias,UID` (`options`
+  answers `repo_uids`, `create` its `repo_uid`, `move_targets` a UID per repository, `move` `from_uid` and `to_uid`).
+  On /projects the pins are kept in the browser as the `alias,UID` of the page's category, and a button of the
+  customized view keeps `page_category: <category>,<UID>` beside `page:`: it opens its page by the UID after a rename,
+  under the page's new name. A button made before gets its `page_category` at the first read of the view by one who
+  may change it (that one key is written); an older cMeta reads `page:` as before, and a `page:` it changed (or a
+  hand edit) leaves `page_category` naming another page: then `page:` decides.
 - **The Far button opens far2l on Linux and macOS.** far2l, the port of Far Manager to Linux and macOS, draws in a
   terminal; started by the page's server, which has none, it showed nothing. On macOS the button now opens a Terminal
   window that runs far2l at the folder (a `.command` file that removes itself - no Apple Events, so no permission is

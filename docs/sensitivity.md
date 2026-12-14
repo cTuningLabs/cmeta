@@ -92,7 +92,9 @@ r = cm.access(dict(request, **scope))
 - `personal` as a clearance is for the server's owner alone: it reads every person's personal repositories too.
   Another person reads a personal repository by a grant of that repository.
 - Name repositories by their UIDs where they may be renamed or moved to another owner: a denial by an alias that
-  changed no longer denies.
+  changed no longer denies. An item of a list (a key of the record, an item of `hide_repos`, `allow_repos` or
+  `write_repos`) may be `alias,UID`: the UID decides (after cMeta 0.47.0; before, such an item named no repository).
+  A text is split at its commas, each word an alias, a UID or a pattern.
 
 ---
 

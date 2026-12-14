@@ -99,7 +99,11 @@ def test_the_view_is_made_from_this_machines_pages(cm):
     arts = cm.access({'category': 'cserver.projects', 'command': 'find', 'arg1': 'Hello', 'con': False})['artifacts']
     with open(os.path.join(arts[0]['path'], '_desc.yaml'), encoding='utf-8') as f:
         text = f.read()
-    assert list(yaml.safe_load(text)) == ['title', 'page', 'section', 'order']
+    assert list(yaml.safe_load(text)) == ['title', 'page', 'page_category', 'section', 'order']
+    # the page's category as alias,UID (2026-12-14): found by the UID after a rename
+    hello = cm.access({'category': 'category', 'command': 'find', 'arg1': 'cserver.hello', 'con': False})['artifacts'][0]
+    assert yaml.safe_load(text)['page_category'] == 'cserver.hello,' + hello['cmeta_ref_parts']['artifact_uid'].lower()
+    assert by_title(v)['cMeta browse']['page_category'] == 'cserver.browse,14b2334988864507'
     assert arts[0]['cmeta']['generator']['via'].startswith('cserver.projects')
     # made once: a second time is refused
     assert 'already' in act(cm, 'view_make', repo='mine')['error']

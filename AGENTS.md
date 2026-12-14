@@ -421,6 +421,12 @@ same text for people: [`docs/design-concepts.md`](docs/design-concepts.md).
    it and the index's artifacts of that category — a match, not a guess.
    (Learnt 2026-11-19: a rename took the first folder of its path named like
    the category and moved artifacts out of their repository.)
+   **Names change, UIDs stay (2026-12-14):** whatever a page or a tool keeps -
+   browser storage, cookies, a state file, a config key - names an artifact,
+   a category or a repository by `alias,UID`, finds it again by the UID (or
+   through the engine's find, which resolves `any-alias,UID` by the UID), never
+   compares the kept name as text, and shows today's name (skill
+   `add-cserver-plugin`).
 
 Before proposing a change, check it against the five: does it replace something
 instead of adding beside it? does it stop an older artifact, caller, OS, Python

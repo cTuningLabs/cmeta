@@ -107,21 +107,44 @@ def clearance_rank(
     return SENSITIVITY_LEVELS.index(word)
 
 
-def names_and_patterns(
-    value,  # Repositories: a comma-separated string or a list of aliases, UIDs and fnmatch patterns; None for none.
+def _scope_words(
+    value,  # Repositories: a comma-separated string or a list of aliases, UIDs, alias,UID items and fnmatch patterns.
 ):
     """
-        The names (aliases, UIDs) and the fnmatch patterns of a list of repositories, lower-cased.
+        The words of a list of repositories, lower-cased: a text is split at its commas; an item of a list that is
+        alias,UID names its repository by the UID (2026-12-14: names change, UIDs stay - until then such an item
+        named nothing, so a hide_repos of ['<alias>,<UID>'] hid nothing). A pattern stays as it is.
+    """
+    if isinstance(value, str):
+        value = value.split(',')
+
+    words = []
+    for n in (value or []):
+        w = str(n).strip().lower()
+        if not w:
+            continue
+        if ',' in w and not any(c in w for c in '*?['):
+            uid = utils.names.split_cmeta_name(w)[1]
+            if uid:
+                w = uid
+        words.append(w)
+
+    return words
+
+
+def names_and_patterns(
+    value,  # Repositories: a comma-separated string or a list of aliases, UIDs, alias,UID items and fnmatch patterns; None for none.
+):
+    """
+        The names (aliases, UIDs) and the fnmatch patterns of a list of repositories, lower-cased; an item of a
+        list that is alias,UID is its UID.
 
         Args:
             value: a comma-separated string or a list.
         Returns:
             tuple: (frozenset of names, tuple of patterns).
     """
-    if isinstance(value, str):
-        value = value.split(',')
-
-    words = [str(n).strip().lower() for n in (value or []) if str(n).strip()]
+    words = _scope_words(value)
 
     return (frozenset(w for w in words if not any(c in w for c in '*?[')),
             tuple(w for w in words if any(c in w for c in '*?[')))
@@ -321,16 +344,14 @@ class Repos:
             Hide the artifacts of more repositories for the calls that follow, until pop_hidden_repos(saved).
 
             Args:
-                names: aliases, UIDs or fnmatch patterns, as a comma-separated string or a list.
+                names: aliases, UIDs or fnmatch patterns, as a comma-separated string or a list (an item of a list
+                    that is alias,UID: its UID).
             Returns:
                 tuple: what to hand back to pop_hidden_repos() to restore the previous scope.
         """
         saved = (self.hidden_repos, self._hidden_names, self._hidden_patterns)
 
-        if isinstance(names, str):
-            names = names.split(',')
-
-        words = [str(n).strip().lower() for n in (names or []) if str(n).strip()]
+        words = _scope_words(names)
         if not words:
             return saved
 
