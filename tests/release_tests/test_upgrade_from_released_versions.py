@@ -153,11 +153,14 @@ def test_the_first_command_after_the_upgrade_finds_what_the_new_engine_brings(tm
     repo = inst.internal_repo()
     assert os.path.isfile(os.path.join(repo, '_cmr.yaml')), repo
 
-    # what the new engine brings: an app of its internal repository that the older release never had
+    # what the new engine brings: an app of its internal repository that the older release never had. Its UID stands
+    # in quotes: 16 random hex digits are all decimal digits once in about 2,000 runs, YAML reads them as a number, and
+    # the engine leaves such a folder out of the index - the probe was "not found" once in a while, which looked like
+    # a race of the index under load (2026-12-14)
     probe = 'upgrade-probe-' + old.replace('.', '-')
     os.makedirs(os.path.join(repo, 'app', probe))
     with open(os.path.join(repo, 'app', probe, '_cmeta.yaml'), 'w', encoding='utf-8') as f:
-        f.write('artifact: %s\ncategory: app,554a9a2199104713\n' % secrets.token_hex(8))
+        f.write("artifact: '%s'\ncategory: app,554a9a2199104713\n" % secrets.token_hex(8))
 
     # the first command: the probe is found at once, the engine says that it read its repository again
     code, out, sec = inst.command('app', 'find', probe)

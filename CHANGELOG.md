@@ -8,6 +8,12 @@ All notable changes to cMeta are documented here, newest first.
   answer (a restart of the site, a machine without a network): a script that asks the version stopped there. It is
   a warning now ("the latest version of cMeta could not be asked for: ..."), the exit code is 0 and the answer says
   why in `last_cmeta_version_error`. `core.py`; two tests (`test_version_when_the_site_is_down.py`).
+- **What a quiet run of the index at the start left out is said.** A run of the index that cMeta starts by itself
+  (a home without its index, an engine moved to another folder) is quiet; an artifact it left out because a name in
+  its meta file is not text - a UID of digits alone that YAML read as a number - was then only "not found" by the
+  command that started it. The line with the file and its cure is printed now, as a run at the console prints it.
+  The release test writes its probe UID in quotes (unquoted, it was a number about once in 2,000 runs).
+  `repos.py`; one test.
 - **A default key to lock for, apart from who I am: `cx protection.key lock_for <key>`.** `cx protection encode
   <file>` with no key named sealed for who I am - a person's key - so a file meant for a team's key (one's own key
   and a recovery key together) needed `--for` every time. The key `protection_lock_for` of the default config now
