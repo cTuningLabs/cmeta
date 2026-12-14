@@ -288,7 +288,12 @@ def test_the_file_that_holds_every_word_is_named_first_and_ranks_its_artifact(cm
     r = web(cm, {'client_local': True, 'same_origin': True}, native_action='open', uid=row['uid'], what='far',
             rel=row['files'][0]['rel'], dry='1')['json']
     if 'error' not in r:                              # a machine without Far or without a desktop says so instead
-        assert r['file'].endswith('20260721.ChatGPT-B300 vs Rubin Vera.md') and r['cmd'][-1] == r['file']
+        # far2l on macOS runs in Terminal: the last word is then a .command file, said as the command it runs - which
+        # ends with the file (2026-12-14: the Mac mini has far2l now, and the test named the file as the last word)
+        import shlex
+        last = r['cmd'][-1]
+        assert r['file'].endswith('20260721.ChatGPT-B300 vs Rubin Vera.md')
+        assert last == r['file'] or (last.startswith('<a .command file that runs: ') and last[:-1].endswith(' -cd ' + shlex.quote(r['file']))), last
     r = web(cm, {'client_local': True, 'same_origin': True}, native_action='open', uid=row['uid'], what='folder',
             rel='../../../escape.md', dry='1')['json']
     assert 'error' in r or r['file'] == ''            # a path out of the artifact opens the artifact's folder
