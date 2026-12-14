@@ -10,7 +10,20 @@ All notable changes to cMeta are documented here, newest first.
   first seconds at once, then every repository and category as it is reached and, on a terminal, the bars of the
   artifacts and of the index files (a log or a pipe gets the lines without the bars). A shorter run says what it
   said, a call without a console (a page, Python) shows nothing, and `--verbose` shows everything from the start as
-  before. The bars are written to the standard output (they were on the standard error, which is for errors).
+  before. The bars are written to the standard output (they were on the standard error, which is for errors). A
+  line that cannot be written - a closed pipe (`cx --reindex | head -1`), an output that went away - stops the
+  progress, never the index, and a character the output cannot encode is written as an escape (`\u0444`).
+- **`cx <category> reindex` of a whole category writes its index file once.** It wrote one record at a time, each a
+  locked read and a write of the whole index file of the category, so its time grew with the square of the
+  category: on a laptop 2,000 artifacts took 103 s of writes, 8,000 about 20 minutes. The records are now written
+  together, in one locked write per index file (`Repos.add_records_to_index`), each as `add_to_index` would write it -
+  the same records, the same old aliases dropped, in the same order: 2,000 artifacts in 4 s, 8,000 in 15 s. A
+  file's records are all written or none of them. Its scan of the folders shows its progress at a console as the
+  index does (after 3 seconds, at once with `--verbose`).
+- **An incremental run of the index counts the index as a full rebuild does.** `cx repo reindex`, `pull`, `plug` and
+  `unplug` (with `--verbose`, or now in a long run) said as "Number of index artifacts" the artifacts they read plus
+  every record of the index - 32,002 in an index of 24,002. They say the records of the index, and the artifacts the
+  run read on a line of their own ("Artifacts indexed by this run").
 - **An item `alias,UID` of `hide_repos`, `allow_repos` and `write_repos` names its repository by the UID.** One
   item of a list in these keys of a call (and a key of a person's record for `scope_for`) that was `alias,UID`
   named no repository at all: a `hide_repos` of `['<alias>,<UID>']` hid nothing, such a grant granted nothing and

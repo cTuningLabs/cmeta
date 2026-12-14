@@ -246,7 +246,9 @@ class _IndexProgress:
         full progress status as if verbose". Its bars are drawn on a terminal only: a log or a pipe gets the lines.
         A shorter run says nothing more than before, and without a console nothing is shown.
 
-        The bars are written to the standard output: it is not an error (the standard error is for errors only).
+        The bars are written to the standard output: it is not an error (the standard error is for errors only). A
+        line that cannot be written - a closed pipe (`cx --reindex | head -1`), an output that went away - stops the
+        progress, never the index; a character the output cannot encode is written as an escape (\\u0444).
     """
 
     def __init__(
@@ -265,13 +267,36 @@ class _IndexProgress:
         self.started = self.now()
         self.shown = self.verbose
         self.kept = []
+        self.broken = False       # the output cannot be written any more: nothing more is shown
 
-        if bars is None:
+        # (asked only when the progress may come late: a scan without a console - every find in a category that is
+        # not indexed - never asks)
+        if bars is None and self.late:
             try:
                 bars = sys.stdout.isatty()
             except (AttributeError, ValueError, OSError):
                 bars = False
         self.bars = bool(bars)
+
+    def _print(
+        self,
+        line,  # A line of the progress.
+    ):
+        """One line on the standard output: a line that cannot be written stops the progress, never the index."""
+        if self.broken:
+            return
+
+        try:
+            print (line, flush=True)
+        except UnicodeEncodeError:
+            # (a pipe on a Windows whose code page is not UTF-8, and a path with a character it does not have)
+            encoding = getattr(sys.stdout, 'encoding', None) or 'ascii'
+            try:
+                print (line.encode(encoding, 'backslashreplace').decode(encoding, 'replace'), flush=True)
+            except (OSError, ValueError):
+                self.broken = True
+        except (OSError, ValueError):
+            self.broken = True
 
     def check(self):
         """
@@ -287,10 +312,8 @@ class _IndexProgress:
         self.shown = True
 
         for line in self.kept:
-            print (line)
+            self._print(line)
         self.kept = []
-
-        sys.stdout.flush()
 
         return True
 
@@ -301,7 +324,7 @@ class _IndexProgress:
     ):
         """A line that --verbose prints: printed, kept for later, or dropped (without a console)."""
         if self.shown:
-            print (line, flush=True)
+            self._print(line)
         elif self.late and not final:
             self.kept.append(line)
             self.check()
@@ -330,7 +353,7 @@ class _IndexProgress:
 
         try:
             for i, item in enumerate(items):
-                if bar is None and self.check() and self.bars:
+                if bar is None and self.check() and self.bars and not self.broken:
                     bar = tqdm(total = total, initial = i, desc = desc, file = sys.stdout)
 
                 yield item
@@ -1315,21 +1338,131 @@ class Repos:
         """`add_to_index` with the index lock held by the caller."""
 
         category_alias = cmeta_ref_parts['category_alias'].lower()
-        artifact_uid = cmeta_ref_parts['artifact_uid']
-        artifact_alias = cmeta_ref_parts.get('artifact_alias')
 
         # Data is taken directly from cache to be fast - it should not be changed externally
         index_file = os.path.join(self.index_path, category_alias + self.index_extension)
 
+        r = self._read_index_file_locked(index_file)
+        if r['return']>0: return r
+
+        index_data = r['data']
+        index_file_lock = r['file_lock']
+
+        dropped_aliases = self._put_record(index_data, cmeta, cmeta_ref_parts, path, original_alias, original_uid, sharding_slices_num, clean_aliases)
+
+        # Use atomic write to avoid corrupting large index files
+        r = utils.files.safe_write_file(index_file, index_data, file_lock=index_file_lock, atomic=True, fail_on_error=self.fail_on_error, logger=self.logger, sort_keys=False)
+        if r['return']>0: return r
+
+#        r = utils.files.safe_write_file(os.path.splitext(index_file)[0] + ".json", index_data, atomic=True, fail_on_error=self.fail_on_error, logger=self.logger)
+#        if r['return']>0: return r
+
+        return {'return':0, 'dropped_aliases': dropped_aliases}
+
+
+    def add_records_to_index(
+        self,
+        records,  # The records: dicts with cmeta, cmeta_ref_parts, path and, as add_to_index takes them, original_alias, original_uid, sharding_slices_num.
+        clean_aliases = False,  # As add_to_index: drop every other alias of each record's UID.
+    ):
+        """
+            Insert or update the records of several artifacts: each as `add_to_index` would, in the order given,
+            under ONE index lock and with ONE read and ONE write of each category index file they belong to.
+
+            One `add_to_index` per artifact reads and rewrites the whole index file of the category each time:
+            the reindex of a whole category of N artifacts (`cx <category> reindex`) took N full writes, a time
+            that grows with the square of the category (until 2026-12-14). A file's records are all written or none
+            of them.
+
+            Returns:
+                dict: Operation result, with 'dropped_aliases': per UID, the (lowercase) aliases dropped by
+                      `clean_aliases`.
+        """
+
+        # The records of each index file, in the order given
+        by_file = {}
+
+        for record in records:
+            category_alias = record['cmeta_ref_parts']['category_alias'].lower()
+            index_file = os.path.join(self.index_path, category_alias + self.index_extension)
+            by_file.setdefault(index_file, []).append(record)
+
+        dropped = {}
+
+        r = self._lock_index('the write of records')
+        if r['return']>0: return r
+        index_lock = r['lock']
+        try:
+            for index_file, file_records in by_file.items():
+                r = self._read_index_file_locked(index_file)
+                if r['return']>0: return r
+
+                index_data = r['data']
+                index_file_lock = r['file_lock']
+
+                # The aliases that list each UID, made once: `clean_aliases` looks at those of the record's UID
+                # instead of at every alias of the file for every record
+                aliases_of_uid = None
+
+                if clean_aliases:
+                    aliases_of_uid = {}
+                    for lowercase_alias, alias_uids in index_data.get(self.KEY_INDEX_LOWERCASE_ALIASES, {}).items():
+                        for uid in alias_uids:
+                            aliases_of_uid.setdefault(uid, []).append(lowercase_alias)
+
+                for record in file_records:
+                    dropped_aliases = self._put_record(index_data, record['cmeta'], record['cmeta_ref_parts'], record['path'],
+                                                       record.get('original_alias'), record.get('original_uid'),
+                                                       record.get('sharding_slices_num', 0), clean_aliases, aliases_of_uid)
+
+                    if len(dropped_aliases) > 0:
+                        dropped.setdefault(record['cmeta_ref_parts']['artifact_uid'], []).extend(dropped_aliases)
+
+                r = utils.files.safe_write_file(index_file, index_data, file_lock=index_file_lock, atomic=True, fail_on_error=self.fail_on_error, logger=self.logger, sort_keys=False)
+                if r['return']>0: return r
+        finally:
+            index_lock.release()
+
+        return {'return':0, 'dropped_aliases': dropped}
+
+
+    def _read_index_file_locked(
+        self,
+        index_file,  # The index file of a category.
+    ):
+        """The data of an index file read under its file lock, kept for its write: {'return': 0, 'data', 'file_lock'};
+        a file that is not there gives empty data and no lock."""
+
         r = utils.files.safe_read_file(index_file, lock=True, keep_locked=True, fail_on_error=self.fail_on_error, logger=self.logger)
-        if r['return']>0: 
+        if r['return']>0:
             if r['return']!=16: return r
 
-            index_data = {}
-            index_file_lock = None
-        else:
-            index_data = r['data']
-            index_file_lock = r['file_lock']
+            return {'return':0, 'data': {}, 'file_lock': None}
+
+        return {'return':0, 'data': r['data'], 'file_lock': r['file_lock']}
+
+
+    def _put_record(
+        self,
+        index_data,  # The data of the category index file, changed in place.
+        cmeta,  # Artifact metadata dictionary.
+        cmeta_ref_parts,  # Parsed cMeta reference components.
+        path,  # Filesystem path.
+        original_alias,  # Previous artifact alias before update.
+        original_uid,  # Previous artifact UID before update.
+        sharding_slices_num,  # Number of sharding slices.
+        clean_aliases,  # Drop every other alias of this UID.
+        aliases_of_uid = None,  # The aliases that list each UID (made once by add_records_to_index, kept up to date here); None: every alias is looked at.
+    ):
+        """
+            The record of one artifact put into the data of its category index (see `add_to_index`).
+
+            Returns:
+                list: The (lowercase) aliases dropped by `clean_aliases`.
+        """
+
+        artifact_uid = cmeta_ref_parts['artifact_uid']
+        artifact_alias = cmeta_ref_parts.get('artifact_alias')
 
         uids = index_data.setdefault(self.KEY_INDEX_UIDS, {})
         lowercase_aliases = index_data.setdefault(self.KEY_INDEX_LOWERCASE_ALIASES, {})
@@ -1365,13 +1498,19 @@ class Repos:
                 lowercase_alias_uids.append(artifact_uid)
                 lowercase_aliases[artifact_alias_lowercase] = lowercase_alias_uids
 
+                if aliases_of_uid is not None:
+                    aliases_of_uid.setdefault(artifact_uid, []).append(artifact_alias_lowercase)
+
         # The other aliases that still point at this UID (a folder renamed by hand keeps its old
         # alias in the index): only this UID is removed from them, other UIDs under the same alias stay
         dropped_aliases = []
 
         if clean_aliases:
-            for lowercase_alias in list(lowercase_aliases.keys()):
-                if lowercase_alias == artifact_alias_lowercase:
+            # (each alias once, as when every alias is looked at: a damaged list that names the UID twice loses one)
+            candidates = list(lowercase_aliases.keys()) if aliases_of_uid is None else list(dict.fromkeys(aliases_of_uid.get(artifact_uid, [])))
+
+            for lowercase_alias in candidates:
+                if lowercase_alias == artifact_alias_lowercase or lowercase_alias not in lowercase_aliases:
                     continue
 
                 lowercase_alias_uids = lowercase_aliases[lowercase_alias]
@@ -1383,14 +1522,7 @@ class Repos:
                     if len(lowercase_alias_uids) == 0:
                         del(lowercase_aliases[lowercase_alias])
 
-        # Use atomic write to avoid corrupting large index files
-        r = utils.files.safe_write_file(index_file, index_data, file_lock=index_file_lock, atomic=True, fail_on_error=self.fail_on_error, logger=self.logger, sort_keys=False)
-        if r['return']>0: return r
-
-#        r = utils.files.safe_write_file(os.path.splitext(index_file)[0] + ".json", index_data, atomic=True, fail_on_error=self.fail_on_error, logger=self.logger)
-#        if r['return']>0: return r
-
-        return {'return':0, 'dropped_aliases': dropped_aliases}
+        return dropped_aliases
 
 
 
@@ -1638,6 +1770,8 @@ class Repos:
         artifact_alias = None,  # Optional artifact alias (supports wildcards)
         artifact_uid = None,  # Optional artifact UID
         repo_uids = [],  # List of repository UIDs to limit file-system search.
+        con = False,  # A console: the progress of the scan is shown as the index shows it (see _IndexProgress).
+        verbose = False,  # With con: show the progress at once (else after INDEX_PROGRESS_AFTER_SECONDS).
     ):
         """
             Find artifacts by scanning directories instead of using index.
@@ -1650,6 +1784,9 @@ class Repos:
                 artifact_alias: Optional artifact alias (supports wildcards)
                 artifact_uid: Optional artifact UID
                 repo_uids: List of repository UIDs to limit file-system search.
+                con: A console: the progress of the scan is shown as the index shows it - a long scan
+                    (`cx <category> reindex` of a whole category) after INDEX_PROGRESS_AFTER_SECONDS.
+                verbose: With con, the progress at once.
             Returns:
                 dict: {'return': 0, 'artifacts': [...], 'not_indexed': [the folders left out because a name
                       in their meta file is not text: {'category', 'path', 'file', 'why'}]} or error
@@ -1657,6 +1794,9 @@ class Repos:
             Raises:
                 Exception: Propagated runtime errors, if any.
         """
+
+        # (the lines and the bars of the scan: see _IndexProgress; nothing without a console)
+        progress = _IndexProgress(con=con, verbose=verbose and con)
 
         # Get repo artifacts
         repo_artifacts = []
@@ -1704,10 +1844,12 @@ class Repos:
             # Get category path
             path_to_category = os.path.join(full_repo_path, category_alias)
             if os.path.isdir(path_to_category):
+                progress.say(f'  Processing repo in {full_repo_path} ...')
+
                 # Look for artifacts
                 r = self._find_artifacts(repo_meta, repo_alias, repo_uid, category_meta, category_alias, category_uid, path_to_category, 
                                          False, False, None, 0, 
-                                         artifact_alias = artifact_alias, artifact_uid = artifact_uid)
+                                         artifact_alias = artifact_alias, artifact_uid = artifact_uid, progress = progress)
                 if r['return'] >0: return r
 
                 not_indexed.extend(r.get('not_indexed', []))
@@ -2874,7 +3016,8 @@ class Repos:
             for record in records:
                 duplicates.append(self._duplicate_record('category', index_categories[self.KEY_INDEX_UIDS][uid], record))
 
-        artifact_num = 0
+        artifact_num = 0          # the artifacts this run indexed (read from their folders)
+        index_num = 0             # an incremental run: the records of the index after it (it rewrites every category file)
         if clean or len(add_repo_paths)>0:
 
             progress.say('')
@@ -3146,7 +3289,7 @@ class Repos:
                         # nothing added or removed: a file that is there is left as it is
                         index_before = existing_category_index if index_file_lock is not None else None
 
-                    artifact_num += len(existing_category_index.get(self.KEY_INDEX_UIDS, {}))
+                    index_num += len(existing_category_index.get(self.KEY_INDEX_UIDS, {}))
 
                 # Atomic for a new index file too: a reader never sees it half-written; a file whose content did
                 # not change is not written (its lock released)
@@ -3169,8 +3312,12 @@ class Repos:
 
         # (the closing lines: in a run without --verbose, only when its progress is shown - a run that ends now is
         # not the reason to show it)
+        # (the number of artifacts in the index, as a full rebuild says it; an incremental run said the artifacts it read
+        # plus every record of the index until 2026-12-14 - 32,002 in an index of 24,002 - and says the first apart now)
         progress.say('', final=True)
-        progress.say(f'Number of index artifacts: {artifact_num}', final=True)
+        if not clean and len(add_repo_paths)>0:
+            progress.say(f'Artifacts indexed by this run: {artifact_num}', final=True)
+        progress.say(f'Number of index artifacts: {artifact_num if clean else index_num}', final=True)
         progress.say(f'Indexing time: {elapsed:.2f} sec.', final=True)
         progress.say('='*40, final=True)
 
@@ -3338,6 +3485,8 @@ class Repos:
                                 tmp_dir = artifact_dir if last_artifact_dirs_parent is None else os.path.join(last_artifact_dirs_parent, artifact_dir)
                                 tmp_artifact_dirs.append(tmp_dir)
 
+                # (a long scan at a console shows its progress, as the index does: cx <category> reindex)
+                tmp_artifact_dirs = progress.steps(list(tmp_artifact_dirs), desc="      Reading artifacts: ")
 
             for long_artifact in tmp_artifact_dirs:
                 artifact = os.path.basename(long_artifact)

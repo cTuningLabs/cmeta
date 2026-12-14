@@ -11,7 +11,9 @@ The helper (repos._IndexProgress) is tested with a clock of its own, a run of th
 tmp_path with the seconds of silence set to 0 or to an hour: nothing sleeps.
 """
 
+import io
 import os
+import sys
 
 import pytest
 
@@ -120,6 +122,56 @@ def test_a_loop_that_ends_early_closes_its_bar(capsys):
     assert 'Indexing artifacts' in out and out.endswith('\n')
 
 
+class ClosedAfter:
+    """An output that takes a few writes and then is gone, as a pipe whose reader ended (cx --reindex | head -1)."""
+
+    def __init__(self, writes):
+        self.left = writes
+        self.text = ''
+        self.encoding = 'utf-8'
+
+    def write(self, text):
+        if self.left <= 0:
+            raise BrokenPipeError(32, 'Broken pipe')
+        self.left -= 1
+        self.text += text
+        return len(text)
+
+    def flush(self):
+        if self.left <= 0:
+            raise BrokenPipeError(32, 'Broken pipe')
+
+    def isatty(self):
+        return False
+
+
+def test_an_output_that_is_gone_stops_the_progress_and_nothing_else(monkeypatch):
+    out = ClosedAfter(2)                                   # one line: the text and its new line
+    monkeypatch.setattr(sys, 'stdout', out)
+
+    p, clock = progress()
+    p.say('first')
+    clock.t += 5
+    p.say('second')                                        # the kept line goes out, then the output is gone
+    p.say('third')
+    assert list(p.steps([1, 2, 3], desc = 'steps')) == [1, 2, 3]
+
+    assert p.broken and out.text == 'first\n'
+
+
+def test_a_character_the_output_cannot_encode_is_written_as_an_escape(monkeypatch):
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding = 'ascii', errors = 'strict', newline = '\n')
+    monkeypatch.setattr(sys, 'stdout', out)
+
+    p, _ = progress(verbose = True)
+    p.say('  Processing repo in C:\\\u0444\u0430\u0439\u043b\u044b ...')
+    p.say('next')
+    out.flush()
+
+    assert raw.getvalue() == b'  Processing repo in C:\\\\u0444\\u0430\\u0439\\u043b\\u044b ...\nnext\n' and not p.broken
+
+
 ######################################################################################################################
 # A run of the index
 
@@ -195,6 +247,71 @@ def test_a_run_without_a_console_shows_nothing(cm, capsys, monkeypatch):
     r = cm.access({'reindex': True, 'con': False})
     assert r['return'] == 0, r
     assert capsys.readouterr().out == ''
+
+
+def number(out, label):
+    """The number of a closing line of the index ("Number of index artifacts: 7")."""
+    lines = [line for line in out.splitlines() if line.startswith(label + ':')]
+    assert len(lines) == 1, out
+    return int(lines[0].split(':')[1])
+
+
+def test_an_incremental_run_counts_the_index_as_a_full_rebuild_does(cm, capsys, monkeypatch):
+    """An incremental run said the artifacts it read plus every record of the index (32,002 in an index of 24,002):
+    it says the records of the index, as a full rebuild does, and the artifacts it read apart."""
+    monkeypatch.setattr(repos_module, 'INDEX_PROGRESS_AFTER_SECONDS', 0)
+
+    full = number(reindex(cm, capsys), 'Number of index artifacts')
+
+    capsys.readouterr()
+    r = cm.access({'category': 'repo', 'command': 'reindex', 'arg1': 'progress-repo', 'con': True})
+    assert r['return'] == 0, r
+    out = capsys.readouterr().out
+
+    assert number(out, 'Number of index artifacts') == full
+    assert number(out, 'Artifacts indexed by this run') == 5
+
+
+def test_a_long_reindex_of_a_category_shows_the_progress_of_its_scan(cm, capsys, monkeypatch, tmp_path):
+    """cx <category> reindex of a whole category reads every folder of the category first: at a console a long
+    scan shows its progress as the index does."""
+    repo = os.path.normpath(str(tmp_path / 'extra' / 'progress-repo'))
+
+    monkeypatch.setattr(repos_module, 'INDEX_PROGRESS_AFTER_SECONDS', 3600)
+    capsys.readouterr()
+    r = cm.access({'category': 'log', 'command': 'reindex', 'con': True})
+    assert r['return'] == 0, r
+    out = capsys.readouterr().out
+    assert 'Processing' not in out and out.count('Reindexed log ') == 5
+
+    monkeypatch.setattr(repos_module, 'INDEX_PROGRESS_AFTER_SECONDS', 0)
+    r = cm.access({'category': 'log', 'command': 'reindex', 'con': True})
+    assert r['return'] == 0, r
+    lines = capsys.readouterr().out.splitlines()
+    assert f'  Processing repo in {repo} ...' in lines and '    Processing category log ...' in lines
+    assert len([line for line in lines if line.startswith('Reindexed log ')]) == 5
+
+    # without a console: nothing but the answer
+    r = cm.access({'category': 'log', 'command': 'reindex', 'con': False})
+    assert r['return'] == 0 and len(r['artifacts']) == 5, r
+    assert capsys.readouterr().out == ''
+
+
+def test_a_run_whose_output_is_gone_still_builds_the_index(cm, capsys, monkeypatch):
+    """cx --reindex | head -1: the reader takes the first line and ends. The progress stops; the index is built."""
+    monkeypatch.setattr(repos_module, 'INDEX_PROGRESS_AFTER_SECONDS', 0)
+    capsys.readouterr()
+
+    out = ClosedAfter(4)                                   # two lines
+    monkeypatch.setattr(sys, 'stdout', out)
+    r = cm.access({'reindex': True, 'con': True})
+    monkeypatch.undo()
+
+    assert r['return'] == 0, r
+    assert out.text.splitlines() == ['=' * 40, 'Reindexing all repos - it can take some time ...']
+
+    r = cm.access({'category': 'log', 'command': 'find', 'arg1': 'entry-3', 'con': False})
+    assert r['return'] == 0 and len(r['artifacts']) == 1, r
 
 
 def test_a_long_reindex_of_one_repository_shows_its_progress(cm, capsys, monkeypatch, tmp_path):

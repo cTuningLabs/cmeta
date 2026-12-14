@@ -2020,7 +2020,11 @@ shows from then on what `--verbose` shows: the lines of its first seconds at onc
 then each repository and category as it is reached and, on a terminal, a bar for
 the artifacts of each category and for the index files (a log or a pipe gets the
 lines without the bars). With `--verbose` everything is shown from the start; a
-call from Python or from a page without a console shows nothing.
+call from Python or from a page without a console shows nothing. `cx <category>
+reindex` of a whole category shows the progress of its scan of the folders the same
+way, then a line per artifact; it writes all the records of the category in one
+write of its index file. At its end a run says the number of artifacts in the index
+and, when it read only some repositories, how many artifacts it read.
 
 **One UID names one artifact.** Two folders can end up with the same UID: a folder
 copied by hand, a file sync that brings back an artifact that was moved to another
