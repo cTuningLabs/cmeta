@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.48.0.1)
+## 0.48.1
 - **`cx --version` no longer fails when the site that says the latest version does not answer.** The command
   printed the versions and then exited 1 with "Accessing latest version info failed" whenever cTuning.ai did not
   answer (a restart of the site, a machine without a network): a script that asks the version stopped there. It is
