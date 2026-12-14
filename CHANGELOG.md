@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.47.0.1)
+## 0.48.0
 - **An artifact of a category renamed by hand is found where it was moved.** A category renamed by hand keeps its
   UID, and the `_cmeta` of each of its artifacts still says the old alias. Moved to another repository (Move to of
   /browse: the folder renamed, then `<category> reindex <UID>`), such an artifact was not found there - the reindex
