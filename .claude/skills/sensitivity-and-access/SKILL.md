@@ -55,7 +55,11 @@ Rules a door must keep:
 
 - Take the scope from the person's record on the server, **never from the request** (a caller must not send its own
   `clearance`).
-- Name repositories by UID in records (aliases change on rename or transfer).
+- Name repositories by UID in records (aliases change on rename or transfer). An item of a list may be `alias,UID`
+  (the UID decides) on an engine after 0.47.0 only: up to 0.47.0 such an item named no repository - a `hide_repos`
+  of `['<alias>,<UID>']` hid nothing. For every engine: the UID alone. One text with commas (`'<alias>,<UID>'`) is
+  split into two names, and its alias is a name of its own: after a rename it names whatever repository takes that
+  alias - more hidden, which is safe, but also more granted in `allow_repos` and `write_repos`.
 - A key never exceeds its owner: a key's own narrower scope is applied as a nested scope (a nested call only
   narrows - a wider clearance, a grant or a lower default inside a cleared call count for nothing).
 - Write grants go to repositories of **data** (an inbox), never to one that defines categories, tasks or pages:

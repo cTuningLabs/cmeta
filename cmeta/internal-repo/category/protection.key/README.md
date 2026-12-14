@@ -18,6 +18,14 @@ cx protection decode notes.txt.fpk back.txt --key=example-team-key
 
 The last two lines ask the passphrase of `my-key`. A key made with `--no_passphrase` asks nothing.
 
+A file sealed **for** a key needs nothing secret to seal; who holds the key opens it:
+
+```
+cx protection encode notes.txt --for=example-team-key       no passphrase: the team's public half seals
+cx protection decode notes.txt.fpk back.txt                 the passphrase of my-key: I hold the team's key
+cx protection.key team example-team-key --public            the team's public half, for another machine
+```
+
 `cx protection.key selftest` runs every check in a throwaway cMeta home and removes it. With
 `--work=<folder>` the home is kept, for a look at the files.
 
@@ -50,7 +58,7 @@ A generated key, the kind `cx protection newkey` makes, that is written nowhere 
 
 ```
 protection.key/example-team-key/
-  _desc.yaml                               kind: team, fingerprint, made, state, holders
+  _desc.yaml                               kind: team, fingerprint, made, state, public, public_fingerprint, holders
   copies/my-key--<UID of my-key>.box       the key sealed for one holder's public half (91 bytes)
 ```
 
@@ -61,6 +69,27 @@ protection.key/example-team-key/
   refused inside a repository of this cMeta home: the key in clear would be copied and synced with it.
 - **`--key_file=<file>`** takes the key from a file instead of making one: a key from a vault after a loss.
 - A key that nobody would hold, with no `--out`, is refused.
+
+### The public half of a team
+
+A team's key has a public half too. It is worked out from the key (`team_pair` of the category `protection`) and
+written into `_desc.yaml` when the key is made. It is no secret: with it anyone seals a file **for** the team
+(`cx protection encode <file> --for=<team key>`) without holding the key, and only who holds the key opens it.
+
+```
+cx protection.key team example-team-key --public                        print it (also in: status <team key>)
+cx protection.key team "example-team-key,<UID>" --public=<that line>    on another machine: the team by its public half
+```
+
+- **`--public` alone**, with a team's key that is here, prints the half. A key made by cMeta 0.46 or 0.47 has none
+  written down: a holder then opens the key once (`--identity`, the passphrase as everywhere) and the half is
+  written into the description. Until then nothing is sealed for that team.
+- **`--public=<half>`** with a new name makes no key. The artifact keeps the public half of a team whose key is
+  elsewhere: enough to seal for it, on a laptop or on the machine of an import. Named with the team key's own
+  `alias,UID` it is the same artifact name everywhere; under another name the team is still found, by the
+  fingerprint of its public half.
+- Someone who can write into the repository of the keys could put another public half in a team's place; files
+  would then be sealed for the wrong key. The fingerprint that `status` prints is what a team's members compare.
 
 ## Give and take
 
@@ -93,6 +122,10 @@ cx protection.key identity               who am I here, and where is that said
 Nothing is guessed. With none of the three, the command stops and lists the person's keys whose private half is
 on this machine. Only a key whose private half is here can be made the identity.
 
+The same three say for whom `cx protection encode <file>` seals when no key is named at all: for my own key,
+with a warning that names it (the README of `protection`, "No key named"). With none of the three, that command
+asks a key at the console as before.
+
 ## The passphrase
 
 In this order: `--passphrase_file=<file>` (its first line), the environment variable
@@ -120,7 +153,8 @@ r = cm.access({'category': 'protection.key,26da69567c10456c', 'command': 'open',
 Another passphrase; a person who holds no copy; a private half that is not the other half of the public one; a
 copy that was changed; a copy of another key put in a holder's place (the fingerprints differ); a new passphrase
 of fewer than 8 characters, or of spaces alone; a team's key nobody would hold; a recovery copy inside a repository
-or in a folder that is not there; the last copy, without `--force`.
+or in a folder that is not there; the last copy, without `--force`; a public half that is not 32 bytes; `--public`
+together with what makes a key.
 
 ## Not there yet
 

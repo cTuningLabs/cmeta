@@ -13,8 +13,12 @@ kinds:
 
   team:
     what: a generated key that seals files, held by several people
-    files: _desc.yaml with the fingerprint and the holders; copies/<holder>.box, the key sealed for that holder's
-      public half (the key's 43 characters and 48 bytes)
+    files: _desc.yaml with the fingerprint, the public half and the holders; copies/<holder>.box, the key sealed for
+      that holder's public half (the key's 43 characters and 48 bytes)
+    public: the team's public half, worked out from the key (team_pair of the category protection) - no secret; a
+      file is sealed FOR the team with it (cx protection encode --for). A key made by cMeta 0.46 or 0.47 gets it
+      written down by a holder (cx protection.key team <key> --public); an artifact whose state is "public half
+      only" keeps the half of a team whose key is elsewhere
 
 # The config key this category reads (shown by the page of all config keys and by the settings page).
 configs:

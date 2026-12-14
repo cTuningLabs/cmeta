@@ -20,6 +20,22 @@ cx protection decode notes.txt.fpk --key_file=my.key  -> notes.txt
 
 A second name gives the output its own name: `cx protection encode notes.txt sealed.bin --key_file=my.key`.
 
+Sealed **for** a key, with nothing secret at hand (the keys are artifacts of `protection.key`):
+
+```
+cx protection encode notes.txt --for=example-team-key   -> notes.txt.fpk, for whoever holds the team's key
+cx protection info notes.txt.fpk                        for whom it is sealed; no key
+cx protection decode notes.txt.fpk                      by the person I am on this machine
+```
+
+With **no key named at all**, a file is sealed for my own key - who I am on this machine - and a warning says so:
+
+```
+cx protection.key identity my-laptop-key                once: which person's key is mine on this machine
+cx protection encode notes.txt                          -> notes.txt.fpk, for my own key
+cx protection decode notes.txt.fpk                      by the person I am on this machine
+```
+
 A sealed file is named `<the file's name>.fpk`: file protection by key.
 
 ## The file
@@ -43,6 +59,55 @@ chunk at a time.
 
 The extension of a sealed file is one line of `_desc.yaml` (`extension`).
 
+## Sealed for keys
+
+`cx protection encode <file> --for=<a person's or a team's key>` needs no key, no private half and no passphrase:
+an import at night seals so, and a machine that holds public halves alone. One more reader is one more
+`--for+=<key>`.
+
+- The file gets **a key of its own**, made for this one file. The content is sealed with it, in the form above.
+- That key is sealed once **for the public half of each reader** (91 bytes: libsodium's sealed box) and written in
+  front of the content, in a description that names the readers. The file starts with `CMLOCK1`; the table below
+  says what follows. It is the form that the task `lock-file` of cMeta AOps writes: one form for both, so `decode`
+  opens a file that task locked, and that task unlocks a file sealed here for a person.
+- **A person** is a reader by their own public half. **A team** is a reader by the team's public half: the team's
+  pair of halves is worked out from the team's key (below), so whoever holds a copy of the team's key opens the
+  file - also a member who was given the key after the file was sealed. Nothing is written again for them.
+- A team's key made by cMeta 0.46 or 0.47 has no public half written down yet. Nothing is sealed for it, and
+  nothing is guessed, until a holder records it once: `cx protection.key team <team key> --public`.
+
+| Bytes | What |
+|---|---|
+| 0-7 | `CMLOCK1` and a line end |
+| 8-11 | the length N of the description (big-endian) |
+| 12- | the description, N bytes of JSON: `format` 1, `content` (name, kind, bytes), `locked` (when), `for`, `key_fingerprint` (of the file's own key), `holders` |
+| 12+N- | the content, sealed with the file's own key: a whole file in the form of the first table |
+
+Each entry of `holders` is one reader: `key` (the name of the reader's key, alias,UID), `kind` (`person` or `team`;
+an entry without one is a person's), `who`, `public_fingerprint`, and `box`, the file's key sealed for that
+reader's public half, as base64.
+
+**A team's pair of halves.** The private half is BLAKE2b of the team's key (its 43 characters; 32 bytes of digest;
+the person string `cmeta-team-box-1`), the public half is worked out from the private one by libsodium. This is
+the one rule wherever a team's key is kept: the function `team_pair` here, and a site that keeps teams' keys
+itself. A second rule would make files that the other side cannot open.
+
+`cx protection decode <sealed file>` reads the first bytes and so knows where the key comes from. A file sealed
+for keys opens for:
+
+1. `--key=<a team's key>`: that team's copy, the team's key opened by the person I am;
+2. `--key_file=<file>` or `--key_env=<NAME>`: a team's key itself (its recovery copy);
+3. neither: **the person I am** (`--identity`, the variable `CMETA_PROTECTION_IDENTITY`, `protection_identity` of
+   the default config) - with my own key when the file was sealed for it, else with a team's key I hold a copy of.
+
+A reader's copy is found by the UID of its key, else by the fingerprint of the public half: a team recorded on
+another machine under another name is still the same key. Who cannot open the file is told so, with the names of
+the keys that do, before any passphrase is asked.
+
+The description is no secret and it is not signed: it says for whom the file is sealed, not who sealed it. Anyone
+who knows a public half can seal a file for it. What a reader gets is guarded whole: the content opens only with
+the file's own key, and a copy from another file put in a reader's place is refused (the fingerprints differ).
+
 ## The key
 
 - A key is **generated**: 256 random bits as 43 characters (`cx protection newkey`).
@@ -60,9 +125,42 @@ Where a command takes the key from, in this order:
    (`--identity`, `--passphrase_file`, `--passphrase_env` as that category takes them);
 2. `--key_file=<file>`: the first line of the file;
 3. the environment variable `CMETA_PROTECTION_KEY`, or the one `--key_env=<NAME>` names;
-4. asked at the console, not shown (not with `-q`, and not when the command's input is closed).
+4. `encode` with none of these and no `--for`: no key is taken - the file is sealed **for my own key**, when this
+   machine says who I am (the next section);
+5. asked at the console, not shown (not with `-q`, and not when the command's input is closed): at `decode` of a
+   file sealed with a key given directly, at `encode` when nothing says who I am, and at `encode --key_typed`
+   whatever says it.
 
 Never a word of the command line: it would stay in the shell's history and in the list of processes.
+
+## No key named: for my own key
+
+`cx protection encode <file>` with no key named at all - none of `--for`, `--key`, `--key_file`, `--key_env`,
+`--key_typed`, and the variable `CMETA_PROTECTION_KEY` not set - seals the file **for my own key**, when this
+machine says who I am:
+
+1. `--identity=<person key>`, for the one command;
+2. the environment variable `CMETA_PROTECTION_IDENTITY`;
+3. the key `protection_identity` of the default config, which `cx protection.key identity <person key>` writes.
+
+It is the file that `--for=<my key>` makes: nothing secret is needed to seal it, and it opens here with `cx
+protection decode <sealed file>`. One line says which key was taken, and what says that it is mine:
+
+```
+cMeta warning: the key my-laptop-key,0123456789abcdef is used by default (who I am on this machine, said by the key protection_identity of the default config): the file is sealed FOR it. --for=<key> seals for another one, --key_typed takes a key typed at the console
+```
+
+- **When nothing says who I am**, the key is asked at the console as before; with `-q` or a closed input the
+  command answers "no key".
+- **`--key_typed`** asks the key at the console whatever says who I am: a key of one's own, typed and not shown.
+  It goes before the variable `CMETA_PROTECTION_KEY` too, and takes no other key beside it.
+- **A named key, a key file and the variable are what they were**: a command that gives a key makes the same
+  file as before, and a reader named with `--for` is the only reader - my own key is not added.
+- **A place** (`--place`) belongs to a key given directly: with it the key is asked as before.
+- Who I am is never guessed and never replaced: a name that is no key of this machine, or a team's key, seals
+  nothing and says so. A person's key whose private half is elsewhere can be sealed for; the warning then adds
+  that its private half is not on this machine.
+- Code that calls `encode` gets no line: its answer holds `default_key` and `default_key_from`.
 
 ## A place
 
@@ -79,6 +177,13 @@ Another key; a changed byte anywhere; a file that is cut short or has bytes afte
 that asks for more memory than the limit (before any work is done); a form this code does not know; an output
 that is there already (`--force` or `-f` replaces it). After a refusal no output is made, and a file that was there
 stays as it was.
+
+With `--for`: no reader, a key that is not on this machine, a team's key without a recorded public half, a key
+given beside it (`--key`, `--key_file`, `--key_env`) or a place. With `--key_typed`: any other key beside it, and a
+command with no console to ask at. With no key named: who I am named by a key that is not a person's key of this
+machine. At `decode` of a file sealed for keys: a person
+the file was not sealed for, a description that is cut or changed, a reader's copy that was changed or taken from
+another file.
 
 Sealing with an empty key, or one of white space alone, is refused by the sealing functions themselves, whoever
 calls them: such a file would open for anyone. Opening is not refused, so that a file sealed so elsewhere can be
@@ -105,8 +210,16 @@ a header. Nothing else in cMeta is affected.
 - `cx protection selftest [--big=<MB>]`: on any machine, with every libsodium found there. Throwaway keys and
   random bytes; its folder is removed.
 - `tests/test_protection.py`: the commands as a person types them and as a page calls them.
+- `tests/test_protection_for.py`: files sealed for keys, in cMeta homes of their own.
+- `tests/test_protection_default_key.py`: `encode` with no key named - for my own key, the question of before,
+  `--key_typed`, and what did not change.
 
 ## Not there yet
 
-A repository whose files are sealed and read by the engine as normal, a new key for a team with its files sealed
-again, the unlock on a page.
+An artifact whose files are sealed with one key of the artifact (its lock in its own `_cmeta.yaml`), a repository
+whose files are sealed and read by the engine as normal, a large file with its readers in a file beside it, one
+more reader added to a sealed file without writing it again, a new key for a team with its files sealed again,
+the unlock on a page.
+
+Open: whether a file sealed for keys keeps the form of `lock-file` (as built) or gets a form byte of its own in
+the `PF2` header.

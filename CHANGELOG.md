@@ -2,6 +2,93 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.48.0
+- **An artifact of a category renamed by hand is found where it was moved.** A category renamed by hand keeps its
+  UID, and the `_cmeta` of each of its artifacts still says the old alias. Moved to another repository (Move to of
+  /browse: the folder renamed, then `<category> reindex <UID>`), such an artifact was not found there - the reindex
+  compared that old alias with the category's new one and answered that the artifact is indexed at its old place,
+  and /browse put it back. The category's UID decides, as the comment above that comparison said: the comparison is
+  gone.
+- **`cx protection encode <file>` with no key named seals for my own key.** With none of `--for`, `--key`,
+  `--key_file`, `--key_env` and the variable `CMETA_PROTECTION_KEY` not set, the command asked a key at the console.
+  When this machine says who I am (`--identity`, the variable `CMETA_PROTECTION_IDENTITY`, or `protection_identity`
+  of the default config, which `cx protection.key identity` writes), the file is now sealed FOR that person's key,
+  as `--for=<my key>` seals it: nothing secret is needed, it opens here with `cx protection decode`, and one warning
+  line names the key and what says that it is mine. When nothing says who I am, the key is asked as before. The
+  new `--key_typed` asks a key at the console whatever says who I am. A named key, a key file, the variable and
+  `--place` behave as before; who I am named by a key that is not a person's key of this machine seals nothing.
+  The answer of the command gains `default_key` and `default_key_from`.
+- **A file sealed for a key: `cx protection encode <file> --for=<a person's or a team's key>`.** Sealing needed a key
+  at hand: a holder of the team's key had to be there and type a passphrase, so an import or a scheduled job could
+  not write sealed files. With `--for` (one more reader with each `--for+=`) nothing secret is needed: the file gets
+  a key of its own, and that key is kept inside the sealed file once per reader, sealed for the reader's public
+  half. `cx protection decode <sealed file>` opens it for the person I am - with my own key when the file was sealed
+  for it, else with a team's key I hold a copy of, also when I was given that key after the file was sealed - and
+  for a team's recovery copy (`--key_file`). `cx protection info` names the readers without any key. Who cannot
+  open a file is told which keys do, before a passphrase is asked. Such a file starts with `CMLOCK1`, the form the
+  task `lock-file` of cMeta AOps writes: `decode` opens a file that task locked. Files sealed with a key given
+  directly (`--key`, `--key_file`) are made and opened as before.
+- **A team's key has a public half: `cx protection.key team <team key> --public`.** It is worked out from the key
+  (BLAKE2b with a person string of its own, then libsodium's public half: `team_pair` of the category
+  `protection`) and written into the key's `_desc.yaml` when the key is made; `status` shows its fingerprint.
+  `--public` alone prints it; for a key made by 0.46 or 0.47 a holder opens the key once and the half is written
+  down - until then `--for=<that key>` is refused with the line that records it. `cx protection.key team <alias>
+  --public=<half>` keeps a team whose key is elsewhere by its public half alone: a machine that only seals.
+- **A long run of the index shows its progress without `--verbose`.** `cx --reindex`, the first run of a home,
+  `cx repo reindex`, `pull`, `plug`, `unplug` and `unzip` said one line at a console ("Reindexing all repos - it can
+  take some time ...") and nothing more until the end, however long the run took. A run that is still going after 3
+  seconds (`INDEX_PROGRESS_AFTER_SECONDS` in `repos.py`) now shows everything `--verbose` shows: the lines of its
+  first seconds at once, then every repository and category as it is reached and, on a terminal, the bars of the
+  artifacts and of the index files (a log or a pipe gets the lines without the bars). A shorter run says what it
+  said, a call without a console (a page, Python) shows nothing, and `--verbose` shows everything from the start as
+  before. The bars are written to the standard output (they were on the standard error, which is for errors). A
+  line that cannot be written - a closed pipe (`cx --reindex | head -1`), an output that went away - stops the
+  progress, never the index, and a character the output cannot encode is written as an escape (`\u0444`).
+- **`cx <category> reindex` of a whole category writes its index file once.** It wrote one record at a time, each a
+  locked read and a write of the whole index file of the category, so its time grew with the square of the
+  category: on a laptop 2,000 artifacts took 103 s of writes, 8,000 about 20 minutes. The records are now written
+  together, in one locked write per index file (`Repos.add_records_to_index`), each as `add_to_index` would write it -
+  the same records, the same old aliases dropped, in the same order: 2,000 artifacts in 4 s, 8,000 in 15 s. A
+  file's records are all written or none of them. Its scan of the folders shows its progress at a console as the
+  index does (after 3 seconds, at once with `--verbose`).
+- **An incremental run of the index counts the index as a full rebuild does.** `cx repo reindex`, `pull`, `plug` and
+  `unplug` (with `--verbose`, or now in a long run) said as "Number of index artifacts" the artifacts they read plus
+  every record of the index - 32,002 in an index of 24,002. They say the records of the index, and the artifacts the
+  run read on a line of their own ("Artifacts indexed by this run").
+- **An item `alias,UID` of `hide_repos`, `allow_repos` and `write_repos` names its repository by the UID.** One
+  item of a list in these keys of a call (and a key of a person's record for `scope_for`) that was `alias,UID`
+  named no repository at all: a `hide_repos` of `['<alias>,<UID>']` hid nothing, such a grant granted nothing and
+  such a write scope refused every write. It now names the repository of that UID, before and after the repository
+  is renamed. A text keeps its reading (split at its commas, each word an alias, a UID or a pattern), and the UID
+  alone works as before; an item without a UID after its last comma names nothing, as before.
+- **The engine's pages keep what they name by `alias,UID`: a rename loses nothing.** On /browse the favourite
+  categories (`browse_favourite_categories` of the config `cserver`) are kept as `alias,UID` and found by the UID: a
+  renamed category keeps its star and is shown under its new name. A bare alias kept before becomes `alias,UID` at
+  the page's first read by a viewer who may write everything (one that names no category here stays as it is), and a
+  list saved on /settings, which comes back split at its commas, is read whole. The answers keep `favourites` (the
+  names) and add `favourite_refs` (`{ref, name, uid, here}`); a category is starred by its alias, `alias,UID` or its
+  UID. The repository last used for a new artifact and for Move to is kept in the browser as `alias,UID` (`options`
+  answers `repo_uids`, `create` its `repo_uid`, `move_targets` a UID per repository, `move` `from_uid` and `to_uid`).
+  On /projects the pins are kept in the browser as the `alias,UID` of the page's category, and a button of the
+  customized view keeps `page_category: <category>,<UID>` beside `page:`: it opens its page by the UID after a rename,
+  under the page's new name. A button made before gets its `page_category` at the first read of the view by one who
+  may change it (that one key is written); an older cMeta reads `page:` as before, and a `page:` it changed (or a
+  hand edit) leaves `page_category` naming another page: then `page:` decides.
+- **The Far button opens far2l on Linux and macOS.** far2l, the port of Far Manager to Linux and macOS, draws in a
+  terminal; started by the page's server, which has none, it showed nothing. On macOS the button now opens a Terminal
+  window that runs far2l at the folder (a `.command` file that removes itself - no Apple Events, so no permission is
+  asked); on Linux far2l opens its own window when its window backend (far2l-wx) is there, else it runs in the first
+  terminal found (`browse_terminal` of the cserver config first), each terminal with its own way to run a program
+  (`gnome-terminal --`, `xfce4-terminal -x`, `-e` ...). far2l is also looked for in `/opt/homebrew/bin`,
+  `/usr/local/bin` and `/usr/bin`: a server started by a service or over ssh may not have them on its PATH. A file
+  the search found opens with `far2l -cd <file>`. Checked on macOS 27 (a real Terminal window) and Ubuntu 26.04.
+- **`--url` links to the artifact's page.** `cx <category> find <artifact> --url` (and `cx . info --url`) printed
+  and copied `<server>/far?hcref=<cRef>` - a page that no cMeta ships. Unset, it is now `<server>/cref/<cRef>`, the
+  engine's own page of the artifact (`cserver_url` of the config `default`, else `http://127.0.0.1:8004`), with its
+  Open folder / Shell / Far buttons for a browser on the server's own machine. `url_cserver_info` and
+  `CMETA_SERVER_INFO_URL` still go first, and any prefix they name is used as it is - a link type that a program of
+  the machine is registered for too.
+
 ## 0.47.0
 - **A short README, and the documents it points to.** `README.md` is a page now: what cMeta is, how it is installed
   and a table of where everything is. What it held moved to `docs/quickstart.md` (the first commands),

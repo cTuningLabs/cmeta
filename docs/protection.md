@@ -76,7 +76,44 @@ cx protection info report.pdf.fpk                             # what the sealed 
 - `--place=<text>` binds a sealed file to a text, for example an artifact's UID and the file's path: it then
   opens only where the same text is given, so one sealed file cannot be put in the place of another.
 
-## 5. A colleague joins, a colleague leaves
+## 5. Seal for a key, with nothing secret at hand
+
+Step 4 opens the team's key to seal: a holder must be there and type a passphrase. Sealing **for** a key needs
+neither. The public half is enough - of a person, or of a team:
+
+```bash
+cx protection encode report.pdf --for=example-team-key        # no passphrase: makes report.pdf.fpk for the team
+cx protection encode report.pdf --for=example-team-key --for+=colleague-key      # for a team and a person
+cx protection info report.pdf.fpk                             # for whom it is sealed; no key
+cx protection decode report.pdf.fpk                           # by you: asks your passphrase
+```
+
+- The file gets a key of its own; that key is kept inside the sealed file, once per reader, sealed for the
+  reader's public half. The readers are named in the file (`info` lists them).
+- It opens for the person whose key was named, and for **whoever holds a copy of the team's key** that was named -
+  also a colleague who joined after the file was sealed (step 6). `decode` works out which of your keys opens
+  it; when none does, it says which keys do, before it asks for anything.
+- The recovery copy of the team's key opens it too: `cx protection decode report.pdf.fpk --key_file=<file>`.
+- This is how an import or a scheduled job writes sealed files: it holds no key and types no passphrase, and
+  after the run that machine cannot read what it wrote.
+- **With no key named at all**, `cx protection encode report.pdf` seals for **your own key** - who you are on this
+  machine (step 2: `--default`, or `cx protection.key identity <key>`) - and a warning line names that key. It
+  opens with `cx protection decode report.pdf.fpk`. On a machine where nothing says who you are, the command asks
+  for a key as before; `--key_typed` asks for one in any case.
+
+**A machine that only seals** keeps the team's public half and nothing else:
+
+```bash
+cx protection.key team example-team-key --public              # where the team's key is: prints its public half
+cx protection.key team "example-team-key,<UID>" --public=<that line>      # on the other machine
+cx protection encode report.pdf --for=example-team-key        # there: sealed for the team; it cannot open it
+```
+
+A team's key made by cMeta 0.46 or 0.47 has no public half written down. `cx protection.key team <team key>
+--public` records it once (a holder opens the key for that); until then `--for=<that key>` is refused with this
+line.
+
+## 6. A colleague joins, a colleague leaves
 
 A colleague makes their own key on their machine (step 2) and sends you its **public half**, the line `public:`
 of `cx protection.key status <their key>`. It is no secret.
@@ -91,7 +128,7 @@ cx protection.key take example-team-key colleague-key          # their copy is d
 - What a person opened before, they may have kept, and an older copy of the key artifact still holds their
   copy. Where that matters, the team gets a new key and its files are sealed again.
 
-## 6. What a command never does
+## 7. What a command never does
 
 - **It never prints a key that is kept.** `open` and `status` show fingerprints. A program of the same process
   hands over a dictionary and finds the key in it (the README of `protection.key`). The one key ever printed is a
@@ -101,19 +138,21 @@ cx protection.key take example-team-key colleague-key          # their copy is d
 - **It never guesses who you are.** `--identity`, the variable `CMETA_PROTECTION_IDENTITY` or the default config
   says it; else the command stops and lists the keys to choose from.
 
-## 7. What protection does not do
+## 8. What protection does not do
 
 - It protects **copies**. On the machine that opens a file, the content is readable by whoever controls that
   machine at that moment.
 - The names of artifacts, their UIDs and tags are not sealed: only files are.
-- Not there yet: a repository whose files the engine seals and opens by itself, a new key for a team with its
-  files sealed again in one command, and carrying your copy of a team's key to another machine.
+- A file sealed for keys says for whom it is sealed, not who sealed it: anyone who knows a public half can seal
+  a file for it.
+- Not there yet: an artifact or a repository whose files the engine seals and opens by itself, a new key for a
+  team with its files sealed again in one command, and carrying your copy of a team's key to another machine.
 
-## 8. Check a machine
+## 9. Check a machine
 
 ```bash
 cx protection selftest          # sealed files: sizes, refusals, both ways to libsodium
-cx protection.key selftest      # keys: persons, a team, give and take, in a throwaway cMeta home
+cx protection.key selftest      # keys: persons, a team, give and take, files sealed for keys, in a throwaway cMeta home
 ```
 
 Both use throwaway keys and remove what they made.

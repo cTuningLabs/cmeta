@@ -366,8 +366,61 @@ A plugin is part of cMeta, so it keeps cMeta's five concepts (`AGENTS.md` §5.3 
   `parse_cmeta_ref` (every engine; `split_cmeta_name` since 0.45.3) - the part after the LAST comma is the UID only
   when it is one - never by a comma of your own (`split(',')[0]`, `partition(',')`); in JavaScript, the last comma
   and a UID check.
+- **Names change, UIDs stay.** Whatever the page keeps names an artifact, a category or a repository by `alias,UID`
+  and finds it again by the UID - the next section.
 
 A change that cannot keep one of them is raised with the maintainer before it is written.
+
+### Names change, UIDs stay: what a page keeps
+
+The maintainer's rule (2026-12-14): an artifact, a category or a repository may be renamed; its UID stays. A page
+that keeps a name and compares it as text loses its state at the first rename - a star, a pin, a choice kept in the
+browser, a button that opens nothing.
+
+- **Keep `alias,UID`** in whatever outlives the moment: `localStorage`, cookies, a state file, a key of a config
+  artifact (`config::cserver`), the `_desc.yaml` of an artifact the page writes. A bare alias only for what cannot
+  be renamed.
+- **Find it again by the UID.** Compare UIDs - a small `uidOf` (JavaScript) / `split_cmeta_name` (Python): the part
+  after the LAST comma when it is 16 hex digits -, or hand the whole `alias,UID` to the engine. Its `find` / `get`
+  resolve it by the UID and do not check the alias: after a rename `cx note find old-name` is "not found", while
+  `old-name,<UID>`, `any-name,<UID>` and `<UID>` find the renamed artifact, and `today's-name,<UID nobody has>` is
+  "not found" - the alias is never a fallback (checked on cMeta 0.47.0, a category too: `cx old-cat,<UID> find x`).
+- **Never compare a kept name as text** with today's names: no `==`, `in`, `indexOf`, a dict keyed by the name, or a
+  `<select>` whose value is the alias. Only a value kept before the rule (no UID in it) is matched by its name - once,
+  to convert it.
+- **Show today's name**, taken from the index (the page's catalog, `cx <category> find <UID>`), not the kept one.
+- **Convert old values on the first read, losing nothing.** A bare alias found once (one match) is kept as
+  `alias,UID` from then on; one not found, or found twice, stays as it is. A write that converts runs only for a
+  viewer who may change that state and only on a page's own call (`misc['same_origin']`): a followed link changes
+  nothing.
+- **A list saved on `/settings` comes back split at its commas** (`note,<UID>,work` -> `[note, <UID>, work]`): join a
+  UID to the alias before it when reading (cserver.browse `_ref_list`).
+- **Older readers of the same file keep working.** A repository synced to a machine with an older cMeta reads the
+  same artifacts: add the UID beside what they read, do not change the meaning of an old key. A button of the view of
+  cserver.projects keeps `page: browse` and adds `page_category: cserver.browse,14b2334988864507`. An older cMeta
+  also WRITES the old key and leaves the new one as it was: write the two together (the alias in `alias,UID` is the
+  name of that moment), and when that alias is no longer the name the old key holds, the old key was changed since -
+  it decides, and the UID is taken anew from it.
+- **Scope keys** (`hide_repos`, `allow_repos`, `write_repos` of a call): the UID alone on every engine; an item of a
+  list that is `alias,UID` names its repository by the UID only after cMeta 0.47.0, and one text `'<alias>,<UID>'`
+  is split into two names, its alias matched as a name (skill `sensitivity-and-access`).
+
+In the engine: cserver.browse (`browse_favourite_categories`; the last repository of a new artifact and of Move to),
+cserver.projects (the pins; `page_category` of a button).
+
+**The check - rename, reload, act**, in a throwaway home (`CMETA_HOME` given to that process only) on a server of
+its own (a port of its own, never the real home's server):
+
+1. Keep something on the page: a star, a pin, a choice, a button.
+2. Rename what it names:
+   - an artifact: `cx <category> move <old> <new>`, or the page's Rename;
+   - a category: `cx category move` refuses a new alias. Move its folder by hand with its `_cmeta.yaml` (the UID
+     stays) and the folder of its artifacts (`<repo>/<old>` -> `<repo>/<new>`), then `cx repo reindex <repo>`. A
+     category made anew with `cx category add` has a NEW UID: nothing can follow it;
+   - a repository: its alias in `_cmr.yaml` (`artifact: <new>,<UID>`), then `cx repo reindex <UID>`.
+3. Reload the page and act on what was kept (open it, unstar it, move to it): it is there, under its new name, and
+   an old-format value in the storage is `alias,UID` now.
+4. Look at it in dark and light, and in the page's own tests: a test that renames, then reads.
 
 ## 6. Run and verify — both hosts, every time
 
@@ -403,6 +456,8 @@ Then in a browser, on **both** hosts:
 - [ ] cPlatform: the shell's menu stays whole once the page scrolls, sticky bars
       stop under its top bar, and its theme switch turns the page too (§4.3).
 - [ ] All links/assets came from `urls` — nothing hardcoded.
+- [ ] Rename, reload, act: what the page keeps (storage, config keys, files it writes) is `alias,UID`, survives a
+      rename of what it names and shows the new name; an old-format value is converted ("Names change, UIDs stay").
 
 ---
 

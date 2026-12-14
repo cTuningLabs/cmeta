@@ -2014,6 +2014,18 @@ records of the other repositories stay as they are. A repository whose folder is
 not there (a detached drive) is refused and nothing changes; once the folder is
 back, `cx repo reindex <path>` - or any other index run - indexes it again (§7.9).
 
+**Progress.** Without `--verbose` an index run at a console says what it does in one
+line and, when it is done within 3 seconds, nothing more. A run that takes longer
+shows from then on what `--verbose` shows: the lines of its first seconds at once,
+then each repository and category as it is reached and, on a terminal, a bar for
+the artifacts of each category and for the index files (a log or a pipe gets the
+lines without the bars). With `--verbose` everything is shown from the start; a
+call from Python or from a page without a console shows nothing. `cx <category>
+reindex` of a whole category shows the progress of its scan of the folders the same
+way, then a line per artifact; it writes all the records of the category in one
+write of its index file. At its end a run says the number of artifacts in the index
+and, when it read only some repositories, how many artifacts it read.
+
 **One UID names one artifact.** Two folders can end up with the same UID: a folder
 copied by hand, a file sync that brings back an artifact that was moved to another
 repository, two repositories that ship the same artifact. The index holds one of

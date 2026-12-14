@@ -6,6 +6,8 @@ protection.key - the keys of protected files, kept as artifacts (README.md). The
 
     cx protection.key person <alias>                           a person's key: a public half and a private half
     cx protection.key team <alias> --holders+=<person key>     a team's key, kept once per holder, sealed for that holder
+    cx protection.key team <team key> --public                 the public half of a team's key: what files are sealed FOR
+    cx protection.key team <alias> --public=<half>             a team whose key is elsewhere: its public half alone
     cx protection.key give <team key> <person key>             one more holder (asks the key of someone who holds it)
     cx protection.key take <team key> <person key>             a holder's copy removed
     cx protection.key open <key>                               does it open here? The key itself is never shown
@@ -15,6 +17,8 @@ protection.key - the keys of protected files, kept as artifacts (README.md). The
 
     cx protection encode <file> --key=<team key>               a file sealed with a team's key
     cx protection decode <sealed file> --key=<team key>        and opened by whoever holds a copy of it
+    cx protection encode <file> --for=<a person's or a team's key>   a file sealed FOR a key: no secret is needed
+    cx protection decode <sealed file>                         and opened by the person I am, with that key
 
 A PERSON'S KEY is a pair of halves. The public half is in the artifact's _desc.yaml and is no secret: anyone seals
 something FOR that person with it. The private half opens what was sealed for them. It is a file of the artifact:
@@ -25,7 +29,9 @@ person (--public): enough to give that person a key.
 A TEAM'S KEY is a generated key, the kind `cx protection newkey` makes. It is written nowhere in clear: the artifact
 keeps its fingerprint and, under copies/, one copy per holder, sealed for that holder's public half (91 bytes).
 Making a team's key and giving it to more people need public halves only; opening it needs one holder's private
-half.
+half. A team's key has a public half too, worked out from the key (the category protection: team_pair) and written
+into the artifact's _desc.yaml: anyone seals a file FOR the team with it - an import, a machine that holds no key -
+and only who holds the team's key opens it. A machine may keep only the public half of a team (--public=<half>).
 
 WHO I AM: a command that opens a team's key is told which person's key opens it: --identity=<person key>, else the
 variable CMETA_PROTECTION_IDENTITY, else the key protection_identity of the default config. Nothing is guessed: with
@@ -392,6 +398,10 @@ class Category(InitCategory):
             return None, None, e
 
         mine = self._holder(team, me)
+        if not mine and not team['desc'].get('fingerprint') and not team['desc'].get('holders'):
+            return None, None, _err('%s holds no copy of %s: only the public half of that team is kept on this machine - files are '
+                                    'sealed FOR it here (cx protection encode <file> --for="%s"), and opened where the team\'s key is'
+                                    % (me['name'], team['name'], team['name']))
         if not mine:
             return None, None, _err('%s holds no copy of %s: someone who holds it gives one (cx protection.key give "%s" "%s")'
                                     % (me['name'], team['name'], team['name'], me['name']))
@@ -526,7 +536,46 @@ class Category(InitCategory):
                 'public_fingerprint': desc['public_fingerprint'], 'private_sealed': desc.get('private_sealed'), 'identity': mine}
 
     ########################################################################################################
-    def team_(self, ctx, arg1 = None, holders = None, team = None, key_file = None, out = None, tags = None):
+    def _team_public(self, ctx, arg1, identity, passphrase_file, passphrase_env):
+        """cx protection.key team <team key> --public: the public half of a team's key that is here."""
+        con = _control(ctx).get('con', False)
+        key, e = self._find(arg1, TEAM)
+        if e:
+            if e['return'] == 16:
+                e = _err('%s. --public alone shows the public half of a team\'s key that is here; the public half of a team '
+                         'whose key is elsewhere is recorded with --public=<half>' % e['error'], 16)
+            return e
+
+        public, recorded = _unb64(key['desc'].get('public')), False
+        if len(public) != 32:
+            # a key made before a team had a public half: a holder opens it once, and the half is written down
+            P, sodium, e = self._sodium(ctx)
+            if e:
+                return e
+            value, me, e = self._team_key(ctx, P, sodium, key, identity, passphrase_file, passphrase_env)
+            if e:
+                return e
+            public, value = P.team_pair(sodium, value)[0], None
+            key['desc']['public'] = _b64(public)
+            key['desc']['public_fingerprint'] = public_fingerprint(public)
+            e = self._save(key)
+            if e:
+                return e
+            recorded = True
+
+        if con:
+            if recorded:
+                print('cMeta info: the public half of %s is written into its description (worked out from the key, which was opened for it)' % key['name'])
+            print('cMeta info: the public half of %s (fingerprint %s) - no secret:' % (key['name'], public_fingerprint(public)))
+            print(_b64(public))
+            print('cMeta info: with it anyone seals a file FOR this team: cx protection encode <file> --for="%s"' % key['name'])
+            print('cMeta info: another machine records it with: cx protection.key team "%s" --public=%s' % (key['name'], _b64(public)))
+        return {'return': 0, 'name': key['name'], 'kind': TEAM, 'public': _b64(public), 'public_fingerprint': public_fingerprint(public),
+                'recorded': recorded}
+
+    ########################################################################################################
+    def team_(self, ctx, arg1 = None, holders = None, team = None, key_file = None, out = None, tags = None, public = None,
+              identity = None, passphrase_file = None, passphrase_env = None):
         """A team's key: a new generated key, kept once per holder, sealed for that holder's public half.
 
         No private half and no passphrase are needed to make it: only the public halves of the holders. The key
@@ -536,6 +585,12 @@ class Category(InitCategory):
         With --key_file the key is not made but taken from that file: a key from a vault after a loss, or a key
         that sealed files before it was kept here.
 
+        A team's key has a public half, worked out from the key and written into the artifact: with it anyone
+        seals a file FOR the team (cx protection encode <file> --for=<team key>) without holding the key.
+        --public alone, with a team's key that is here, prints that half (for a key made before teams had one, a
+        holder opens the key once and the half is written down). --public=<half> with a new name makes no key:
+        the artifact keeps the public half of a team whose key is elsewhere, which is enough to seal for it.
+
         Args:
             arg1 (str): The new key: <alias>, or <repository>:<alias> (without a repository: `local`).
             holders (list): The person's keys that get a copy: --holders+=<person key>, once per holder.
@@ -543,14 +598,49 @@ class Category(InitCategory):
             key_file (str): Take the key from the first line of this file instead of making one.
             out (str): Also write the key into this new file, readable by its owner only.
             tags (str): More tags for the artifact.
+            public (str): Alone: show the public half of the team's key named. With a value: a team's public half, as that line prints it.
+            identity (str): With --public alone, for a key made before: the person's key that opens it.
+            passphrase_file (str): With --public alone, for a key made before: a file whose first line is that person's passphrase.
+            passphrase_env (str): With --public alone, for a key made before: the environment variable that holds it.
         """
         con = _control(ctx).get('con', False)
         if not arg1:
             return _err('which name? cx protection.key team <alias> --holders+=<person key>')
 
+        if public is True or (isinstance(public, str) and not public.strip()):
+            if holders or key_file or out or team or tags:
+                return _err('--public alone shows the public half of a team\'s key that is here: it takes the key\'s name and nothing '
+                            'that makes a key (--holders, --team, --key_file, --out, --tags)')
+            return self._team_public(ctx, arg1, identity, passphrase_file, passphrase_env)
+
         P, sodium, e = self._sodium(ctx)
         if e:
             return e
+
+        if public:
+            # a team whose key is elsewhere: its public half alone - no key is made, nobody holds a copy here
+            if holders or key_file or out:
+                return _err('--public=<half> keeps the public half of a team whose key is elsewhere: nobody gets a copy of that key '
+                            'here (--holders), and there is no key to take or to write (--key_file, --out)')
+            half = _unb64(public)
+            if len(half) != 32:
+                return _err('--public takes a team\'s public half: 32 bytes as base64, the line that "cx protection.key team <team key> --public" prints')
+            desc = {'kind': TEAM}
+            if team:
+                desc['team'] = str(team)
+            desc.update({'made': _today(), 'state': 'public half only', 'public': _b64(half), 'public_fingerprint': public_fingerprint(half),
+                         'holders': []})
+            r = self.cm.access({'category': CATEGORY, 'command': 'create', 'arg1': arg1, 'yaml': True, 'desc': desc,
+                                'tags': ['team'] + ([t for t in str(tags).split(',') if t] if tags else []), 'con': False})
+            if r['return'] > 0:
+                return r
+            name = self._name(os.path.basename(r['path'].rstrip('\\/')), r['meta']['artifact'])
+            if con:
+                print('cMeta info: the public half of a team\'s key is kept as %s in %s' % (name, r['path']))
+                print('cMeta info:   public fingerprint %s; the key itself is not on this machine' % desc['public_fingerprint'])
+                print('cMeta info:   a file is sealed FOR this team with: cx protection encode <file> --for="%s"' % name)
+            return {'return': 0, 'name': name, 'path': r['path'], 'kind': TEAM, 'public': desc['public'],
+                    'public_fingerprint': desc['public_fingerprint'], 'holders': [], 'out': None}
 
         wanted = [holders] if isinstance(holders, str) else list(holders or [])
         people, seen = [], set()
@@ -616,7 +706,9 @@ class Category(InitCategory):
         desc = {'kind': TEAM}
         if team:
             desc['team'] = str(team)
-        desc.update({'fingerprint': P.fingerprint(key), 'made': day, 'state': 'current', 'holders': entries})
+        half = P.team_pair(sodium, key)[0]                    # what files are sealed FOR: no secret
+        desc.update({'fingerprint': P.fingerprint(key), 'made': day, 'state': 'current', 'public': _b64(half),
+                     'public_fingerprint': public_fingerprint(half), 'holders': entries})
 
         r = self.cm.access({'category': CATEGORY, 'command': 'create', 'arg1': arg1, 'yaml': True, 'desc': desc,
                             'tags': ['team'] + ([t for t in str(tags).split(',') if t] if tags else []), 'con': False})
@@ -638,11 +730,13 @@ class Category(InitCategory):
         if con:
             print('cMeta info: a team\'s key %s is in %s' % (name, path))
             print('cMeta info:   fingerprint %s; %d holder(s): %s' % (desc['fingerprint'], len(entries), '; '.join(h['key'] for h in entries) or 'none'))
+            print('cMeta info:   public half: %s (fingerprint %s) - no secret: with it anyone seals a file FOR this team' % (desc['public'], desc['public_fingerprint']))
             if out:
                 print('cMeta info:   the key itself is in %s - for a vault. Whoever reads that file opens everything sealed with it.' % os.path.abspath(out))
             else:
                 print('cMeta info:   the key itself is written nowhere: only a holder opens it. Without a holder and without a vault\'s copy it is lost.')
         return {'return': 0, 'name': name, 'path': path, 'kind': TEAM, 'fingerprint': desc['fingerprint'],
+                'public': desc['public'], 'public_fingerprint': desc['public_fingerprint'],
                 'holders': [h['key'] for h in entries], 'out': os.path.abspath(out) if out else None}
 
     ########################################################################################################
@@ -870,6 +964,7 @@ class Category(InitCategory):
             else:
                 rows.append({'name': k['name'], 'kind': TEAM, 'team': d.get('team'), 'made': d.get('made'), 'state': d.get('state'),
                              'fingerprint': d.get('fingerprint'), 'path': k['path'],
+                             'public': d.get('public'), 'public_fingerprint': d.get('public_fingerprint'),
                              'holders': [{'key': h.get('key'), 'now': today(h.get('key')), 'who': h.get('who'), 'added': h.get('added'),
                                           'by': h.get('by')} for h in d.get('holders') or []]})
 
@@ -894,7 +989,17 @@ class Category(InitCategory):
                         print('            in %s' % row['path'])
                 else:
                     print('  team    %s%s' % (row['name'], ('  - ' + row['team']) if row['team'] else ''))
-                    print('            fingerprint %s' % row['fingerprint'])
+                    if row['fingerprint']:
+                        print('            fingerprint %s' % row['fingerprint'])
+                    else:
+                        print('            the key itself is not on this machine: its public half alone')
+                    # the public half: what a file is sealed FOR (cx protection encode --for); a key made before has none yet
+                    if row['public_fingerprint']:
+                        print('            public fingerprint %s: files are sealed FOR this team with it' % row['public_fingerprint'])
+                    else:
+                        print('            public half: not recorded yet (cx protection.key team "%s" --public records it)' % row['name'])
+                    if arg1 and row['public']:
+                        print('            public: %s' % row['public'])
                     # a holder is a person's key for which a copy of this key is kept: its private half opens that copy
                     print('            %d holder(s)%s' % (len(row['holders']), ' - each opens this key with its own private half:' if row['holders'] else ''))
                     for h in row['holders']:
@@ -917,8 +1022,9 @@ class Category(InitCategory):
         Everything happens in a throwaway cMeta home made for it (a new temporary folder, removed after; or
         --work=<folder>, which is kept for a look at the files): persons' keys with and without a passphrase, a
         team's key, give and take, who opens what, changed and exchanged copies, a file sealed with a team's key,
-        and that no command prints a key. Throwaway keys and made-up names only; the cMeta home in use is not
-        touched.
+        files sealed FOR a team and FOR a person with public halves alone (who opens them, a later member, the
+        vault's copy, a team known by its public half), and that no command prints a key. Throwaway keys and
+        made-up names only; the cMeta home in use is not touched.
 
         Args:
             work (str): The folder for the throwaway home; it is kept.
@@ -1165,6 +1271,91 @@ class Category(InitCategory):
                 say(ok(r20) and ok(r21) and got.get('key') == key and r20.get('fingerprint') == P.fingerprint(key),
                     '%s: a key taken from the vault\'s file is kept again, for other holders, with the same fingerprint' % s.name, why(r20, r21))
 
+                # a file sealed FOR keys: public halves alone seal it, the readers are named inside it
+                def same_as(path, data):
+                    with open(path, 'rb') as fh:
+                        return fh.read() == data
+
+                eva = t + 'eva-key'
+                keys('person', eva, who = 'Eva (made up)', no_passphrase = True)
+                d4 = _read_yaml(os.path.join(r4['path'], '_desc.yaml'))
+                say(len(_unb64(d4.get('public'))) == 32 and _unb64(d4.get('public')) == P.team_pair(s, key)[0] and r20.get('public') == d4.get('public') and
+                    d4.get('public_fingerprint') == public_fingerprint(_unb64(d4.get('public'))),
+                    '%s: a team\'s key has a public half, worked out from the key: the same key kept again has the same one' % s.name)
+
+                for_team = os.path.join(files, t + 'for-team.fpk')
+                r22 = call(PROTECTION, 'encode', src, for_team, **{'for': hr})
+                with open(for_team, 'rb') as fh:
+                    whole = fh.read()
+                say(ok(r22) and whole.startswith(P.LOCK_MAGIC) and key.encode() not in whole and r22.get('for') == [r4['name']] and
+                    not any(isinstance(v, str) and P.GENERATED.match(v) for v in r22.values()),
+                    '%s: a file sealed with --for=<team key>: no identity, no passphrase, and no key in the answer' % s.name, why(r22))
+
+                r23 = call(PROTECTION, 'decode', for_team, back + '4', identity = ana, passphrase_file = phrase)
+                r = call(PROTECTION, 'decode', for_team, back + '5', identity = eva)
+                r24 = call(PROTECTION, 'decode', for_team, back + '5', identity = ben)
+                say(ok(r23) and same_as(back + '4', plain) and not ok(r) and 'not sealed for' in str(r.get('error')) and ok(r24) and same_as(back + '5', plain),
+                    '%s: it opens for a holder of the team\'s key - also one who holds it under another name - and not for another person' % s.name,
+                    why(r23, r24))
+
+                r25 = call(PROTECTION, 'decode', for_team, back + '6', key_file = vault)
+                r = call(PROTECTION, 'decode', for_team, back + '7', key_file = other_vault)
+                say(ok(r25) and same_as(back + '6', plain) and not ok(r) and not os.path.exists(back + '7'),
+                    '%s: the vault\'s copy of the team\'s key opens it; the key of another team does not' % s.name, why(r25))
+
+                for_two = os.path.join(files, t + 'for-two.fpk')
+                r26 = call(PROTECTION, 'encode', src, for_two, **{'for': [t + 'team-other', eva]})
+                r27 = call(PROTECTION, 'decode', for_two, back + '8', identity = eva)
+                r = call(PROTECTION, 'decode', for_two, back + '9', identity = ben)
+                r28 = keys('give', t + 'team-other', ben, identity = ana, passphrase_file = phrase)
+                r29 = call(PROTECTION, 'decode', for_two, back + '9', identity = ben)
+                say(ok(r26) and len(r26.get('for') or []) == 2 and ok(r27) and same_as(back + '8', plain) and not ok(r) and ok(r28) and ok(r29) and
+                    same_as(back + '9', plain),
+                    '%s: sealed for a team and a person: the person opens it with their own key, and a member who joined the team later opens it too' % s.name,
+                    why(r26, r27, r28, r29))
+
+                seen = t + 'team-seen-from-here'
+                r30 = keys('team', seen, public = d4.get('public'), team = 'HR, its key elsewhere (made up)')
+                for_seen = os.path.join(files, t + 'for-seen.fpk')
+                r31 = call(PROTECTION, 'encode', src, for_seen, **{'for': seen})
+                r32 = call(PROTECTION, 'decode', for_seen, back + '10', identity = ana, passphrase_file = phrase)
+                r = keys('open', seen, identity = ana, passphrase_file = phrase, into = {})
+                say(ok(r30) and ok(r31) and ok(r32) and same_as(back + '10', plain) and not ok(r) and 'public half' in str(r.get('error')),
+                    '%s: a team known by its public half alone: files are sealed for it, and open where the team\'s key is' % s.name, why(r30, r31, r32))
+
+                # a team's key made before teams had a public half: said, then recorded once by a holder
+                older = dict(_read_yaml(os.path.join(r20['path'], '_desc.yaml')))
+                older.pop('public', None)
+                older.pop('public_fingerprint', None)
+                self.cm.utils.files.safe_write_file(os.path.join(r20['path'], '_desc.yaml'), older, sort_keys = False)
+                r = call(PROTECTION, 'encode', src, for_seen + '2', **{'for': hr2})
+                nothing = not os.path.exists(for_seen + '2')
+                r33 = keys('team', hr2, public = True, identity = ben)
+                r34 = call(PROTECTION, 'encode', src, for_seen + '2', **{'for': hr2})
+                say(not ok(r) and '--public' in str(r.get('error')) and nothing and ok(r33) and r33.get('recorded') and
+                    r33.get('public') == d4.get('public') and ok(r34),
+                    '%s: a team\'s key without a recorded public half seals nothing until a holder records it (team <key> --public)' % s.name, why(r33, r34))
+
+                # refusals: a key with --for, an output that is there, a changed and a cut file
+                r = call(PROTECTION, 'encode', src, for_seen + '3', key_file = vault, **{'for': hr})
+                r35 = call(PROTECTION, 'encode', src, for_team, **{'for': hr})
+                r36 = call(PROTECTION, 'decode', for_team, back + '4', identity = ana, passphrase_file = phrase)
+                with open(for_team, 'wb') as fh:
+                    fh.write(whole[:-200] + bytes([whole[-200] ^ 1]) + whole[-199:])
+                r37 = call(PROTECTION, 'decode', for_team, back + '11', identity = ana, passphrase_file = phrase)
+                with open(for_team, 'wb') as fh:
+                    fh.write(whole[:len(whole) // 2])
+                r38 = call(PROTECTION, 'decode', for_team, back + '11', identity = ana, passphrase_file = phrase)
+                with open(for_team, 'wb') as fh:
+                    fh.write(whole[:60])
+                r39 = call(PROTECTION, 'decode', for_team, back + '11', identity = ana, passphrase_file = phrase)
+                with open(for_team, 'wb') as fh:
+                    fh.write(whole)
+                say(not ok(r) and not os.path.exists(for_seen + '3') and not ok(r35) and 'there already' in str(r35.get('error')) and
+                    not ok(r36) and 'there already' in str(r36.get('error')) and not ok(r37) and not ok(r38) and not ok(r39) and
+                    not os.path.exists(back + '11') and same_as(back + '4', plain) and not [n for n in os.listdir(files) if '.tmp-' in n],
+                    '%s: refused - a key given with --for, an output that is there, a changed byte, a cut file: nothing is made or replaced' % s.name)
+
                 if made_by_first and made_by_first[0] != s.name:
                     got = {}
                     r = keys('open', made_by_first[1], identity = made_by_first[2], passphrase_file = made_by_first[3], into = got)
@@ -1181,6 +1372,11 @@ class Category(InitCategory):
                           ['protection.key', 'open', hr, '--identity=' + ana, '--passphrase_file=' + phrase],
                           ['protection.key', 'open', hr, '--identity=' + ana, '--passphrase_file=' + phrase, '-j'],
                           ['protection.key', 'open', ana, '--passphrase_file=' + phrase, '-j'],
+                          ['protection.key', 'team', hr, '--public'], ['protection.key', 'team', hr, '--public', '-j'],
+                          ['protection', 'encode', os.path.join(files, name + '-plain.bin'), os.path.join(files, 'typed-for.fpk'), '--for=' + hr],
+                          ['protection', 'info', os.path.join(files, 'typed-for.fpk')],
+                          ['protection', 'decode', os.path.join(files, 'typed-for.fpk'), os.path.join(files, 'typed-for.back'),
+                           '--identity=' + ana, '--passphrase_file=' + phrase],
                           ['protection.key', 'list'], ['protection.key', 'find', hr]):
                 rc, out = cx(*words)
                 printed += out
@@ -1188,7 +1384,7 @@ class Category(InitCategory):
                     printed += '\nFAILED: cx %s (exit %d)' % (' '.join(words), rc)
             say('FAILED' not in printed and 'Traceback' not in printed and key not in printed and public in printed and
                 'opens here with' in printed and P.fingerprint(key) in printed,
-                'the commands typed by a person (status, open, also with -j, list, find) print fingerprints and public halves, never a key',
+                'the commands typed by a person (status, open, team --public, encode --for, info, decode, list, find) print fingerprints and public halves, never a key',
                 printed[-300:] if 'FAILED' in printed or 'Traceback' in printed else '')
 
             rc, out = cx('protection.key', 'open', hr, '--identity=' + ana)

@@ -61,6 +61,8 @@ Functions
 
 .. autofunction:: cmeta.utils.names.is_valid_cmeta_uid
 
+.. autofunction:: cmeta.utils.names.name_not_text
+
 .. autofunction:: cmeta.utils.names.parse_cmeta_name
 
 .. autofunction:: cmeta.utils.names.parse_cmeta_obj
@@ -76,3 +78,5 @@ Functions
 .. autofunction:: cmeta.utils.names.restore_cmeta_ref
 
 .. autofunction:: cmeta.utils.names.split_cmeta_name
+
+.. autofunction:: cmeta.utils.names.uid_reads_as_number

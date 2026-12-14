@@ -103,8 +103,8 @@ configs:
         desc: the Far Manager (or far2l) to run, when it is not on PATH or in its usual folder
         type: path
       browse_terminal:
-        desc: the terminal of the Shell button (default - COMSPEC on Windows, Terminal on macOS, the first terminal
-          emulator found on Linux)
+        desc: the terminal of the Shell button, and the one far2l draws in for the Far button on Linux and macOS
+          (default - COMSPEC on Windows, Terminal on macOS, the first terminal emulator found on Linux)
         type: path
       browse_title:
         desc: the heading and title of the page
@@ -131,7 +131,9 @@ configs:
         example: urgent,sla,review
       browse_favourite_categories:
         desc: the categories of the Favourites picker, in its order - one click browses a category alone (and adds an
-          artifact there); the star of a category in the Categories picker adds or takes it out
+          artifact there); the star of a category in the Categories picker adds or takes it out. Each is kept as
+          alias,UID and found by its UID, so a renamed category keeps its star; a bare alias is read too and kept as
+          alias,UID from the page's first read
         type: list
         example: note,journal,work
       browse_category_sort:

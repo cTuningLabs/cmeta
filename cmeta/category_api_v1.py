@@ -661,13 +661,14 @@ class Category(InitCategory):
                     cfg = r['config_cmeta']
                     url = cfg.get('url_cserver_info', '')
 
-                    # Unset: the far page of this machine's cMeta server where a browser reaches it - cserver_url of
-                    # the same config, the address cx utils view_cref opens (2026-11-19: one key to change)
+                    # Unset: the artifact's page (/cref/<cRef>) on this machine's cMeta server where a browser reaches
+                    # it - cserver_url of the same config, the address cx utils view_cref opens (2026-11-19: one key
+                    # to change). Since 2026-12-13 the engine's own page, not /far: no cMeta ships a /far page.
                     base = str(cfg.get('cserver_url') or '').strip().rstrip('/')
                     if url == '' and base:
                         if not base.lower().startswith(('http://', 'https://')):
                             base = 'http://' + base
-                        url = base + '/far?hcref='
+                        url = base + '/cref/'
 
                 if url == '':
                     url = self.cm.cfg['url_cserver_info']
@@ -3173,6 +3174,7 @@ class Category(InitCategory):
         """
 
         con = ctx.get('control',{}).get('con', False)
+        verbose = ctx.get('control',{}).get('verbose', False)
 
         ctx['control']['con'] = False
 
@@ -3245,8 +3247,10 @@ class Category(InitCategory):
             return uid if uid is not None and utils.names.is_valid_cmeta_uid(uid) else None
 
         # 1. The folders on disk that the reference names: the real folder name and the meta as it is now,
-        #    built as the full reindex builds its records
-        r = self.cm.repos.find_in_file_system(category_cmeta, category_alias, category_uid, artifact_alias, artifact_uid, repo_uids = repo_uids)
+        #    built as the full reindex builds its records (a long scan at a console shows its progress, as the index
+        #    does: after 3 s, at once with --verbose)
+        r = self.cm.repos.find_in_file_system(category_cmeta, category_alias, category_uid, artifact_alias, artifact_uid, repo_uids = repo_uids,
+                                              con = con, verbose = verbose)
         if r['return']>0: return r
 
         entries = [e for e in r['artifacts'] if self._match_tags(e['cmeta'].get('tags', []), tags)]
@@ -3366,17 +3370,23 @@ class Category(InitCategory):
         if sort:
             to_write.sort(key=lambda e: (str(e['cmeta_ref_parts'].get('artifact_alias', '')).lower(), e['cmeta_ref_parts']['artifact_uid']))
 
-        # 4. Rewrite the records, each in one locked write that also drops the stale aliases of its UID
+        # 4. Rewrite the records, each as one add_to_index would, dropping the stale aliases of its UID - all of them in
+        #    one locked write of the category's index file: one write per artifact rewrote the whole file each time,
+        #    a time that grew with the square of the category (until 2026-12-14)
+        records = [{'cmeta': e['cmeta'], 'cmeta_ref_parts': e['cmeta_ref_parts'], 'path': e['path'],
+                    'original_uid': e['cmeta_ref_parts']['artifact_uid'],
+                    'sharding_slices_num': e.get('sharding_slices_num', 0)} for e in to_write]
+
+        r = self.cm.repos.add_records_to_index(records, clean_aliases = True)
+        if r['return']>0: return r
+
+        dropped_aliases = r.get('dropped_aliases', {})
+
         reindexed = []
-        dropped_aliases = {}
 
         for e in to_write:
             parts = e['cmeta_ref_parts']
             uid = parts['artifact_uid']
-
-            r = self.cm.repos.add_to_index(e['cmeta'], parts, e['path'], original_uid = uid,
-                                           sharding_slices_num = e.get('sharding_slices_num', 0), clean_aliases = True)
-            if r['return']>0: return r
 
             record = {'path': e['path'], 'cmeta': e['cmeta'], 'cmeta_ref_parts': parts}
             if e.get('sharding_slices_num'):
@@ -3384,12 +3394,9 @@ class Category(InitCategory):
 
             reindexed.append(record)
 
-            if len(r.get('dropped_aliases', [])) > 0:
-                dropped_aliases[uid] = r['dropped_aliases']
-
             if con:
                 print (f'Reindexed {category_alias} {_ref(parts)}: {e["path"]}')
-                for x in r.get('dropped_aliases', []):
+                for x in dropped_aliases.get(uid, []):
                     print (f'  dropped the alias "{x}"')
 
         # 5. The records of artifacts whose folder now holds another artifact

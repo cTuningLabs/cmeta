@@ -168,9 +168,11 @@ import json
 import os
 import pickle
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -297,6 +299,11 @@ LINUX_TERMINALS = (              # (program, the flag that sets the working dire
     ('tilix', '--working-directory='), ('terminator', '--working-directory='),
     ('alacritty', '--working-directory='), ('kitty', '--directory='), ('foot', '--working-directory='),
     ('xterm', None))
+# How each terminal runs a program with its arguments (far2l, a terminal program, needs a terminal to draw in);
+# a terminal not named here takes -e
+TERMINAL_RUN = {'gnome-terminal': ['--'], 'xfce4-terminal': ['-x'], 'mate-terminal': ['-x'], 'terminator': ['-x'],
+                'kitty': [], 'foot': []}
+POSIX_FAR_DIRS = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/home/linuxbrew/.linuxbrew/bin')
 
 # What a bare /browse opens with: page state key -> cserver config key
 DEFAULT_KEYS = (('q', 'browse_default_query'), ('repos', 'browse_default_repos'),
@@ -453,6 +460,19 @@ def _list(value):
     if isinstance(value, (list, tuple)):
         return [str(v).strip() for v in value if str(v).strip()]
     return [v.strip() for v in str(value).split(',') if v.strip()]
+
+
+def _ref_list(value):
+    """Kept references (2026-12-14, names change - UIDs stay): alias,UID each, a bare alias kept before that, or a UID
+    alone - from a list or a comma-separated text. A UID right after an alias is that alias's own: a list saved on
+    /settings comes back split at its commas ([note, 0123456789abcdef, work] -> ['note,0123456789abcdef', 'work'])."""
+    out = []
+    for x in _list(value):
+        if UID_RE.match(x) and out and not UID_RE.match(out[-1]) and not split_cmeta_name(out[-1])[1]:
+            out[-1] = '%s,%s' % (out[-1], x.lower())
+        else:
+            out.append(x)
+    return out
 
 
 def _picked(alias, uid, wants):
@@ -1529,7 +1549,47 @@ def _find_far(cfg):
             f = os.path.join(d, 'Far.exe')
             if os.path.isfile(f):
                 return f, False
+    else:
+        # a server started by a service or over ssh may have no Homebrew or /usr/local on its PATH
+        for d in POSIX_FAR_DIRS:
+            f = os.path.join(d, 'far2l')
+            if os.path.isfile(f) and os.access(f, os.X_OK):
+                return f, False
     return wrapper, bool(wrapper)
+
+
+class _TerminalScript(str):
+    """The last word of a command that runs in Terminal.app: a .command file that _launch writes when the command
+    really runs (a dry run writes nothing). As text it says what the file runs."""
+    def __new__(cls, command):
+        obj = super().__new__(cls, '<a .command file that runs: %s>' % command)
+        obj.command = command
+        return obj
+
+
+def _far2l_gui(far):
+    """True when far2l has its window backend beside it (far2l-wx: <prefix>/lib/far2l/far2l_gui.so): started with
+    no terminal, it then opens a window of its own."""
+    prefix = os.path.dirname(os.path.dirname(os.path.realpath(far)))
+    return os.path.isfile(os.path.join(prefix, 'lib', 'far2l', 'far2l_gui.so'))
+
+
+def _far_posix(far, target, term):
+    """far2l on Linux or macOS, at target (a folder, or a file: its folder with the cursor on it) -> (argv, error).
+    far2l draws in a terminal: macOS - a Terminal window (a .command file: no Apple Events, so no permission to ask
+    for); Linux - its own window when it has one (far2l-wx), else the first terminal found."""
+    run = [far, '-cd', target]
+    if sys.platform == 'darwin':
+        folder = target if os.path.isdir(target) else os.path.dirname(target)
+        command = 'cd %s && exec %s' % (shlex.quote(folder), ' '.join(shlex.quote(a) for a in run))
+        return ['open', '-a', term or 'Terminal', _TerminalScript(command)], ''
+    if _far2l_gui(far):
+        return run, ''
+    for name, _flag in ([(term, None)] if term else []) + list(LINUX_TERMINALS):
+        exe = shutil.which(name)
+        if exe:
+            return [exe] + TERMINAL_RUN.get(os.path.basename(exe), ['-e']) + run, ''
+    return None, 'far2l needs a terminal to draw in, and none was found: set browse_terminal in the cserver config'
 
 
 def _desktop():
@@ -1552,7 +1612,11 @@ def _open_cmd(what, path, cfg, file=None):
             return None, ('Far Manager was not found: put it on PATH, or set browse_far in the cserver config '
                           '(far2l on macOS and Linux)')
         # Far given a file opens its folder with the cursor on it; a wrapper starts in the folder, without arguments
-        return ([far] if wrapper else [far, file or path]), ''
+        if wrapper:
+            return [far], ''
+        if os.name == 'nt':
+            return [far, file or path], ''
+        return _far_posix(far, file or path, term)
     if os.name == 'nt':
         if what == 'folder':
             return (['explorer', '/select,', file] if file else ['explorer', path]), ''
@@ -1591,6 +1655,13 @@ def _launch(argv, cwd):
         except OSError:                            # a job object that forbids breaking away
             subprocess.Popen(argv, cwd=cwd, creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)
         return
+    if argv and isinstance(argv[-1], _TerminalScript):
+        # Terminal.app runs a .command file in a new window; the file removes itself first
+        fd, script = tempfile.mkstemp(prefix='cmeta-open-', suffix='.command')
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('#!/bin/sh\nrm -f "$0"\n%s\n' % argv[-1].command)
+        os.chmod(script, 0o700)
+        argv = list(argv[:-1]) + [script]
     subprocess.Popen(argv, cwd=cwd, start_new_session=True, close_fds=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -2112,9 +2183,11 @@ class Category(InitCategory):
         the category's own artifact says it is (name, desc)."""
         items = self._visible()
         repos, cats, per_repo = Counter(), Counter(), {}
-        meta_of = {}
+        meta_of, repo_uids = {}, {}
         for it in items:
             repos[it['repo'] or '(registry)'] += 1
+            if it['repo'] and it['repo_uid']:
+                repo_uids[it['repo']] = it['repo_uid']
             cats[it['cat']] += 1
             per_repo.setdefault(it['cat'], Counter())[it['repo'] or '(registry)'] += 1
             if it['cat'] == 'category':
@@ -2128,7 +2201,8 @@ class Category(InitCategory):
                                'name': str(meta.get('name') or ''), 'desc': str(meta.get('desc') or ''),
                                'defined_in': (m['repo'] if m else ''), 'no_index': bool(meta.get('no_index')),
                                'dated': bool(meta.get('dated_aliases'))})      # names its artifacts by their date
-        return {'repos': sorted(repos.items(), key=lambda x: x[0].lower()),
+        # repo_uids: the UID of each repository by its alias of today - what the page keeps of one is alias,UID (2026-12-14)
+        return {'repos': sorted(repos.items(), key=lambda x: x[0].lower()), 'repo_uids': repo_uids,
                 'cats': sorted(cats.items(), key=lambda x: x[0].lower()), 'categories': categories,
                 'total': len(items), 'catalog': self._catalog_info()}
 
@@ -2871,7 +2945,7 @@ class Category(InitCategory):
         for w in warnings:
             print(w)
         return {'created': final, 'uid': uid, 'cat': cat_alias, 'cat_uid': cat_uid, 'repo': repo_alias,
-                'cref': '%s,%s::%s,%s' % (cat_alias, cat_uid, final, uid), 'warnings': warnings}
+                'repo_uid': repo_uid.lower(), 'cref': '%s,%s::%s,%s' % (cat_alias, cat_uid, final, uid), 'warnings': warnings}
 
     def _move_targets(self, uid, misc, cfg):
         """Where an artifact may be moved by this viewer (the dialog of "Move to"): the repositories this page shows
@@ -2895,7 +2969,7 @@ class Category(InitCategory):
                 continue
             if on is not True and not (_matches_any(alias, on) or _matches_any(uid, on)):
                 continue
-            repos.append([alias, counts.get(alias, 0)])
+            repos.append([alias, counts.get(alias, 0), uid.lower()])      # its UID: the dialog keeps alias,UID (2026-12-14)
         repos.sort(key=lambda x: x[0].lower())
         return {'repos': repos, 'from': it['repo'], 'name': '%s::%s' % (it['cat'], it['alias'])}
 
@@ -2998,6 +3072,7 @@ class Category(InitCategory):
         _desc_cache.clear()
         print('cMeta info: cserver.browse: %s moved %s from %s to %s' % (self._who(misc), name, from_alias, to_alias))
         return {'moved': it['alias'], 'uid': it['uid'], 'cat': cat, 'from': from_alias, 'to': to_alias,
+                'from_uid': str(it.get('repo_uid') or '').lower(), 'to_uid': to_uid,
                 'cref': '%s,%s::%s,%s' % (cat, it['cat_uid'], it['alias'], it['uid'])}
 
     def _rename(self, uid, alias, misc, cfg):
@@ -3380,33 +3455,106 @@ class Category(InitCategory):
         j = (r.get('json') or {}) if r.get('return', 1) == 0 else {}
         return list(j.get('texts') or [])
 
+    def _categories_here(self, cfg):
+        """The categories this page shows by their own artifacts -> ({UID: today's alias}, {alias in lower case: {UIDs}})."""
+        by_uid, by_alias = {}, {}
+        for it in self._visible(cfg):
+            if it['cat'] == 'category' and it['uid']:
+                by_uid[it['uid']] = it['alias']
+                by_alias.setdefault(it['alias_l'], set()).add(it['uid'])
+        return by_uid, by_alias
+
+    def _favourites(self, cfg):
+        """The favourite categories (browse_favourite_categories) found by their UIDs (2026-12-14, the user: "make sure
+        ... everything underneath is using UIDs to make sure that we can change names"): kept as alias,UID - a category
+        renamed keeps its UID, so its star stays and the page shows its name of today; a bare alias kept before is its
+        category's alias,UID from the first read (one category of that name here; else it stays as it is: nothing is
+        lost) -> [{ref: what is kept from now on, name: the name to show, uid, here: a category this page shows}]."""
+        by_uid, by_alias = self._categories_here(cfg)
+        out, seen = [], set()
+        for ref in _ref_list(cfg.get('browse_favourite_categories')):
+            alias, uid = split_cmeta_name(ref)
+            if not uid:
+                uids = by_alias.get(alias.lower(), set())
+                uid = next(iter(uids)) if len(uids) == 1 else ''
+            if (uid or ref) in seen:                   # the same category twice (an old name and the new one): once
+                continue
+            seen.add(uid or ref)
+            name = by_uid.get(uid) if uid else None
+            if uid:
+                out.append({'ref': '%s,%s' % (name or alias, uid) if (name or alias) else uid, 'name': name or alias or uid,
+                            'uid': uid, 'here': name is not None})
+            else:
+                out.append({'ref': ref, 'name': ref, 'uid': '', 'here': False})
+        return out
+
+    def _favourites_kept(self, misc, cfg):
+        """The favourites as the page reads them (the answer of options): found by their UIDs, and - for a viewer who may
+        write everything, from a page of this server - kept so in the config from this first read on, when what it holds
+        is not that already (a bare alias of before, a name of before the category was renamed)."""
+        favs = self._favourites(cfg)
+        refs = [f['ref'] for f in favs]
+        held = cfg.get('browse_favourite_categories')
+        if refs != (held if isinstance(held, list) else None) and (refs or _list(held)) and \
+                (misc or {}).get('same_origin') and self._edit_on(misc, cfg) is True:
+            r = self.cm.access({'category': self._uses('config', 'config,cc6bfe174be847ed'), 'command': 'set',
+                                'arg1': 'cserver', 'con': False, 'meta': {'browse_favourite_categories': refs}})
+            if r.get('return', 1) > 0:
+                print('cMeta warning: cserver.browse: the favourite categories could not be kept as alias,UID: %s'
+                      % r.get('error', '?'))
+            else:
+                print('cMeta info: cserver.browse: the favourite categories kept as alias,UID: %s' % ', '.join(refs))
+        return favs
+
     def _favourite(self, cat, on, misc, cfg):
         """A category added to or taken out of the favourites (2026-11-12, the user: "Favourite categories ... just list
         hot categories that we will star in Categories ... if we click on any in Favourite category, it will start
         browsing just that category and allow to add a new artifact there"): browse_favourite_categories of the cserver
         config, in the order starred (the same on every device; reordered on /settings) - for a viewer who may write
-        everything here, from a page of this server -> {'favourites'} or {'error'}."""
+        everything here, from a page of this server. The category is named by alias,UID (its alias or its UID alone
+        work too), kept as alias,UID and found by the UID (2026-12-14: a renamed category keeps its star) ->
+        {'favourites': [the names to show, as before], 'favourite_refs': [{ref, name, uid, here}], 'changed'} or
+        {'error'}."""
         if not (misc or {}).get('same_origin'):
             return {'error': 'refused: the request did not come from a page of this server'}
         if self._edit_on(misc, cfg) is not True:
             return {'error': 'the favourites are kept in the server\'s config: for a viewer who may write everything here '
                              '(browse_edit in the cserver config)'}
-        cat = str(cat or '').strip()
-        if not re.match(r'^[A-Za-z0-9_][A-Za-z0-9_.@-]*$', cat):
-            return {'error': 'cat: the name of a category is expected'}
-        favs = _list(cfg.get('browse_favourite_categories'))
-        new = (favs + [cat]) if on and cat not in favs else [x for x in favs if x != cat] if not on else favs
-        if new == favs:
-            return {'favourites': favs, 'changed': False}
+        alias, uid = split_cmeta_name(str(cat or '').strip())
+        if (alias and not re.match(r'^[A-Za-z0-9_][A-Za-z0-9_.@-]*$', alias)) or not (alias or uid):
+            return {'error': 'cat: the name of a category is expected (alias, alias,UID or its UID)'}
+        by_uid, by_alias = self._categories_here(cfg)
+        if not uid:
+            uids = by_alias.get(alias.lower(), set())
+            uid = next(iter(uids)) if len(uids) == 1 else ''
+        if uid and uid in by_uid:
+            alias = by_uid[uid]                        # its name of today
+        elif not alias:
+            return {'error': 'cat: no category %s on this page' % uid}
+        favs = self._favourites(cfg)
+        refs = [f['ref'] for f in favs]
+
+        def same(f):
+            return f['uid'] == uid if uid else (not f['uid'] and f['ref'] == alias)
+
+        if on:
+            new = refs if any(same(f) for f in favs) else refs + ['%s,%s' % (alias, uid) if alias and uid else alias or uid]
+        else:
+            new = [f['ref'] for f in favs if not same(f)]
+        if new == refs and new == _ref_list(cfg.get('browse_favourite_categories')):
+            return {'favourites': [f['name'] for f in favs], 'favourite_refs': favs, 'changed': False}
         r = self.cm.access({'category': self._uses('config', 'config,cc6bfe174be847ed'), 'command': 'set', 'arg1': 'cserver',
                             'con': False, 'meta': {'browse_favourite_categories': new}})
         if r.get('return', 1) > 0:
             return {'error': 'the favourites could not be saved: %s' % r.get('error', '?')}
-        saved = _list(self._cserver_config().get('browse_favourite_categories'))
+        cfg = self._cserver_config()
+        saved = _ref_list(cfg.get('browse_favourite_categories'))
         if saved != new:
             return {'error': 'the favourites were not saved as given (the config holds %s)' % ', '.join(saved)}
-        print('cMeta info: cserver.browse: %s %s the favourite categories' % (cat, 'added to' if on else 'taken out of'))
-        return {'favourites': saved, 'changed': True}
+        if new != refs:
+            print('cMeta info: cserver.browse: %s %s the favourite categories' % (alias or uid, 'added to' if on else 'taken out of'))
+        favs = self._favourites(cfg)
+        return {'favourites': [f['name'] for f in favs], 'favourite_refs': favs, 'changed': new != refs}
 
     def _hot_tags(self, tags, misc, cfg):
         """The hot tags written, in their order (2026-11-12, the user: "add Hot tags to cserver.browse on top of tags ...
@@ -3588,6 +3736,8 @@ class Category(InitCategory):
                     out.pop('_found', None)
                 elif na == 'options':
                     out = self._options()
+                    # the favourite categories found by their UIDs, kept as alias,UID from this first read on (2026-12-14)
+                    out['favourite_refs'] = self._favourites_kept(misc, self._cserver_config())
                     self._conn_start()                 # start reading the connections as the page opens
                     out['index'] = _conn_status()
                     self._file_index_start()           # and the file index: its sweep at the server's start, what cMeta changed
@@ -3596,6 +3746,7 @@ class Category(InitCategory):
                     self._catalog(force=True)
                     _desc_cache.clear()
                     out = self._options()
+                    out['favourite_refs'] = self._favourites_kept(misc, self._cserver_config())
                     self._conn_start(force=True)       # re-reads only the _desc files that changed
                     out['index'] = _conn_status()
                     self._file_index_start()           # the file index follows cMeta's own changes (a sweep is the Refresh button's)
@@ -3732,8 +3883,11 @@ class Category(InitCategory):
                       'files': self._files_on(misc, cfg),
                       # who may write here: True, False, or the repositories (patterns) of the viewer's grant
                       'edit': self._edit_on(misc, cfg),
-                      # the favourite categories (2026-11-12): the Favourites picker; star them: a viewer who may write all
-                      'favourites': _list(cfg.get('browse_favourite_categories')),
+                      # the favourite categories (2026-11-12): the Favourites picker; star them: a viewer who may write all -
+                      # their names, and as the config keeps them (alias,UID; 2026-12-14) - the answer of options has them
+                      # found by their UIDs (favourite_refs)
+                      'favourites': [split_cmeta_name(x)[0] or x for x in _ref_list(cfg.get('browse_favourite_categories'))],
+                      'favourite_refs': _ref_list(cfg.get('browse_favourite_categories')),
                       # the hot tags (2026-11-12): the row above the Tags; written by the same viewer
                       'hot_tags': _list(cfg.get('browse_hot_tags')),
                       'star': self._edit_on(misc, cfg) is True,

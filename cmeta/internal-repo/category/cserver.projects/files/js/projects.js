@@ -754,10 +754,47 @@
     }
 
     /* ---------------------------------------------------------------- pins */
-    function pins() { try { return JSON.parse(stored(PIN_KEY) || '[]'); } catch (e) { return []; } }
-    function togglePin(alias) {
-      var list = pins(), i = list.indexOf(alias);
-      if (i < 0) { list.push(alias); } else { list.splice(i, 1); }
+    /* Kept as alias,UID - the page's category - and found by the UID (2026-12-14, the user: "everything underneath is
+       using UIDs to make sure that we can change names"): a renamed page stays pinned, under its name of today. A pin of
+       before (the alias alone) is kept as alias,UID from the first read of the pages; one that names no page here stays
+       as it is: nothing is lost. */
+    function uidOf(ref) {
+      var s = String(ref || ''), i = s.lastIndexOf(','), u = (i >= 0 ? s.slice(i + 1) : s).trim().toLowerCase();
+      return /^[0-9a-f]{16}$/.test(u) ? u : '';
+    }
+    function pinRef(p) { return p.uid ? p.alias + ',' + String(p.uid).toLowerCase() : p.alias; }
+    /* the pin that names the page p: by its UID; a pin of before (no UID) by the page's alias */
+    function pinFor(list, p) {
+      var u = String(p.uid || '').toLowerCase();
+      for (var i = 0; i < list.length; i++) {
+        var k = uidOf(list[i]);
+        if (k ? (u && k === u) : list[i] === p.alias) { return i; }
+      }
+      return -1;
+    }
+    function pins() {
+      var list;
+      try { list = JSON.parse(stored(PIN_KEY) || '[]'); } catch (e) { list = []; }
+      list = Array.isArray(list) ? list.map(String) : [];
+      /* the pins as kept from now on: each page found here named as today (alias,UID), the others as they were */
+      var out = [];
+      list.forEach(function (x) {
+        var k = uidOf(x), y = x;
+        DATA.pages.concat(DATA.others || []).some(function (p) {
+          if (k ? String(p.uid || '').toLowerCase() === k : p.alias === x) { y = pinRef(p); return true; }
+          return false;
+        });
+        if (out.indexOf(y) < 0) { out.push(y); }
+      });
+      if (DATA.pages.length && JSON.stringify(out) !== JSON.stringify(list)) { store(PIN_KEY, JSON.stringify(out)); }
+      return out;
+    }
+    function togglePin(uid, alias) {
+      var p = null;
+      DATA.pages.some(function (q) { if (uid ? String(q.uid || '').toLowerCase() === uid : q.alias === alias) { p = q; return true; } return false; });
+      if (!p) { p = { uid: uid, alias: alias }; }
+      var list = pins(), i = pinFor(list, p);
+      if (i < 0) { list.push(pinRef(p)); } else { list.splice(i, 1); }
       store(PIN_KEY, JSON.stringify(list));
       show();
     }
@@ -845,7 +882,7 @@
       var meta = ['<span class="cpj-repo">' + esc(p.repo || 'local') + '</span>'];
       if (p.updated) { meta.push('<span>' + esc(p.updated) + '</span>'); }
       return '' +
-        '<div class="cpj-card" data-alias="' + esc(p.alias) + '">' +
+        '<div class="cpj-card" data-alias="' + esc(p.alias) + '" data-uid="' + esc(String(p.uid || '').toLowerCase()) + '">' +
           '<div class="cpj-acts">' +
             '<button class="cpj-act cpj-pin' + (pinned ? ' cpj-on' : '') + '" type="button" title="Pin to the top">' +
               (pinned ? '★' : '☆') + '</button>' +
@@ -866,9 +903,9 @@
       var none = DATA.pages.length === 0;
       var shown = DATA.pages.filter(function (p) { return matches(p, ws); });
       var html = [];
-      var pin = shown.filter(function (p) { return pinned.indexOf(p.alias) >= 0; });
+      var pin = shown.filter(function (p) { return pinFor(pinned, p) >= 0; });
       if (pin.length) { html.push(group('Pinned', pin.map(function (p) { return card(p, true); }), pin.length)); }
-      var rest = shown.filter(function (p) { return pinned.indexOf(p.alias) < 0; });
+      var rest = shown.filter(function (p) { return pinFor(pinned, p) < 0; });
       DATA.repos.forEach(function (repo) {
         var items = rest.filter(function (p) { return (p.repo || '') === repo; });
         if (items.length) { html.push(group(repo || 'local', items.map(function (p) { return card(p, false); }), items.length)); }
@@ -1042,7 +1079,7 @@
       var cardEl = e.target.closest('.cpj-card');
       if (!cardEl) { return; }
       var alias = cardEl.getAttribute('data-alias');
-      if (pinBtn) { e.preventDefault(); togglePin(alias); return; }
+      if (pinBtn) { e.preventDefault(); togglePin(cardEl.getAttribute('data-uid') || '', alias); return; }
       if (copyBtn) { e.preventDefault(); copyUrl(alias, copyBtn); return; }
       if (!e.target.closest('a')) {
         var a = cardEl.querySelector('.cpj-link');
