@@ -9,6 +9,7 @@ protection - files sealed with a key (README.md). The first piece (2026-12-01): 
     cx protection newkey [--out=<file>]              a new key (256 random bits as 43 characters) and its fingerprint
     cx protection encode <file> [<sealed file>]      <file> sealed; by default into <file><extension>
     cx protection encode <file> --for=<key>          <file> sealed FOR a person's or a team's key: no secret is needed
+    cx protection encode <file>                      no key named: FOR my own key, when this machine says who I am
     cx protection decode <sealed file> [<file>]      opened again
     cx protection info <sealed file>                 what a sealed file says of itself; no key is needed
 
@@ -25,6 +26,12 @@ WHERE THE KEY COMES FROM: --key=<a key kept as an artifact> (the category protec
 own key), else --key_file=<file> (its first line), else the environment variable CMETA_PROTECTION_KEY
 (--key_env=<NAME> names another one), else it is asked at the console and not shown. Never a word of the command
 line: that would stay in the shell's history and in the list of processes.
+
+ENCODE WITH NO KEY NAMED - none of --for, --key, --key_file, --key_env, --key_typed, and the variable not set: when
+this machine says who I am (--identity for the one command, else the variable CMETA_PROTECTION_IDENTITY, else
+protection_identity of the default config, which `cx protection.key identity` writes), the file is sealed FOR my
+own key, as --for=<my key> seals it, and one warning line names that key. When nothing says who I am, the key is
+asked at the console as before. --key_typed asks it there in any case: a key of one's own, typed.
 
 SEALED FOR KEYS (--for=<a person's or a team's key>; one more reader with each --for+=<key>): a key is made for
 this one file, the content is sealed with it in the form above, and that key is sealed once for the public half of
@@ -665,9 +672,9 @@ class Category(InitCategory):
         return {'return': 1, 'works': False, 'providers': rows,
                 'error': 'protected files need libsodium and this Python reaches none: "cx protection check" says how to get one'}
 
-    def _key(self, ctx, key_file, key_env, key = None, identity = None, passphrase_file = None, passphrase_env = None):
+    def _key(self, ctx, key_file, key_env, key = None, identity = None, passphrase_file = None, passphrase_env = None, typed = False):
         """The key of a command: --key=<a key kept as an artifact>, else --key_file, else the variable, else asked at
-        the console. Never the command line."""
+        the console. Never the command line. typed (--key_typed of encode): asked at the console and nowhere else."""
         if key:
             # A person's key seals no file: it opens the copies of the team keys that were made for it. That is said
             # before anything is asked - the passphrase was asked first, and then the command ended in a KeyError
@@ -682,7 +689,7 @@ class Category(InitCategory):
                             'A file is sealed FOR this person with --for=%s (no passphrase is needed for that), with a team\'s key '
                             '(--key=<team key>; "cx protection.key status" lists them, and '
                             '"cx protection.key team <alias> --holders+=%s" makes one that this person alone opens), or with a key of '
-                            'one\'s own (--key_file=<file>, or typed when no --key is given)' % (name, name, name))
+                            'one\'s own (--key_file=<file>, or typed at the console: --key_typed)' % (name, name, name))
 
             control = _control(ctx)
             ask = bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
@@ -706,11 +713,12 @@ class Category(InitCategory):
             return {'return': 0, 'key': key, 'from': 'the file %s' % key_file}
 
         name = key_env or KEY_ENV
-        key = (os.environ.get(name) or '').strip()
-        if key:
-            return {'return': 0, 'key': key, 'from': 'the variable %s' % name}
-        if key_env:
-            return _err('the variable %s is not set (or empty)' % name)
+        if not typed:
+            key = (os.environ.get(name) or '').strip()
+            if key:
+                return {'return': 0, 'key': key, 'from': 'the variable %s' % name}
+            if key_env:
+                return _err('the variable %s is not set (or empty)' % name)
 
         control = _control(ctx)
         if control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input():
@@ -720,8 +728,40 @@ class Category(InitCategory):
                 return _err('no key was typed')
             if key:
                 return {'return': 0, 'key': key, 'from': 'the console'}
+            if typed:
+                return _err('no key was typed')
+        elif typed:
+            return _err('--key_typed asks the key at the console, and there is none here (the input is closed, or -q): '
+                        '--key_file=<file> or the variable %s give a key without a console' % KEY_ENV)
 
         return _err('no key: name its file with --key_file=<file>, or put it into the variable %s' % name)
+
+    def _me(self, identity = None):
+        """Who I am on this machine, for a file sealed with no key named: ({key, kind, private} of that person's key
+        with 'said_by', None), (None, None) when nothing says who I am, or (None, the error). --identity for the one
+        command, else what the category protection.key says (the variable CMETA_PROTECTION_IDENTITY, else
+        protection_identity of the default config). Never guessed: a name that is no key here, or a team's key,
+        is an error that seals nothing. Nothing secret is read and nothing is asked."""
+        said, where = str(identity or '').strip(), '--identity'
+        if not said:
+            r = self.cm.access({'category': KEYS, 'command': 'identity', 'con': False})
+            if r['return'] > 0:
+                return None, r
+            said, where = str(r.get('identity') or '').strip(), str(r.get('identity_from') or '')
+        if not said:
+            return None, None
+
+        rest = ('with no key named, a file is sealed for the key that says who I am on this machine, and nothing was sealed: '
+                '--for=<key> names the reader, --key_typed takes a key typed at the console, '
+                '"cx protection.key identity <person key>" says who I am')
+        s = self.cm.access({'category': KEYS, 'command': 'status', 'arg1': said, 'con': False})
+        if s['return'] > 0:
+            return None, _err('%s - it is named as who I am (by %s); %s' % (s.get('error'), where, rest))
+        row = (s.get('keys') or [{}])[0]
+        if row.get('kind') != 'person':
+            return None, _err('%s is a team\'s key, and it is named as who I am (by %s): that is a person\'s key; %s'
+                              % (row.get('name') or said, where, rest))
+        return {'key': row['name'], 'kind': 'person', 'private': str(row.get('private') or ''), 'said_by': where}, None
 
     def _readers(self, names):
         """The readers a file is sealed for (--for): ([{key, kind, who, public}], None) or (None, the error). A
@@ -963,17 +1003,22 @@ class Category(InitCategory):
 
     ########################################################################################################
     def encode_(self, ctx, arg1 = None, arg2 = None, key = None, key_file = None, key_env = None, place = None, force = False, f = False,
-                identity = None, passphrase_file = None, passphrase_env = None, **more):
+                identity = None, passphrase_file = None, passphrase_env = None, key_typed = False, **more):
         """Seal a file with a key, or FOR keys: <file> -> <file><extension>, or the second name.
 
         The file itself stays as it is. The key is a generated one (cx protection newkey); it comes from
         --key (a key kept as an artifact: cx protection.key), else --key_file, else the variable
-        CMETA_PROTECTION_KEY, else it is asked at the console.
+        CMETA_PROTECTION_KEY.
 
         With --for=<a person's or a team's key> (--for+=<key> for each further reader) no key is given and nothing
         is asked: the file gets a key of its own, and that key is kept inside the sealed file once per reader,
         sealed for the reader's public half. It opens for the person whose key was named, and for whoever holds a
         copy of the team's key that was named (cx protection decode <sealed file>).
+
+        With no key named at all, the file is sealed FOR my own key when this machine says who I am (--identity,
+        else the variable CMETA_PROTECTION_IDENTITY, else protection_identity of the default config: cx
+        protection.key identity), and a warning line names that key. When nothing says who I am, the key is asked
+        at the console, as --key_typed asks it in any case.
 
         Args:
             arg1 (str): The file to seal.
@@ -984,9 +1029,10 @@ class Category(InitCategory):
             key_env (str): The environment variable that holds the key, when it is not CMETA_PROTECTION_KEY.
             place (str): A text the sealed file is bound to: it opens only where the same text is given.
             force (bool): Replace a sealed file that is there (-f too).
-            identity (str): With --key: the person's key that opens it (see cx protection.key open).
+            identity (str): With --key: the person's key that opens it (see cx protection.key open). With no key named: who I am, for this command.
             passphrase_file (str): With --key: a file whose first line is the passphrase of the person's key.
             passphrase_env (str): With --key: the environment variable that holds that passphrase.
+            key_typed (bool): Ask the key at the console (a key of one's own, typed and not shown), whatever says who I am.
         """
         con = _control(ctx).get('con', False)
         if not arg1:
@@ -1005,6 +1051,21 @@ class Category(InitCategory):
         if more:
             return _err('cx protection encode takes no %s (--help lists what it takes)' % ', '.join('--' + k for k in sorted(more)))
 
+        if key_typed and (named is not None or key or key_file or key_env):
+            return _err('--key_typed asks the key at the console: no other key is named with it (--for, --key, --key_file, --key_env)')
+
+        # No key is named at all - no --for, --key, --key_file, --key_env, --key_typed, and the variable is not set: the
+        # file is sealed FOR my own key when this machine says who I am, and that is said in a warning. When nothing
+        # says who I am, the key is asked at the console as before. A place belongs to a key given directly: with
+        # --place the key is asked as before too.
+        mine = None
+        if named is None and not (key or key_file or key_env or key_typed or place) and not (os.environ.get(KEY_ENV) or '').strip():
+            mine, e = self._me(identity)
+            if e:
+                return e
+            if mine:
+                named = [mine['key']]
+
         if named is not None:
             if key or key_file or key_env or place:
                 return _err('--for seals the file for keys, with their public halves: no key is given with it '
@@ -1019,6 +1080,15 @@ class Category(InitCategory):
             except ImportError:
                 return self._no_libsodium(con)
 
+            if mine:
+                if os.path.exists(dst) and not (force or f):      # said before the key is named: nothing would be sealed
+                    return _err('not sealed: %s is there already (--force replaces it)' % dst)
+                if con:
+                    print('cMeta warning: the key %s is used by default (who I am on this machine, said by %s%s): the file is sealed FOR it. '
+                          '--for=<key> seals for another one, --key_typed takes a key typed at the console'
+                          % (readers[0]['key'], mine['said_by'],
+                             '' if mine['private'].startswith(('sealed by', 'a plain file')) else '; its private half is not on this machine'))
+
             try:
                 n, d = seal_for_file(src, dst, readers, bool(force or f), sodium)
             except (Refused, OSError) as e:
@@ -1027,10 +1097,14 @@ class Category(InitCategory):
             size, names = os.path.getsize(dst), [h['key'] for h in d['holders']]
             if con:
                 print('cMeta info: %s sealed into %s for %s (%d -> %d bytes; nothing secret was needed)' % (src, dst, ', '.join(names), n, size))
-                print('cMeta info: it opens for the person whose key was named, and for whoever holds a copy of a team\'s key that was named')
-            return {'return': 0, 'file': dst, 'plain_bytes': n, 'sealed_bytes': size, 'for': names, 'key_fingerprint': d['key_fingerprint']}
+                print('cMeta info: it opens for the person whose key was named, and for whoever holds a copy of a team\'s key that was named'
+                      if not mine else 'cMeta info: it opens with "cx protection decode" for the person I am on this machine')
+            answer = {'return': 0, 'file': dst, 'plain_bytes': n, 'sealed_bytes': size, 'for': names, 'key_fingerprint': d['key_fingerprint']}
+            if mine:
+                answer.update({'default_key': readers[0]['key'], 'default_key_from': mine['said_by']})
+            return answer
 
-        r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env)
+        r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env, bool(key_typed))
         if r['return'] > 0:
             return r
         key = r['key']

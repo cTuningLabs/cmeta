@@ -3,6 +3,15 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.47.0.1)
+- **`cx protection encode <file>` with no key named seals for my own key.** With none of `--for`, `--key`,
+  `--key_file`, `--key_env` and the variable `CMETA_PROTECTION_KEY` not set, the command asked a key at the console.
+  When this machine says who I am (`--identity`, the variable `CMETA_PROTECTION_IDENTITY`, or `protection_identity`
+  of the default config, which `cx protection.key identity` writes), the file is now sealed FOR that person's key,
+  as `--for=<my key>` seals it: nothing secret is needed, it opens here with `cx protection decode`, and one warning
+  line names the key and what says that it is mine. When nothing says who I am, the key is asked as before. The
+  new `--key_typed` asks a key at the console whatever says who I am. A named key, a key file, the variable and
+  `--place` behave as before; who I am named by a key that is not a person's key of this machine seals nothing.
+  The answer of the command gains `default_key` and `default_key_from`.
 - **A file sealed for a key: `cx protection encode <file> --for=<a person's or a team's key>`.** Sealing needed a key
   at hand: a holder of the team's key had to be there and type a passphrase, so an import or a scheduled job could
   not write sealed files. With `--for` (one more reader with each `--for+=`) nothing secret is needed: the file gets

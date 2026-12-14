@@ -28,6 +28,14 @@ cx protection info notes.txt.fpk                        for whom it is sealed; n
 cx protection decode notes.txt.fpk                      by the person I am on this machine
 ```
 
+With **no key named at all**, a file is sealed for my own key - who I am on this machine - and a warning says so:
+
+```
+cx protection.key identity my-laptop-key                once: which person's key is mine on this machine
+cx protection encode notes.txt                          -> notes.txt.fpk, for my own key
+cx protection decode notes.txt.fpk                      by the person I am on this machine
+```
+
 A sealed file is named `<the file's name>.fpk`: file protection by key.
 
 ## The file
@@ -117,9 +125,42 @@ Where a command takes the key from, in this order:
    (`--identity`, `--passphrase_file`, `--passphrase_env` as that category takes them);
 2. `--key_file=<file>`: the first line of the file;
 3. the environment variable `CMETA_PROTECTION_KEY`, or the one `--key_env=<NAME>` names;
-4. asked at the console, not shown (not with `-q`, and not when the command's input is closed).
+4. `encode` with none of these and no `--for`: no key is taken - the file is sealed **for my own key**, when this
+   machine says who I am (the next section);
+5. asked at the console, not shown (not with `-q`, and not when the command's input is closed): at `decode` of a
+   file sealed with a key given directly, at `encode` when nothing says who I am, and at `encode --key_typed`
+   whatever says it.
 
 Never a word of the command line: it would stay in the shell's history and in the list of processes.
+
+## No key named: for my own key
+
+`cx protection encode <file>` with no key named at all - none of `--for`, `--key`, `--key_file`, `--key_env`,
+`--key_typed`, and the variable `CMETA_PROTECTION_KEY` not set - seals the file **for my own key**, when this
+machine says who I am:
+
+1. `--identity=<person key>`, for the one command;
+2. the environment variable `CMETA_PROTECTION_IDENTITY`;
+3. the key `protection_identity` of the default config, which `cx protection.key identity <person key>` writes.
+
+It is the file that `--for=<my key>` makes: nothing secret is needed to seal it, and it opens here with `cx
+protection decode <sealed file>`. One line says which key was taken, and what says that it is mine:
+
+```
+cMeta warning: the key my-laptop-key,0123456789abcdef is used by default (who I am on this machine, said by the key protection_identity of the default config): the file is sealed FOR it. --for=<key> seals for another one, --key_typed takes a key typed at the console
+```
+
+- **When nothing says who I am**, the key is asked at the console as before; with `-q` or a closed input the
+  command answers "no key".
+- **`--key_typed`** asks the key at the console whatever says who I am: a key of one's own, typed and not shown.
+  It goes before the variable `CMETA_PROTECTION_KEY` too, and takes no other key beside it.
+- **A named key, a key file and the variable are what they were**: a command that gives a key makes the same
+  file as before, and a reader named with `--for` is the only reader - my own key is not added.
+- **A place** (`--place`) belongs to a key given directly: with it the key is asked as before.
+- Who I am is never guessed and never replaced: a name that is no key of this machine, or a team's key, seals
+  nothing and says so. A person's key whose private half is elsewhere can be sealed for; the warning then adds
+  that its private half is not on this machine.
+- Code that calls `encode` gets no line: its answer holds `default_key` and `default_key_from`.
 
 ## A place
 
@@ -138,7 +179,9 @@ that is there already (`--force` or `-f` replaces it). After a refusal no output
 stays as it was.
 
 With `--for`: no reader, a key that is not on this machine, a team's key without a recorded public half, a key
-given beside it (`--key`, `--key_file`, `--key_env`) or a place. At `decode` of a file sealed for keys: a person
+given beside it (`--key`, `--key_file`, `--key_env`) or a place. With `--key_typed`: any other key beside it, and a
+command with no console to ask at. With no key named: who I am named by a key that is not a person's key of this
+machine. At `decode` of a file sealed for keys: a person
 the file was not sealed for, a description that is cut or changed, a reader's copy that was changed or taken from
 another file.
 
@@ -168,6 +211,8 @@ a header. Nothing else in cMeta is affected.
   random bytes; its folder is removed.
 - `tests/test_protection.py`: the commands as a person types them and as a page calls them.
 - `tests/test_protection_for.py`: files sealed for keys, in cMeta homes of their own.
+- `tests/test_protection_default_key.py`: `encode` with no key named - for my own key, the question of before,
+  `--key_typed`, and what did not change.
 
 ## Not there yet
 
@@ -176,6 +221,5 @@ whose files are sealed and read by the engine as normal, a large file with its r
 more reader added to a sealed file without writing it again, a new key for a team with its files sealed again,
 the unlock on a page.
 
-Open: what `encode` does when no key is named at all (today: the variable, then a question at the console - not
-changed); whether a file sealed for keys keeps the form of `lock-file` (as built) or gets a form byte of its own
-in the `PF2` header.
+Open: whether a file sealed for keys keeps the form of `lock-file` (as built) or gets a form byte of its own in
+the `PF2` header.

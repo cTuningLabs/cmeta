@@ -122,6 +122,10 @@ cx protection.key identity               who am I here, and where is that said
 Nothing is guessed. With none of the three, the command stops and lists the person's keys whose private half is
 on this machine. Only a key whose private half is here can be made the identity.
 
+The same three say for whom `cx protection encode <file>` seals when no key is named at all: for my own key,
+with a warning that names it (the README of `protection`, "No key named"). With none of the three, that command
+asks a key at the console as before.
+
 ## The passphrase
 
 In this order: `--passphrase_file=<file>` (its first line), the environment variable

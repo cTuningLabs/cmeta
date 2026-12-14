@@ -96,6 +96,10 @@ cx protection decode report.pdf.fpk                           # by you: asks you
 - The recovery copy of the team's key opens it too: `cx protection decode report.pdf.fpk --key_file=<file>`.
 - This is how an import or a scheduled job writes sealed files: it holds no key and types no passphrase, and
   after the run that machine cannot read what it wrote.
+- **With no key named at all**, `cx protection encode report.pdf` seals for **your own key** - who you are on this
+  machine (step 2: `--default`, or `cx protection.key identity <key>`) - and a warning line names that key. It
+  opens with `cx protection decode report.pdf.fpk`. On a machine where nothing says who you are, the command asks
+  for a key as before; `--key_typed` asks for one in any case.
 
 **A machine that only seals** keeps the team's public half and nothing else:
 
