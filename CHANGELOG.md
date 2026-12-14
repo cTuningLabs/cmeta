@@ -3,6 +3,25 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## 0.48.1
+- **On Windows a passphrase, password or key typed at the console keeps every letter, `à` too.** The masked prompt
+  (`cmeta.utils.sys.read_hidden`, since 0.43) read the console with `msvcrt.getwch()`, which gives `à` (U+00E0, the
+  key "0" of a French keyboard) with the same code as the first half of an arrow key: `à` was dropped together with
+  the key typed after it, and an `à` at the end took the Enter. It reads the console's key events now
+  (`ReadConsoleInputW`, the standard library's ctypes): a key that gives a character is that character, a key that
+  gives none (an arrow, Shift) is dropped, a key held down repeats, Alt with the number pad gives its character, a
+  character outside the BMP comes whole; while the value is read the console gives keys, not lines (no echo, Ctrl-C a
+  key, no VT sequences) and its mode is put back after. A key of `protection.key` made then with an `à` in its
+  passphrase still opens with what is typed today: the passphrase is also tried as it was kept then
+  (`cmeta.utils.sys.hidden_as_before`), and a warning says so. Linux and macOS read UTF-8 and were not touched.
+  `utils/sys.py`; real Windows consoles fed with key events (`test_utils_sys_read_hidden_windows_console.py`, five
+  tests) and one more test of the old reading.
+- **A passphrase typed at the console gets three tries: `--repeat=<n>`.** A passphrase that did not open a person's
+  key ended the command at once - a backup to unlock, a file to open from a file manager, all asked again from the
+  start. Typed at the console it is asked again now, three times in all; `--repeat=<n>` says how many (`cx
+  protection.key open`, `give`, `person`; `cx protection decode` and `encode --key`; the task `lock-file` of cMeta
+  AOps passes its own `--repeat` on). A new passphrase refused at the console - the two differ, too short - is asked
+  again the same way. A passphrase from `--passphrase_file` or a variable is tried once: it would say the same again.
+  `category/protection.key/`, `category/protection/`; eight tests (`test_protection_repeat.py`).
 - **`cx --version` no longer fails when the site that says the latest version does not answer.** The command
   printed the versions and then exited 1 with "Accessing latest version info failed" whenever cTuning.ai did not
   answer (a restart of the site, a machine without a network): a script that asks the version stopped there. It is

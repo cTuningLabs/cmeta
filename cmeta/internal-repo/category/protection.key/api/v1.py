@@ -45,7 +45,9 @@ protection.key lock_for <key>` and found again by its UID. Without it, such a fi
 
 THE PASSPHRASE of a person's key: --passphrase_file=<file> (its first line), else the variable
 CMETA_PROTECTION_PASSPHRASE (--passphrase_env=<NAME> names another one), else asked at the console and not shown.
-Never a word of the command line.
+Never a word of the command line. Typed at the console it is asked again when it does not open the key: --repeat
+times in all, 3 by default (2026-12-15). A key whose passphrase was typed with the letter à on Windows before then
+(à and the key after it were left out) opens with what is typed today, with a warning.
 
 A KEY NEVER LEAVES IN AN ANSWER. `open` says that a key opens and gives its fingerprint. Code of the same process
 that needs the key hands over a dictionary (into = {}) and finds the key in it; what a command answers can be
@@ -72,6 +74,7 @@ IDENTITY_KEY = 'protection_identity'             # of the default config
 LOCK_FOR_KEY = 'protection_lock_for'             # of the default config: the key a file is sealed FOR when no key is named
 PASSPHRASE_ENV = 'CMETA_PROTECTION_PASSPHRASE'
 PASSPHRASE_MIN = 8                               # characters of a new passphrase, at least
+REPEAT = 3                                       # tries of a passphrase typed at the console (--repeat)
 
 PERSON, TEAM = 'person', 'team'
 SEALED, PLAIN = 'passphrase', 'none'             # how the private half of a person's key is kept
@@ -88,6 +91,19 @@ def _err(text, code = 1):
 
 def _control(ctx):
     return (ctx or {}).get('control') or {}
+
+
+def _tries(repeat):
+    """How many times a passphrase typed at the console is asked (--repeat): (n, None) or (None, the error)."""
+    if repeat is None or repeat == '':
+        return REPEAT, None
+    try:
+        n = int(str(repeat).strip())
+    except ValueError:
+        n = 0
+    if n < 1:
+        return None, _err('--repeat takes how many times a passphrase typed at the console is asked: 1 or more (not %s)' % repeat)
+    return n, None
 
 
 def _read_yaml(path):
@@ -349,9 +365,10 @@ class Category(InitCategory):
         me['said_by'] = where
         return me, None
 
-    def _passphrase(self, ctx, passphrase_file, passphrase_env, ask, whose, new = False):
+    def _passphrase(self, ctx, passphrase_file, passphrase_env, ask, whose, new = False, said = None, tries = 1):
         """A passphrase: (text, None) or (None, the error). Its file, else the variable, else asked at the console
-        (twice for a new one). Never the command line."""
+        (twice for a new one; a new one refused there - the two differ, too short - is asked again, `tries` times
+        in all). Never the command line. `said` (a dict) gets console: True when it was typed at the console."""
         text, where = None, ''
 
         if passphrase_file:
@@ -369,14 +386,29 @@ class Category(InitCategory):
             if not self._asking(ctx, ask):
                 return None, _err('the passphrase of %s is needed: --passphrase_file=<file>, or the variable %s' % (whose, PASSPHRASE_ENV))
             hidden = self.cm.utils.sys.read_hidden
-            try:
-                text = hidden('%s of %s: ' % ('A new passphrase' if new else 'Passphrase', whose))
-                if new and hidden('Once more: ') != text:
-                    return None, _err('the two passphrases differ: nothing was made')
-            except (KeyboardInterrupt, EOFError):
-                return None, _err('no passphrase was typed')
             where = 'the console'
+            if isinstance(said, dict):
+                said['console'] = True
+            tries = max(1, int(tries or 1))
+            for n in range(1, tries + 1):
+                try:
+                    text = hidden('%s of %s: ' % ('A new passphrase' if new else 'Passphrase', whose))
+                    if new and hidden('Once more: ') != text:
+                        e = _err('the two passphrases differ: nothing was made')
+                    else:
+                        text, e = self._fits(text, where, new)
+                except (KeyboardInterrupt, EOFError):
+                    return None, _err('no passphrase was typed')
+                if not e:
+                    return text, None
+                if n == tries:
+                    return None, e
+                print('cMeta warning: %s - type it again (try %d of %d)' % (e['error'].replace(': nothing was made', ''), n + 1, tries))
 
+        return self._fits(text, where, new)
+
+    def _fits(self, text, where, new):
+        """A passphrase that may be used: (text, None) or (None, why not)."""
         if not text:
             return None, _err('the passphrase from %s is empty' % where)
         if new and not text.strip():
@@ -386,8 +418,26 @@ class Category(InitCategory):
             return None, _err('a new passphrase has %d characters at least (the one from %s has %d)' % (PASSPHRASE_MIN, where, len(text)))
         return text, None
 
-    def _private(self, ctx, P, sodium, person, passphrase_file = None, passphrase_env = None, ask = False):
-        """The private half of a person's key that is on this machine: (32 bytes, None) or (None, the error)."""
+    def _unseal(self, P, raw, phrase, sodium):
+        """The private half opened by a passphrase: (bytes, False), (bytes, True) when it opened only with the passphrase
+        as cMeta 0.43 until 2026-12-15 kept a typed à on Windows (left out with the key after it), or (None, False)."""
+        try:
+            return P.unseal(raw, phrase, sodium = sodium), False
+        except P.Refused:
+            pass
+        before = getattr(self.cm.utils.sys, 'hidden_as_before', None)
+        old = before(phrase) if before else None
+        if old:
+            try:
+                return P.unseal(raw, old, sodium = sodium), True
+            except P.Refused:
+                pass
+        return None, False
+
+    def _private(self, ctx, P, sodium, person, passphrase_file = None, passphrase_env = None, ask = False, repeat = None):
+        """The private half of a person's key that is on this machine: (32 bytes, None) or (None, the error). A
+        passphrase typed at the console is asked again when it does not open it (`repeat` times in all, 3 by
+        default); one from a file or a variable is tried once."""
         public, e = self._public(person)
         if e:
             return None, e
@@ -402,13 +452,27 @@ class Category(InitCategory):
         if person['desc'].get('private_sealed') == PLAIN:
             private = _unb64(raw.decode('ascii', 'replace'))
         else:
-            phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, ask, person['name'])
+            tries, e = _tries(repeat)
             if e:
                 return None, e
-            try:
-                private = P.unseal(raw, phrase, sodium = sodium)
-            except P.Refused:
-                return None, _err('the private half of %s does not open: a wrong passphrase, or its file was changed' % person['name'])
+            for n in range(1, tries + 1):
+                said = {}
+                phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, ask, person['name'], said = said)
+                if e:
+                    return None, e
+                private, old = self._unseal(P, raw, phrase, sodium)
+                if private is not None:
+                    if old and not _control(ctx).get('quiet'):
+                        print('cMeta warning: %s opened with its passphrase as cMeta kept it on Windows before 2026-12-15: '
+                              'every letter \u00e0 left out with the key typed after it. It goes on opening so, with what you '
+                              'type; a key made today keeps every letter.' % person['name'])
+                    break
+                if not said.get('console'):
+                    return None, _err('the private half of %s does not open: a wrong passphrase, or its file was changed' % person['name'])
+                if n == tries:
+                    return None, _err('the private half of %s does not open%s: a wrong passphrase, or its file was changed'
+                                      % (person['name'], ' (%d tries)' % tries if tries > 1 else ''))
+                print('cMeta warning: this passphrase does not open %s - try %d of %d' % (person['name'], n + 1, tries))
 
         try:
             fits = len(private) == 32 and sodium.box_public(private) == public
@@ -418,7 +482,8 @@ class Category(InitCategory):
             return None, _err('the private half of %s is not the other half of the public one in its _desc.yaml' % person['name'])
         return private, None
 
-    def _team_key(self, ctx, P, sodium, team, identity = None, passphrase_file = None, passphrase_env = None, ask = False, private = None):
+    def _team_key(self, ctx, P, sodium, team, identity = None, passphrase_file = None, passphrase_env = None, ask = False, private = None,
+                  repeat = None):
         """A team's key opened by the person I am: (the key, my person's key, None) or (None, None, the error)."""
         me, e = self._identity(identity)
         if e:
@@ -452,7 +517,7 @@ class Category(InitCategory):
             if private is None:
                 return None, None, _err('the private half handed over is not the one of %s' % me['name'])
         else:
-            private, e = self._private(ctx, P, sodium, me, passphrase_file, passphrase_env, ask)
+            private, e = self._private(ctx, P, sodium, me, passphrase_file, passphrase_env, ask, repeat)
             if e:
                 return None, None, e
 
@@ -468,7 +533,7 @@ class Category(InitCategory):
 
     ########################################################################################################
     def person_(self, ctx, arg1 = None, who = None, no_passphrase = False, public = None, passphrase_file = None, passphrase_env = None,
-                tags = None, default = False):
+                tags = None, default = False, repeat = None):
         """A person's key: a new pair of halves, kept as an artifact.
 
         The public half goes into the artifact's _desc.yaml and is no secret. The private half is sealed by a
@@ -488,6 +553,8 @@ class Category(InitCategory):
             passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
             tags (str): More tags for the artifact.
             default (bool): Also make it the key that says who I am on this machine (cx protection.key identity).
+            repeat (int): How many times a new passphrase typed at the console is asked when it is refused (the two
+                differ, too short): 3 by default.
         """
         con = _control(ctx).get('con', False)
         if not arg1:
@@ -514,7 +581,10 @@ class Category(InitCategory):
             if no_passphrase:
                 secret, secret_name, desc_sealed = (_b64(private) + '\n').encode(), PLAIN_FILE, PLAIN
             else:
-                phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, False, 'the new key %s' % arg1, new = True)
+                tries, e = _tries(repeat)
+                if e:
+                    return e
+                phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, False, 'the new key %s' % arg1, new = True, tries = tries)
                 if e:
                     return e
                 # no place here: the salt of a place is worked out from the key, and a passphrase must not be checkable by it
@@ -767,7 +837,8 @@ class Category(InitCategory):
                 'holders': [h['key'] for h in entries], 'out': os.path.abspath(out) if out else None}
 
     ########################################################################################################
-    def give_(self, ctx, arg1 = None, arg2 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None):
+    def give_(self, ctx, arg1 = None, arg2 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None,
+              repeat = None):
         """Give a team's key to one more person: a copy sealed for that person's public half.
 
         Only someone who holds the key can give it: the command opens it with the person's key that says who I
@@ -780,6 +851,7 @@ class Category(InitCategory):
             identity (str): The person's key of the one who gives.
             passphrase_file (str): A file whose first line is the giver's passphrase.
             passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
+            repeat (int): How many times the passphrase typed at the console is asked when it does not open: 3 by default.
         """
         con = _control(ctx).get('con', False)
         team, e = self._find(arg1, TEAM)
@@ -803,7 +875,7 @@ class Category(InitCategory):
             return e
 
         key, me, e = self._team_key(ctx, P, sodium, team, identity, passphrase_file, passphrase_env, ask,
-                                    into.get('private') if isinstance(into, dict) else None)
+                                    into.get('private') if isinstance(into, dict) else None, repeat)
         if e:
             return e
 
@@ -867,7 +939,8 @@ class Category(InitCategory):
         return {'return': 0, 'name': team['name'], 'holder': person['name'], 'holders_left': len(team['desc']['holders'])}
 
     ########################################################################################################
-    def open_(self, ctx, arg1 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None):
+    def open_(self, ctx, arg1 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None,
+              repeat = None):
         """Does a key open here? It says yes with the key's fingerprint, or why not. The key is never shown.
 
         A team's key is opened by the person's key that says who I am; a person's key by its passphrase. Code of
@@ -881,6 +954,7 @@ class Category(InitCategory):
             passphrase_file (str): A file whose first line is the passphrase of the person's key.
             passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
             ask (bool): The passphrase may be asked at the console (a command typed by a person asks by itself).
+            repeat (int): How many times the passphrase typed at the console is asked when it does not open: 3 by default.
         """
         con = _control(ctx).get('con', False)
         key, e = self._find(arg1)
@@ -892,7 +966,7 @@ class Category(InitCategory):
         handed = into if isinstance(into, dict) else None
 
         if key['kind'] == PERSON:
-            private, e = self._private(ctx, P, sodium, key, passphrase_file, passphrase_env, ask)
+            private, e = self._private(ctx, P, sodium, key, passphrase_file, passphrase_env, ask, repeat)
             if e:
                 return e
             if handed is not None:
@@ -902,7 +976,7 @@ class Category(InitCategory):
             return {'return': 0, 'name': key['name'], 'kind': PERSON, 'opens': True, 'public_fingerprint': key['desc'].get('public_fingerprint')}
 
         value, me, e = self._team_key(ctx, P, sodium, key, identity, passphrase_file, passphrase_env, ask,
-                                      handed.get('private') if handed is not None else None)
+                                      handed.get('private') if handed is not None else None, repeat)
         if e:
             return e
         if handed is not None:

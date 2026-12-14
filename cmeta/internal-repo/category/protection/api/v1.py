@@ -675,7 +675,8 @@ class Category(InitCategory):
         return {'return': 1, 'works': False, 'providers': rows,
                 'error': 'protected files need libsodium and this Python reaches none: "cx protection check" says how to get one'}
 
-    def _key(self, ctx, key_file, key_env, key = None, identity = None, passphrase_file = None, passphrase_env = None, typed = False):
+    def _key(self, ctx, key_file, key_env, key = None, identity = None, passphrase_file = None, passphrase_env = None, typed = False,
+             repeat = None):
         """The key of a command: --key=<a key kept as an artifact>, else --key_file, else the variable, else asked at
         the console. Never the command line. typed (--key_typed of encode): asked at the console and nowhere else."""
         if key:
@@ -697,8 +698,11 @@ class Category(InitCategory):
             control = _control(ctx)
             ask = bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
             got = {}                                          # the key is put here, never into an answer
-            r = self.cm.access({'category': KEYS, 'command': 'open', 'arg1': key, 'identity': identity, 'ask': ask,
-                                'passphrase_file': passphrase_file, 'passphrase_env': passphrase_env, 'into': got, 'con': False})
+            words = {'category': KEYS, 'command': 'open', 'arg1': key, 'identity': identity, 'ask': ask,
+                     'passphrase_file': passphrase_file, 'passphrase_env': passphrase_env, 'into': got, 'con': False}
+            if repeat is not None:
+                words['repeat'] = repeat
+            r = self.cm.access(words)
             if r['return'] > 0:
                 return r
             if not got.get('key'):
@@ -817,7 +821,7 @@ class Category(InitCategory):
                             'who': row.get('team') if row.get('kind') == 'team' else row.get('who')})
         return readers, None
 
-    def _reader_key(self, ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env):
+    def _reader_key(self, ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env, repeat = None):
         """The key of a file sealed for readers (its description `d`), from the copy kept for one of them:
         {'return': 0, 'key', 'with'} or the error. Who opens it, in this order and never guessed:
 
@@ -906,6 +910,8 @@ class Category(InitCategory):
         got = {}                                              # a key is put here, never into an answer
         words = {'category': KEYS, 'command': 'open', 'identity': me['name'], 'ask': ask, 'passphrase_file': passphrase_file,
                  'passphrase_env': passphrase_env, 'into': got, 'con': False}
+        if repeat is not None:
+            words['repeat'] = repeat
         try:
             if own is not None:
                 r = self.cm.access(dict(words, arg1 = me['name']))
@@ -925,7 +931,7 @@ class Category(InitCategory):
         finally:
             got.clear()
 
-    def _decode_for(self, ctx, src, dst, key, key_file, key_env, place, force, identity, passphrase_file, passphrase_env):
+    def _decode_for(self, ctx, src, dst, key, key_file, key_env, place, force, identity, passphrase_file, passphrase_env, repeat = None):
         """decode of a file sealed for readers (it starts with CMLOCK1)."""
         con = _control(ctx).get('con', False)
         if place:
@@ -945,7 +951,7 @@ class Category(InitCategory):
         except ImportError:
             return self._no_libsodium(con)
 
-        r = self._reader_key(ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env)
+        r = self._reader_key(ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env, repeat)
         if r['return'] > 0:
             return r
         try:
@@ -1023,7 +1029,7 @@ class Category(InitCategory):
 
     ########################################################################################################
     def encode_(self, ctx, arg1 = None, arg2 = None, key = None, key_file = None, key_env = None, place = None, force = False, f = False,
-                identity = None, passphrase_file = None, passphrase_env = None, key_typed = False, **more):
+                identity = None, passphrase_file = None, passphrase_env = None, key_typed = False, repeat = None, **more):
         """Seal a file with a key, or FOR keys: <file> -> <file><extension>, or the second name.
 
         The file itself stays as it is. The key is a generated one (cx protection newkey); it comes from
@@ -1054,6 +1060,7 @@ class Category(InitCategory):
             identity (str): With --key: the person's key that opens it (see cx protection.key open). With no key named: who I am, for this command (before the key to lock for).
             passphrase_file (str): With --key: a file whose first line is the passphrase of the person's key.
             passphrase_env (str): With --key: the environment variable that holds that passphrase.
+            repeat (int): With --key: how many times its passphrase typed at the console is asked when it does not open (3).
             key_typed (bool): Ask the key at the console (a key of one's own, typed and not shown), whatever says who I am.
         """
         con = _control(ctx).get('con', False)
@@ -1133,7 +1140,7 @@ class Category(InitCategory):
                 answer.update({'default_key': readers[0]['key'], 'default_key_from': mine['said_by']})
             return answer
 
-        r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env, bool(key_typed))
+        r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env, bool(key_typed), repeat)
         if r['return'] > 0:
             return r
         key = r['key']
@@ -1160,7 +1167,7 @@ class Category(InitCategory):
 
     ########################################################################################################
     def decode_(self, ctx, arg1 = None, arg2 = None, key = None, key_file = None, key_env = None, place = None, force = False, f = False,
-                identity = None, passphrase_file = None, passphrase_env = None):
+                identity = None, passphrase_file = None, passphrase_env = None, repeat = None):
         """Open a sealed file with its key: <file><extension> -> <file>, or the second name.
 
         A wrong key, a changed or cut file and another place are refused, and then no file is made and a file
@@ -1182,6 +1189,7 @@ class Category(InitCategory):
             identity (str): With --key: the person's key that opens it (see cx protection.key open).
             passphrase_file (str): With --key: a file whose first line is the passphrase of the person's key.
             passphrase_env (str): With --key: the environment variable that holds that passphrase.
+            repeat (int): With --key: how many times its passphrase typed at the console is asked when it does not open (3).
         """
         con = _control(ctx).get('con', False)
         if not arg1:
@@ -1208,9 +1216,10 @@ class Category(InitCategory):
         except OSError as e:
             return _err('not opened: %s' % e)
         if first == LOCK_MAGIC:
-            return self._decode_for(ctx, src, dst, key, key_file, key_env, place, bool(force or f), identity, passphrase_file, passphrase_env)
+            return self._decode_for(ctx, src, dst, key, key_file, key_env, place, bool(force or f), identity, passphrase_file, passphrase_env,
+                                    repeat)
 
-        r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env)
+        r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env, repeat = repeat)
         if r['return'] > 0:
             return r
         key = r['key']

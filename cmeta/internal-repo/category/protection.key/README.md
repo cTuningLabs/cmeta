@@ -164,6 +164,16 @@ In this order: `--passphrase_file=<file>` (its first line), the environment vari
 is never a word of the command line. A command started with its input closed does not wait for a passphrase: it
 says how to give one.
 
+- **A typed passphrase gets three tries.** One typed at the console that does not open the key is asked again,
+  three times in all by default; `--repeat=<n>` sets how many (`open`, `give`, `person`; `cx protection decode` and
+  `encode --key`; the task `lock-file` of cMeta AOps). A new one refused there - the two differ, too short - is
+  asked again the same way. A passphrase from a file or a variable is tried once: it would say the same again.
+- **Every letter typed counts, `à` too.** On Windows cMeta 0.43 until 2026-12-15 read the console with `msvcrt.getwch()`,
+  which gives `à` (the key "0" of a French keyboard) with the code of an arrow key's first half: `à` was left out
+  together with the key typed after it. The console's key events are read since. A key made then with an `à` in its
+  passphrase still opens with what is typed today: the passphrase is also tried as it was kept then, and a warning
+  says so.
+
 ## From code
 
 A key never leaves in an answer, so an answer can be printed, logged or sent anywhere. Code of the same process

@@ -83,3 +83,12 @@ def test_with_the_input_closed_nothing_waits_for_a_key():
                        stderr = subprocess.STDOUT, timeout = 60)
     out = p.stdout.decode('utf-8', 'replace')
     assert 'no console' in out and 'ended' in out, out
+
+
+def test_the_value_as_cmeta_kept_it_on_windows_before_the_fix():
+    # msvcrt.getwch() gave the letter à with the code of an arrow key's first half: à and the key after it were lost
+    assert usys.hidden_as_before('pàqré') == 'pré'
+    assert usys.hidden_as_before('abcà') == 'abc'                       # the Enter it took was typed again
+    assert usys.hidden_as_before('ààx') == 'x'
+    assert usys.hidden_as_before('no a-grave here') is None
+    assert usys.hidden_as_before('') is None
