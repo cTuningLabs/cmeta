@@ -230,6 +230,117 @@ INDEX_LOCK_TIMEOUT_ENV = 'CMETA_INDEX_LOCK_TIMEOUT'
 INDEX_LOCK_TIMEOUT = 600
 INDEX_LOCK_NOTICE_SECONDS = 3
 
+# A run of the index at a console without --verbose shows nothing of its progress for this long; a run that takes
+# longer shows it from then on as --verbose does, the lines of its first seconds first (see _IndexProgress)
+INDEX_PROGRESS_AFTER_SECONDS = 3
+
+
+class _IndexProgress:
+    """
+        The progress of one run of the index (`Repos._index`): the lines and the bars that --verbose shows.
+
+        With `verbose` every line is printed at once and a bar is drawn for each long loop at a console, as before.
+        Without it, at a console (`con`), the lines are kept: once the run is INDEX_PROGRESS_AFTER_SECONDS old, the
+        next line or step of a loop prints the kept lines and from then on everything as --verbose would - the
+        author, 2026-12-14: "if we are not verbose but for indexing, if it takes more than 3 secs, we start showing
+        full progress status as if verbose". Its bars are drawn on a terminal only: a log or a pipe gets the lines.
+        A shorter run says nothing more than before, and without a console nothing is shown.
+
+        The bars are written to the standard output: it is not an error (the standard error is for errors only).
+    """
+
+    def __init__(
+        self,
+        con = False,  # A console: the progress may be shown.
+        verbose = False,  # Show everything at once (--verbose).
+        after = None,  # Seconds of silence of a run without --verbose (None: INDEX_PROGRESS_AFTER_SECONDS).
+        now = None,  # The clock (time.monotonic; a test passes its own).
+        bars = None,  # Draw bars in a run without --verbose (None: when the standard output is a terminal).
+    ):
+        self.con = bool(con)
+        self.verbose = bool(verbose)
+        self.late = self.con and not self.verbose
+        self.after = INDEX_PROGRESS_AFTER_SECONDS if after is None else after
+        self.now = now if now is not None else time.monotonic
+        self.started = self.now()
+        self.shown = self.verbose
+        self.kept = []
+
+        if bars is None:
+            try:
+                bars = sys.stdout.isatty()
+            except (AttributeError, ValueError, OSError):
+                bars = False
+        self.bars = bool(bars)
+
+    def check(self):
+        """
+            In a run without --verbose: once the run is long, prints the kept lines and shows everything from then on.
+            Returns True when the progress is shown.
+        """
+        if self.shown or not self.late:
+            return self.shown
+
+        if self.now() - self.started < self.after:
+            return False
+
+        self.shown = True
+
+        for line in self.kept:
+            print (line)
+        self.kept = []
+
+        sys.stdout.flush()
+
+        return True
+
+    def say(
+        self,
+        line = '',  # A line of the progress.
+        final = False,  # A closing line: printed when the progress is shown, never the reason to show it.
+    ):
+        """A line that --verbose prints: printed, kept for later, or dropped (without a console)."""
+        if self.shown:
+            print (line, flush=True)
+        elif self.late and not final:
+            self.kept.append(line)
+            self.check()
+
+    def steps(
+        self,
+        items,  # The steps of a loop (a list).
+        desc,  # The words before the bar.
+    ):
+        """
+            The steps of a long loop with the bar that --verbose draws (at a console). In a run without --verbose
+            the bar starts at the step where the progress is shown, with the steps done before it counted.
+        """
+        from tqdm import tqdm
+
+        if self.verbose:
+            yield from tqdm(items, disable = not self.con, desc = desc, file = sys.stdout)
+            return
+
+        if not self.late:
+            yield from items
+            return
+
+        total = len(items)
+        bar = None
+
+        try:
+            for i, item in enumerate(items):
+                if bar is None and self.check() and self.bars:
+                    bar = tqdm(total = total, initial = i, desc = desc, file = sys.stdout)
+
+                yield item
+
+                if bar is not None:
+                    bar.update(1)
+        finally:
+            if bar is not None:
+                bar.close()
+
 class Repos:
     """
     cMeta repositories manager.
@@ -2192,15 +2303,17 @@ class Repos:
             Index repos into `index_path` (see `index`).
         """
 
-        from tqdm import tqdm
-
         import time
         time_start = time.monotonic()
 
         conx = True if verbose else False
 
-        if conx:
-            print ('='*40)
+        # The lines and the bars of --verbose: at once with it; without it, at a console, from the moment the run
+        # is INDEX_PROGRESS_AFTER_SECONDS old, the lines of its first seconds first (a long run said nothing more
+        # than the line below until it ended)
+        progress = _IndexProgress(con=con, verbose=verbose)
+
+        progress.say('='*40)
         if con:
             # What this run does: a full rebuild, or the repositories it indexes again or removes (it said "all repos"
             # for the reindex of one repository too)
@@ -2212,9 +2325,8 @@ class Repos:
                 print ('Removing from the index: ' + ', '.join(delete_repo_paths))
             else:
                 print ('Updating the index of the repositories ...')
-        if conx:
-            print ('')
-            print (f'Index path:     {index_path}')
+        progress.say('')
+        progress.say(f'Index path:     {index_path}')
 
 
         ######################################################################################################################
@@ -2229,8 +2341,7 @@ class Repos:
         # The internal repository of another installation of the engine that repos.json named (see below)
         other_internal_repo_paths = []
 
-        if conx:
-            print (f'Repo file path: {repos_config_path}')
+        progress.say(f'Repo file path: {repos_config_path}')
 
 
         # Under the lock of repos.json, held until it is rewritten or left as it is: a plug or unplug of
@@ -2382,18 +2493,16 @@ class Repos:
         index_repos = {self.KEY_INDEX_UIDS:{}, self.KEY_INDEX_LOWERCASE_ALIASES:{}}
         repo_uids_to_use = []
 
-        if conx:
-            print ('')
-            print ('Indexing repositories ...')
-            print ('')
+        progress.say('')
+        progress.say('Indexing repositories ...')
+        progress.say('')
 
         for path in paths_to_repos.keys():
             repo_meta = repos_meta[path]
 
             full_path = _get_full_path(path, repo_meta)
                   
-            if conx:
-                print (f'  Analyzing repository in {full_path} ...')
+            progress.say(f'  Analyzing repository in {full_path} ...')
                 
             artifact_name = repo_meta['artifact']
 
@@ -2411,8 +2520,7 @@ class Repos:
             if 'category' not in repo_meta:
                 repo_meta['category'] = 'repo,' + self.cfg['category_repo_uid']
 
-            if conx:
-                print (f"    CID = {lowercase_alias},{uid}")
+            progress.say(f"    CID = {lowercase_alias},{uid}")
 
             repo_uids_to_use.append(uid.lower())
 
@@ -2508,10 +2616,9 @@ class Repos:
         # Indexing categories
         index_categories = {self.KEY_INDEX_UIDS:{}, self.KEY_INDEX_LOWERCASE_ALIASES:{}}
 
-        if conx:
-            print ('')
-            print ('Indexing categories ...')
-            print ('')
+        progress.say('')
+        progress.say('Indexing categories ...')
+        progress.say('')
 
         categories = []
         categories_to_index = []
@@ -2540,8 +2647,7 @@ class Repos:
             category_full_path = os.path.join(repo_full_path, 'category')
 
             if os.path.isdir(category_full_path):
-                if conx:
-                    print (f'  Processing categories in {category_full_path} ...')
+                progress.say(f'  Processing categories in {category_full_path} ...')
 
                 category_dirs = os.listdir(category_full_path)
 
@@ -2724,9 +2830,8 @@ class Repos:
 
         if index_categories[self.KEY_INDEX_UIDS]:
             index_category_file = os.path.join(index_path, 'category' + self.index_extension)
-            if conx:
-                print('')
-                print(f'  Recording category index file ({len(index_categories[self.KEY_INDEX_UIDS])} categories found): {index_category_file}')
+            progress.say('')
+            progress.say(f'  Recording category index file ({len(index_categories[self.KEY_INDEX_UIDS])} categories found): {index_category_file}')
 
             # Written only when a category changed (an incremental run; a full rebuild writes into a new folder)
             r = self._write_index_file(index_category_file, index_categories, old=None if clean else self._read_index_file(index_category_file))
@@ -2734,9 +2839,8 @@ class Repos:
 
 
         # Clean removed category indexes
-        if conx:
-            print('')
-            print(f'Cleaning unused category files in {index_path} ...')
+        progress.say('')
+        progress.say(f'Cleaning unused category files in {index_path} ...')
 
         all_category_filenames = ['category' + self.index_extension, 
                                   'repo' + self.index_extension]
@@ -2773,10 +2877,9 @@ class Repos:
         artifact_num = 0
         if clean or len(add_repo_paths)>0:
 
-            if conx:
-                print ('')
-                print ('Indexing artifacts ...')
-                print ('')
+            progress.say('')
+            progress.say('Indexing artifacts ...')
+            progress.say('')
 
 #            selected_paths_to_repos = add_repo_paths if len(add_repo_paths)>0 else paths_to_repos
             # We go through all repos but check all or selected categories only
@@ -2796,8 +2899,7 @@ class Repos:
 
                 repo_full_path = _get_full_path(path, repo_meta)
 
-                if conx:
-                    print (f'  Processing repo in {repo_full_path} ...')
+                progress.say(f'  Processing repo in {repo_full_path} ...')
 
                 # (an incremental run alone narrows the other repositories to the categories it found new or changed:
                 # a full rebuild starts from nothing, so every repository is indexed with every category)
@@ -2831,7 +2933,7 @@ class Repos:
                     path_to_category = os.path.join(repo_full_path, category)
 
                     r = self._find_artifacts(repo_meta, repo_alias, repo_uid, category_meta, category_alias, category_uid, path_to_category,
-                                             con, conx, index_artifacts, artifact_num, leave_out_duplicates=True)
+                                             con, conx, index_artifacts, artifact_num, leave_out_duplicates=True, progress=progress)
                     if r['return'] >0: return r
 
                     an = r['artifact_num']
@@ -2890,11 +2992,10 @@ class Repos:
                     any(utils.files.is_path_within(p, record.get('path', '')) for p in touched_paths_without_uid))
 
         if index_artifacts:
-            if conx:
-                print ('')
-                print (f'Recording index files for artifacts in {index_path} ...')
+            progress.say('')
+            progress.say(f'Recording index files for artifacts in {index_path} ...')
 
-            for category in tqdm(sorted(index_artifacts), disable = not (con and conx), desc="  Recording index file: "): 
+            for category in progress.steps(sorted(index_artifacts), desc="  Recording index file: "):
                 category_index = index_artifacts[category]
 
                 index_artifact_file = os.path.join(index_path, category + self.index_extension)
@@ -3052,9 +3153,8 @@ class Repos:
                 r = self._write_index_file(index_artifact_file, existing_category_index, old=index_before, file_lock=index_file_lock)
                 if r['return']>0: return r
 
-        if conx:
-            print('')
-            print(f'  Recording repo index file: {index_repo_file}')
+        progress.say('')
+        progress.say(f'  Recording repo index file: {index_repo_file}')
 
         # The index of the repositories is written LAST, after the files of the categories, and only when a repository
         # changed (an incremental run; a full rebuild writes into a new folder). A reader takes no lock: one that
@@ -3067,11 +3167,12 @@ class Repos:
         time_end = time.monotonic()
         elapsed = time_end - time_start
 
-        if conx:
-            print ('')
-            print (f'Number of index artifacts: {artifact_num}')
-            print (f'Indexing time: {elapsed:.2f} sec.')
-            print ('='*40)
+        # (the closing lines: in a run without --verbose, only when its progress is shown - a run that ends now is
+        # not the reason to show it)
+        progress.say('', final=True)
+        progress.say(f'Number of index artifacts: {artifact_num}', final=True)
+        progress.say(f'Indexing time: {elapsed:.2f} sec.', final=True)
+        progress.say('='*40, final=True)
 
         # One UID in two folders: every case is said, once per run, with what to do about it, and the list is in
         # the answer. No error: the index is whole, and it is the same one for the same files at every run
@@ -3128,6 +3229,7 @@ class Repos:
         artifact_alias = None,  # Optional artifact alias to filter results (supports wildcards).
         artifact_uid = None,  # Optional artifact UID to filter results.
         leave_out_duplicates = False,  # When indexing: a folder whose UID is in the index already at another folder is left out and kept under KEY_INDEX_LEFT_OUT (False: it is an error).
+        progress = None,  # The progress of the run of the index (_IndexProgress); None: one made of con and conx.
     ):
         """
             Find and index artifacts in a category directory.
@@ -3154,6 +3256,8 @@ class Repos:
                 artifact_uid: Optional artifact UID to filter results.
                 leave_out_duplicates: When indexing, a folder whose UID is in the index already at another
                     folder is left out and kept under KEY_INDEX_LEFT_OUT (False: it is an error).
+                progress: The progress of the run of the index that calls it (see _IndexProgress); None: the
+                    lines and the bar are shown as `con` and `conx` say.
             Returns:
                 dict: Dictionary with 'return': 0, 'artifacts' list, and 'artifact_num' on success,
                       or 'return' > 0 and 'error' on failure.
@@ -3162,7 +3266,9 @@ class Repos:
                 Exception: Propagated runtime errors, if any.
         """
 
-        from tqdm import tqdm
+        if progress is None:
+            # (as before: the lines with conx, the bar with con and conx)
+            progress = _IndexProgress(con=con and conx, verbose=conx)
 
         artifacts = []
 
@@ -3178,8 +3284,7 @@ class Repos:
             sharding_slices = category_meta.get('sharding_slices')
 
         if os.path.isdir(path_to_category):
-            if conx:
-                print (f'    Processing category {category} ...', flush=True)
+            progress.say(f'    Processing category {category} ...')
 
 
             if index_artifacts is not None:
@@ -3195,7 +3300,7 @@ class Repos:
                 # with one UID the same one is indexed on every machine and at every run
                 artifact_dirs = sorted(artifact_dirs)
 
-                tmp_artifact_dirs = tqdm(artifact_dirs, disable = not (con and conx), desc="      Indexing artifacts: ")
+                tmp_artifact_dirs = progress.steps(artifact_dirs, desc="      Indexing artifacts: ")
 
             else:
                 # Filter artifact_dirs if searching without index

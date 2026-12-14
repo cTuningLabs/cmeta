@@ -3,6 +3,14 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.47.0.1)
+- **A long run of the index shows its progress without `--verbose`.** `cx --reindex`, the first run of a home,
+  `cx repo reindex`, `pull`, `plug`, `unplug` and `unzip` said one line at a console ("Reindexing all repos - it can
+  take some time ...") and nothing more until the end, however long the run took. A run that is still going after 3
+  seconds (`INDEX_PROGRESS_AFTER_SECONDS` in `repos.py`) now shows everything `--verbose` shows: the lines of its
+  first seconds at once, then every repository and category as it is reached and, on a terminal, the bars of the
+  artifacts and of the index files (a log or a pipe gets the lines without the bars). A shorter run says what it
+  said, a call without a console (a page, Python) shows nothing, and `--verbose` shows everything from the start as
+  before. The bars are written to the standard output (they were on the standard error, which is for errors).
 - **An item `alias,UID` of `hide_repos`, `allow_repos` and `write_repos` names its repository by the UID.** One
   item of a list in these keys of a call (and a key of a person's record for `scope_for`) that was `alias,UID`
   named no repository at all: a `hide_repos` of `['<alias>,<UID>']` hid nothing, such a grant granted nothing and
