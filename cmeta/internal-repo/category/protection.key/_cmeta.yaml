@@ -18,7 +18,9 @@ name: Protection keys - a person's key, a team's key
 desc: 'The keys of protected files, kept as artifacts: a person''s key (a public half that is no secret, a private
   half sealed by a passphrase or kept as a plain file on a machine of one''s own) and a team''s key (written nowhere
   in clear: one copy per holder, sealed for that holder''s public half). cx protection.key person / team / give /
-  take / open / status / selftest; cx protection encode and decode take --key=<team key>. No command prints a key.'
+  take / open / status / selftest; cx protection encode and decode take --key=<team key>. A team''s key has a public
+  half (team <key> --public): a file is sealed for a team or a person with it alone (cx protection encode --for).
+  No command prints a key.'
 uses_categories:
   protection: protection,f879b85c86694178
 cref_view:

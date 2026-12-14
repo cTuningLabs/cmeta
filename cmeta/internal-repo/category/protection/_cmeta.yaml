@@ -17,7 +17,8 @@ base_category_default_api_versions:
 skip_base_category_commands: true
 name: Protection - files sealed with a key
 desc: 'A file sealed with a key into a file nobody reads without that key, and opened again (cx protection encode /
-  decode / info), a new key (newkey), what this machine has for it (check) and the checks of the format (selftest).
+  decode / info), or sealed for a person''s or a team''s key with its public half alone (encode --for), a new key
+  (newkey), what this machine has for it (check) and the checks of the format (selftest).
   libsodium comes from PyNaCl or from the system''s library; without one, cMeta works as before and only sealed
   files stay closed. This category keeps no artifacts: commands only.'
 cref_view:

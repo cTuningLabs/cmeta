@@ -8,6 +8,7 @@ protection - files sealed with a key (README.md). The first piece (2026-12-01): 
     cx protection selftest [--big=<MB>]              the checks of the format, with every libsodium found here
     cx protection newkey [--out=<file>]              a new key (256 random bits as 43 characters) and its fingerprint
     cx protection encode <file> [<sealed file>]      <file> sealed; by default into <file><extension>
+    cx protection encode <file> --for=<key>          <file> sealed FOR a person's or a team's key: no secret is needed
     cx protection decode <sealed file> [<file>]      opened again
     cx protection info <sealed file>                 what a sealed file says of itself; no key is needed
 
@@ -25,6 +26,15 @@ own key), else --key_file=<file> (its first line), else the environment variable
 (--key_env=<NAME> names another one), else it is asked at the console and not shown. Never a word of the command
 line: that would stay in the shell's history and in the list of processes.
 
+SEALED FOR KEYS (--for=<a person's or a team's key>; one more reader with each --for+=<key>): a key is made for
+this one file, the content is sealed with it in the form above, and that key is sealed once for the public half of
+each reader and written in front of the content, in a description that names the readers. Such a file starts with
+CMLOCK1 (the form the task lock-file of cMeta AOps writes: one form for both). Sealing needs no private half and no
+passphrase: an import at night, a machine that holds public halves alone. `decode` opens such a file for the person
+I am - with my own key when the file was sealed for it, else with a team's key I hold a copy of - and for a team's
+key given in a file (its recovery copy). A team's pair of halves is worked out from its key (team_pair), so whoever
+holds the team's key opens what was sealed for the team, also a member who joined later.
+
 libsodium comes from PyNaCl when it is installed, else from a libsodium library through ctypes (the standard
 library): CMETA_LIBSODIUM names its file, else the system's own is looked for. CMETA_PROTECT_PROVIDER=pynacl|ctypes
 forces one. Nothing else is needed. Without any libsodium, `check` says what gives one and `info` still reads a
@@ -34,8 +44,10 @@ header; cMeta itself is not affected.
 import base64
 import ctypes
 import ctypes.util
+import datetime
 import hashlib
 import io
+import json
 import os
 import platform
 import re
@@ -61,6 +73,12 @@ OPS_MODERATE, MEM_MODERATE = 3, 268435456        # libsodium's "moderate" cost, 
 OPS_MAX, MEM_MAX = 16, 1 << 30                   # what a reader gives a header at most
 ARGON2ID, TAG_MESSAGE, TAG_FINAL = 2, 0, 3
 GENERATED = re.compile(r'^[A-Za-z0-9_-]{43}$')   # a key as `newkey` makes it
+
+# A file sealed FOR keys: what it starts with, the largest description of its readers that is read, and the person
+# string that works a team's pair of halves out of the team's key. One rule wherever a team's key is kept: a second
+# one would make files that the other side cannot open.
+LOCK_MAGIC, LOCK_LIMIT = b'CMLOCK1\n', 4 * 1000 * 1000
+TEAM_BOX = b'cmeta-team-box-1'
 
 
 class Refused(ValueError):
@@ -423,6 +441,137 @@ def plain_size(size, chunk):
 
 
 ############################################################################################################
+# a file sealed FOR keys: a key of its own, sealed once for the public half of each reader and kept inside the file
+
+def public_fingerprint(public):
+    """What is said of a public half: 12 characters of its SHA-256."""
+    return hashlib.sha256(public).hexdigest()[:12]
+
+
+def team_pair(sodium, key):
+    """The pair of halves of a team's key: (the public half, the private half). The private half is worked out from
+    the key itself (BLAKE2b, 32 bytes, with a person string of its own), the public half from the private one. So
+    whoever holds the team's key has the pair - today or later - and anyone seals something FOR the team with the
+    public half alone. Nothing new is kept secret."""
+    if not isinstance(key, str) or not GENERATED.match(key):
+        raise Refused('a team\'s pair of halves is worked out from a generated key (43 characters), from nothing else')
+    private = hashlib.blake2b(key.encode('ascii'), digest_size = HALF, person = TEAM_BOX).digest()
+    return sodium.box_public(private), private
+
+
+def _words(text, most = 200):
+    """A text taken from a file, as it may be shown: what a console could take for a command is replaced."""
+    return ''.join(c if c.isprintable() else '?' for c in str(text))[:most]
+
+
+def readers_head(readers, content, key, sodium):
+    """What a file sealed for readers starts with, and the description inside it: (bytes, dictionary). `key` is the
+    key of this one file; it is sealed once for each reader's public half. readers: [{'key': the name of the
+    reader's key, 'kind': person | team, 'who': words, 'public': 32 bytes}]."""
+    rows, seen = [], set()
+    for r in readers or []:
+        name, public = str(r.get('key') or '').strip(), r.get('public')
+        if not name:
+            raise Refused('a reader without a name: nothing was sealed')
+        if not isinstance(public, bytes) or len(public) != HALF:
+            raise Refused('%s has no public half (32 bytes): nothing can be sealed for it' % name)
+        if public in seen:
+            continue
+        seen.add(public)
+        rows.append({'key': name, 'kind': str(r.get('kind') or ''), 'who': str(r.get('who') or ''),
+                     'public_fingerprint': public_fingerprint(public),
+                     'box': base64.b64encode(sodium.box_seal(key.encode('ascii'), public)).decode()})
+    if not rows:
+        raise Refused('nobody could open it: no reader was named')
+
+    description = {
+        'format': 1,
+        'content': dict(content or {}),
+        'locked': datetime.datetime.now().astimezone().replace(microsecond = 0).isoformat(),
+        'for': {'key': rows[0]['key'], 'kind': rows[0]['kind'], 'team': rows[0]['who'] if rows[0]['kind'] == 'team' else ''},
+        'key_fingerprint': fingerprint(key),
+        'holders': rows,
+        'not_sealed_for': [],
+    }
+    raw = json.dumps(description, ensure_ascii = False, indent = 1).encode('utf-8')
+    return LOCK_MAGIC + struct.pack('>I', len(raw)) + raw, description
+
+
+def read_readers(read):
+    """The description of a file sealed for readers, from read(n) at the start of the file: (dictionary, how many
+    bytes of the file it takes - the sealed content begins there). No key is needed. Refused: not such a file, a
+    cut or a changed one."""
+    head = read(len(LOCK_MAGIC) + 4)
+    if len(head) < len(LOCK_MAGIC) + 4 or head[:len(LOCK_MAGIC)] != LOCK_MAGIC:
+        raise Refused('not a file sealed for readers (it does not start with CMLOCK1)')
+    n = struct.unpack('>I', head[len(LOCK_MAGIC):])[0]
+    if not 2 <= n <= LOCK_LIMIT:
+        raise Refused('not a file sealed for readers that this code reads (its description would be %d bytes)' % n)
+    raw = read(n)
+    try:
+        d = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        d = None
+    holders = d.get('holders') if isinstance(d, dict) else None
+    if len(raw) != n or type(d.get('format') if isinstance(d, dict) else None) is not int or d['format'] != 1 or \
+            not isinstance(holders, list) or \
+            not all(isinstance(h, dict) and isinstance(h.get('key'), str) and isinstance(h.get('box'), str) for h in holders):
+        raise Refused('the description of the readers cannot be read: the file is cut or changed')
+    return d, len(LOCK_MAGIC) + 4 + n
+
+
+def reader_key(description, entry, public, private, sodium):
+    """The key of a file sealed for readers, from the copy kept for one of them (`entry` of the description's
+    holders), opened with that reader's pair of halves. Refused: a copy that does not open with this pair, and a
+    copy that opens but does not hold the key this file names (the copy of another file put in its place)."""
+    try:
+        box = base64.b64decode(entry['box'].encode('ascii'), validate = True)
+    except (ValueError, UnicodeEncodeError):
+        raise Refused('the copy of the file\'s key kept for %s cannot be read: the file was changed' % _words(entry.get('key')))
+    key = sodium.box_open(box, public, private).decode('ascii', 'replace')
+    if not GENERATED.match(key) or fingerprint(key) != description.get('key_fingerprint'):
+        raise Refused('the copy kept for %s does not hold the key of this file (the copy of another file was put in its place?)'
+                      % _words(entry.get('key')))
+    return key
+
+
+def seal_for_stream(read, write, readers, content = None, sodium = None):
+    """Plain bytes from read(n) sealed into write(bytes) FOR readers: a key is made for this one stream, the
+    description with that key sealed for each reader is written first, then the content sealed with the key as
+    seal_stream seals it. No private half and no passphrase. Returns (the plain bytes, the description)."""
+    sodium = sodium or provider()
+    key = new_key()
+    head, description = readers_head(readers, content, key, sodium)
+    write(head)
+    return seal_stream(read, write, key, None, sodium), description
+
+
+def seal_for_file(src, dst, readers, force = False, sodium = None):
+    """src sealed into dst for readers (seal_for_stream); the file itself stays. Returns (the plain bytes, the
+    description). A file that changes while it is read is refused, and then nothing is made."""
+    size, told = os.path.getsize(src), {}
+
+    def work(read, write):
+        total, told['description'] = seal_for_stream(read, write, readers, {'name': os.path.basename(src), 'kind': 'file', 'bytes': size}, sodium)
+        if total != size:
+            raise Refused('the file changed while it was sealed (%d bytes read, %d expected)' % (total, size))
+        return total
+
+    return _file(work, src, dst, force), told['description']
+
+
+def open_for_file(src, dst, description, key, force = False, sodium = None):
+    """A file sealed for readers opened into dst with its own key (reader_key), which was taken from `description`:
+    the file must still start with that description."""
+    def work(read, write):
+        if read_readers(read)[0] != description:
+            raise Refused('the file changed while it was opened')
+        return open_stream(read, write, key, None, sodium)
+
+    return _file(work, src, dst, force)
+
+
+############################################################################################################
 # small helpers
 
 def _read_yaml(path):
@@ -530,9 +679,10 @@ class Category(InitCategory):
             if row.get('kind') != 'team':
                 name = row.get('name') or key
                 return _err('%s is a person\'s key: it seals no file itself - it opens the copies of the team keys that were made for it. '
-                            'A file is sealed with a team\'s key (--key=<team key>; "cx protection.key status" lists them, and '
+                            'A file is sealed FOR this person with --for=%s (no passphrase is needed for that), with a team\'s key '
+                            '(--key=<team key>; "cx protection.key status" lists them, and '
                             '"cx protection.key team <alias> --holders+=%s" makes one that this person alone opens), or with a key of '
-                            'one\'s own (--key_file=<file>, or typed when no --key is given)' % (name, name))
+                            'one\'s own (--key_file=<file>, or typed when no --key is given)' % (name, name, name))
 
             control = _control(ctx)
             ask = bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
@@ -572,6 +722,180 @@ class Category(InitCategory):
                 return {'return': 0, 'key': key, 'from': 'the console'}
 
         return _err('no key: name its file with --key_file=<file>, or put it into the variable %s' % name)
+
+    def _readers(self, names):
+        """The readers a file is sealed for (--for): ([{key, kind, who, public}], None) or (None, the error). A
+        person's key gives its public half, a team's key the public half recorded in it. Nothing secret is read and
+        nothing is asked; a key that cannot be sealed for stops the command - no reader is left out silently."""
+        wanted = [names] if isinstance(names, str) else list(names) if isinstance(names, (list, tuple)) else []
+        wanted = [str(n).strip() for n in wanted]
+        if not wanted or not all(wanted):
+            return None, _err('for whom? --for=<a person\'s or a team\'s key>, once more with --for+=<key> for each further reader '
+                              '("cx protection.key status" lists the keys of this machine)')
+
+        readers, seen = [], set()
+        for name in wanted:
+            s = self.cm.access({'category': KEYS, 'command': 'status', 'arg1': name, 'con': False})
+            if s['return'] > 0:
+                return None, s
+            row = (s.get('keys') or [{}])[0]
+            full = row.get('name') or name
+            if full in seen:
+                continue
+            seen.add(full)
+
+            try:
+                public = base64.b64decode(str(row.get('public') or '').encode('ascii', 'replace'), validate = True)
+            except ValueError:
+                public = b''
+            if len(public) != HALF:
+                if row.get('kind') == 'team':
+                    return None, _err('the team\'s key %s has no public half recorded yet: cx protection.key team "%s" --public '
+                                      'records it (a holder opens the key once for that); then anyone seals for the team' % (full, full))
+                return None, _err('%s has no public half in its description (32 bytes as base64): nothing can be sealed for it' % full)
+            readers.append({'key': full, 'kind': row.get('kind'), 'public': public,
+                            'who': row.get('team') if row.get('kind') == 'team' else row.get('who')})
+        return readers, None
+
+    def _reader_key(self, ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env):
+        """The key of a file sealed for readers (its description `d`), from the copy kept for one of them:
+        {'return': 0, 'key', 'with'} or the error. Who opens it, in this order and never guessed:
+
+          --key=<a team's key>       that team's copy, the team's key opened by the person I am
+          --key_file / --key_env     a team's key itself (its recovery copy): the team's pair is worked out from it
+          neither                    the person I am (--identity, else what `cx protection.key status` says): my own
+                                     copy when the file was sealed for my key, else the copy of a team's key I hold
+
+        A copy is found by the UID of its key, else by the fingerprint of the public half (the same key recorded on
+        another machine under another UID). What does not fit is said before any passphrase is asked."""
+        split = self.cm.utils.names.split_cmeta_name
+        holders = d['holders']
+        said = _words(', '.join(h['key'] for h in holders) or 'nobody', 600)
+
+        def copy_of(uid, mark, kinds):
+            for h in holders:                                 # a copy without a kind is a person's (as lock-file writes it)
+                if (h.get('kind') or 'person') in kinds and uid and split(h['key'])[1] == uid:
+                    return h
+            for h in holders:
+                if (h.get('kind') or 'person') in kinds and mark and h.get('public_fingerprint') == mark:
+                    return h
+            return None
+
+        if not key and (key_file or key_env):
+            r = self._key(ctx, key_file, key_env)
+            if r['return'] > 0:
+                return r
+            try:
+                public, private = team_pair(sodium, r['key'])
+            except Refused:
+                return _err('the key from %s is not a team\'s key (43 characters, as "cx protection newkey" makes): '
+                            'this file is sealed for readers and opens with: %s' % (r['from'], said))
+            h = copy_of('', public_fingerprint(public), ('team',))
+            if h is None:
+                return _err('the key from %s is not a key this file is sealed for. It opens with: %s' % (r['from'], said))
+            try:
+                return {'return': 0, 'key': reader_key(d, h, public, private, sodium), 'with': 'the team\'s key from %s (%s)' % (r['from'], _words(h['key']))}
+            except Refused as e:
+                return _err('not opened: %s' % e)
+
+        s = self.cm.access({'category': KEYS, 'command': 'status', 'con': False})
+        if s['return'] > 0:
+            return s
+        rows = s.get('keys') or []
+
+        name = str(identity or s.get('identity') or '').strip()
+        if not name:
+            here = [k['name'] for k in rows if k.get('kind') == 'person' and str(k.get('private')).startswith(('sealed by', 'a plain file'))]
+            return _err('which person\'s key opens it? --identity=<person key>, or the variable CMETA_PROTECTION_IDENTITY, or '
+                        '"cx protection.key identity <person key>" says who I am on this machine. %s. This file opens with: %s'
+                        % (('With a private half on this machine: ' + '; '.join(here)) if here else
+                           'No person\'s key with a private half is on this machine', said))
+        m = self.cm.access({'category': KEYS, 'command': 'status', 'arg1': name, 'con': False})
+        if m['return'] > 0:
+            return m
+        me = (m.get('keys') or [{}])[0]
+        if me.get('kind') != 'person':
+            return _err('%s is a team\'s key: --identity names the person\'s key that opens the file (a team\'s key is named with --key)' % me.get('name'))
+        mine = split(me['name'])[1]
+
+        if key:
+            t = self.cm.access({'category': KEYS, 'command': 'status', 'arg1': key, 'con': False})
+            if t['return'] > 0:
+                return t
+            team = (t.get('keys') or [{}])[0]
+            if team.get('kind') != 'team':
+                return _err('%s is a person\'s key: --identity=<person key> says whose key opens the file; --key names a team\'s key' % team.get('name'))
+            h = copy_of(split(team['name'])[1], team.get('public_fingerprint'), ('team',))
+            if h is None:
+                return _err('this file is not sealed for %s. It opens with: %s' % (team['name'], said))
+            own, teams = None, [(team, h)]
+        else:
+            own, teams = copy_of(mine, me.get('public_fingerprint'), ('person',)), []
+            if own is None:
+                for k in rows:
+                    if k.get('kind') == 'team' and any(split(x.get('key'))[1] == mine for x in k.get('holders') or []):
+                        h = copy_of(split(k['name'])[1], k.get('public_fingerprint'), ('team',))
+                        if h is not None:
+                            teams.append((k, h))
+            if own is None and not teams:
+                return _err('this file is not sealed for %s, nor for a team\'s key that %s holds a copy of on this machine. It opens with: %s'
+                            % (me['name'], me['name'], said))
+
+        control = _control(ctx)
+        ask = bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
+        got = {}                                              # a key is put here, never into an answer
+        words = {'category': KEYS, 'command': 'open', 'identity': me['name'], 'ask': ask, 'passphrase_file': passphrase_file,
+                 'passphrase_env': passphrase_env, 'into': got, 'con': False}
+        try:
+            if own is not None:
+                r = self.cm.access(dict(words, arg1 = me['name']))
+                if r['return'] > 0:
+                    return r
+                public = base64.b64decode(str(me.get('public') or '').encode('ascii', 'replace'))
+                return {'return': 0, 'key': reader_key(d, own, public, got.pop('private'), sodium), 'with': me['name']}
+
+            team, h = teams[0]
+            r = self.cm.access(dict(words, arg1 = team['name']))
+            if r['return'] > 0:
+                return r
+            public, private = team_pair(sodium, got.pop('key'))
+            return {'return': 0, 'key': reader_key(d, h, public, private, sodium), 'with': '%s, opened by %s' % (team['name'], me['name'])}
+        except (Refused, ValueError, KeyError) as e:
+            return _err('not opened: %s' % e)
+        finally:
+            got.clear()
+
+    def _decode_for(self, ctx, src, dst, key, key_file, key_env, place, force, identity, passphrase_file, passphrase_env):
+        """decode of a file sealed for readers (it starts with CMLOCK1)."""
+        con = _control(ctx).get('con', False)
+        if place:
+            return _err('not opened: %s is sealed for readers; a place (--place) belongs to a file sealed with a key given directly' % src)
+        try:
+            with open(src, 'rb') as fh:
+                d, _ = read_readers(fh.read)
+        except (Refused, OSError) as e:
+            return _err('not opened: %s' % e)
+        if os.path.exists(dst) and not force:                 # said before a passphrase is asked
+            return _err('not opened: %s is there already (--force replaces it)' % dst)
+
+        try:
+            sodium = provider()
+        except Refused as e:
+            return _err('%s' % e)
+        except ImportError:
+            return self._no_libsodium(con)
+
+        r = self._reader_key(ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env)
+        if r['return'] > 0:
+            return r
+        try:
+            n = open_for_file(src, dst, d, r.pop('key'), force, sodium)
+        except (Refused, OSError) as e:
+            return _err('not opened: %s' % e)
+
+        if con:
+            print('cMeta info: %s opened into %s (%d bytes) with %s' % (src, dst, n, r['with']))
+        return {'return': 0, 'file': dst, 'plain_bytes': n, 'with': r['with']}
 
     ########################################################################################################
     def check_(self, ctx):
@@ -639,16 +963,22 @@ class Category(InitCategory):
 
     ########################################################################################################
     def encode_(self, ctx, arg1 = None, arg2 = None, key = None, key_file = None, key_env = None, place = None, force = False, f = False,
-                identity = None, passphrase_file = None, passphrase_env = None):
-        """Seal a file with a key: <file> -> <file><extension>, or the second name.
+                identity = None, passphrase_file = None, passphrase_env = None, **more):
+        """Seal a file with a key, or FOR keys: <file> -> <file><extension>, or the second name.
 
         The file itself stays as it is. The key is a generated one (cx protection newkey); it comes from
         --key (a key kept as an artifact: cx protection.key), else --key_file, else the variable
         CMETA_PROTECTION_KEY, else it is asked at the console.
 
+        With --for=<a person's or a team's key> (--for+=<key> for each further reader) no key is given and nothing
+        is asked: the file gets a key of its own, and that key is kept inside the sealed file once per reader,
+        sealed for the reader's public half. It opens for the person whose key was named, and for whoever holds a
+        copy of the team's key that was named (cx protection decode <sealed file>).
+
         Args:
             arg1 (str): The file to seal.
             arg2 (str): The sealed file to make (default: the file's name with the extension of sealed files).
+            for (list): Seal FOR these keys of protection.key (a person's or a team's), with their public halves.
             key (str): A key kept as an artifact of protection.key (a team's key): opened with the person's own key.
             key_file (str): A file whose first line is the key.
             key_env (str): The environment variable that holds the key, when it is not CMETA_PROTECTION_KEY.
@@ -669,6 +999,36 @@ class Category(InitCategory):
         dst = os.path.abspath(arg2) if arg2 else src + ext
         if os.path.normcase(dst) == os.path.normcase(src):
             return _err('the sealed file needs a name of its own')
+
+        # "for" is a word of Python: it comes among the other words of the request, never as a named parameter
+        named = more.pop('for', None)
+        if more:
+            return _err('cx protection encode takes no %s (--help lists what it takes)' % ', '.join('--' + k for k in sorted(more)))
+
+        if named is not None:
+            if key or key_file or key_env or place:
+                return _err('--for seals the file for keys, with their public halves: no key is given with it '
+                            '(--key, --key_file, --key_env) and no place (--place)')
+            readers, e = self._readers(named)
+            if e:
+                return e
+            try:
+                sodium = provider()
+            except Refused as e:
+                return _err('%s' % e)
+            except ImportError:
+                return self._no_libsodium(con)
+
+            try:
+                n, d = seal_for_file(src, dst, readers, bool(force or f), sodium)
+            except (Refused, OSError) as e:
+                return _err('not sealed: %s' % e)
+
+            size, names = os.path.getsize(dst), [h['key'] for h in d['holders']]
+            if con:
+                print('cMeta info: %s sealed into %s for %s (%d -> %d bytes; nothing secret was needed)' % (src, dst, ', '.join(names), n, size))
+                print('cMeta info: it opens for the person whose key was named, and for whoever holds a copy of a team\'s key that was named')
+            return {'return': 0, 'file': dst, 'plain_bytes': n, 'sealed_bytes': size, 'for': names, 'key_fingerprint': d['key_fingerprint']}
 
         r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env)
         if r['return'] > 0:
@@ -703,6 +1063,11 @@ class Category(InitCategory):
         A wrong key, a changed or cut file and another place are refused, and then no file is made and a file
         that was there stays as it was.
 
+        A file sealed FOR keys (cx protection encode --for) names its readers inside. It opens for the person I am
+        (--identity, else the variable CMETA_PROTECTION_IDENTITY, else protection_identity of the default config):
+        with my own key when the file was sealed for it, else with a team's key I hold a copy of. --key=<team key>
+        names the team; --key_file / --key_env give a team's key itself (its recovery copy).
+
         Args:
             arg1 (str): The sealed file.
             arg2 (str): The file to make (default: the sealed file's name without its extension).
@@ -732,6 +1097,15 @@ class Category(InitCategory):
             dst = src[:-len(cut[0])]
         if os.path.normcase(dst) == os.path.normcase(src):
             return _err('the opened file needs a name of its own')
+
+        # a sealed file says by its first bytes where its key comes from: a file sealed for readers keeps it inside
+        try:
+            with open(src, 'rb') as fh:
+                first = fh.read(len(LOCK_MAGIC))
+        except OSError as e:
+            return _err('not opened: %s' % e)
+        if first == LOCK_MAGIC:
+            return self._decode_for(ctx, src, dst, key, key_file, key_env, place, bool(force or f), identity, passphrase_file, passphrase_env)
 
         r = self._key(ctx, key_file, key_env, key, identity, passphrase_file, passphrase_env)
         if r['return'] > 0:
@@ -769,30 +1143,55 @@ class Category(InitCategory):
             return _err('no such file: %s' % src)
 
         size = os.path.getsize(src)
+        readers, start = None, 0
         with open(src, 'rb') as fh:
+            if fh.read(len(LOCK_MAGIC)) == LOCK_MAGIC:           # sealed for readers: they are named in front
+                fh.seek(0)
+                try:
+                    readers, start = read_readers(fh.read)
+                except Refused as e:
+                    return _err('%s: %s' % (src, e))
+            fh.seek(start)
             facts = info(fh.read(FIXED))
         if facts is None:
-            return _err('%s is not a sealed file in the header form (it does not start with PF2)' % src)
+            return _err('%s is not a sealed file in the header form (%s)' % (src, 'it does not start with PF2' if readers is None else
+                                                                             'after the description of its readers no PF2 follows: it is cut or changed'))
 
-        plain = plain_size(size, facts['chunk']) if facts['known'] and facts['chunk'] > 0 else None
+        plain = plain_size(size - start, facts['chunk']) if facts['known'] and facts['chunk'] > 0 else None
         kind = ('the low cost: sealed with a generated key' if facts['low_cost'] else
                 'libsodium\'s moderate cost, as for a typed password (3 passes, 256 MB)' if (facts['ops'], facts['mem']) == (OPS_MODERATE, MEM_MODERATE) else
                 'a cost of its own')
+        told = {}
+        if readers is not None:
+            content = readers.get('content') if isinstance(readers.get('content'), dict) else {}
+            told = {'readers_inside': True, 'key_fingerprint': readers.get('key_fingerprint'), 'locked': readers.get('locked'),
+                    'content': {'name': content.get('name'), 'kind': content.get('kind'), 'bytes': content.get('bytes')},
+                    'for': [{'key': h['key'], 'kind': h.get('kind') or 'person', 'who': h.get('who'), 'public_fingerprint': h.get('public_fingerprint')}
+                            for h in readers['holders']]}
         if con:
             print('cMeta info: %s' % src)
+            if readers is not None:
+                print('cMeta info:   sealed for readers: a key of its own is kept inside, once per reader (what the file says of itself; no key was needed)')
+                print('cMeta info:   content: %s (%s, %s bytes), sealed %s' % (_words(told['content']['name']), _words(told['content']['kind']),
+                                                                              _words(told['content']['bytes']), _words(told['locked'])))
+                for h in told['for']:
+                    print('cMeta info:   for:     %s (%s%s), public fingerprint %s' % (_words(h['key']), _words(h['kind']),
+                                                                                    (': ' + _words(h['who'])) if h['who'] else '', _words(h['public_fingerprint'])))
+                print('cMeta info:   it opens with "cx protection decode" for the person whose key is named, or who holds a copy of a team\'s key that is named')
             print('cMeta info:   form:    PF2, bytes %s%s' % (' '.join(str(b) for b in facts['form']), '' if facts['known'] else ' - NOT a form this code opens'))
             print('cMeta info:   key:     Argon2id, %d pass(es), %d bytes of memory - %s' % (facts['ops'], facts['mem'], kind))
             print('cMeta info:   chunks:  %d bytes each' % facts['chunk'])
             print('cMeta info:   salt:    %s' % facts['salt'])
             print('cMeta info:   size:    %d bytes sealed%s' % (size, (', %d bytes of content' % plain) if plain is not None else ', too short to be whole'))
-        return dict({'return': 0, 'file': src, 'sealed_bytes': size, 'plain_bytes': plain}, **facts)
+        return dict({'return': 0, 'file': src, 'sealed_bytes': size, 'plain_bytes': plain}, **dict(facts, **told))
 
     ########################################################################################################
     def selftest_(self, ctx, big = None, work = None):
         """The checks of protected files on this machine, with every libsodium this Python reaches.
 
         Sizes around a chunk, refusals (another key, a changed byte, a changed header, a cut file, bytes after the
-        end, a header that asks too much, another place), the two libsodium against each other, files on the disk
+        end, a header that asks too much, another place), a file sealed for readers with their public halves alone
+        (a person, a team whose pair is worked out from its key), the two libsodium against each other, files on the disk
         (an output that is there, a failure that leaves no file) and the commands of this category. Throwaway keys
         and random bytes only; its folder is removed.
 
@@ -868,6 +1267,54 @@ class Category(InitCategory):
                 refused(lambda: s.box_open(box[:40], public, private)),
                 '%s: another pair, a changed copy and a cut copy are refused' % s.name)
 
+            # a file sealed FOR readers: a key of its own inside, once per reader; a team's pair comes from its key
+            team_key = new_key()
+            t_public, t_private = team_pair(s, team_key)
+            say(team_pair(s, team_key) == (t_public, t_private) and team_pair(s, new_key())[0] != t_public and s.box_public(t_private) == t_public and
+                t_private == hashlib.blake2b(team_key.encode(), digest_size = 32, person = b'cmeta-team-box-1').digest() and
+                refused(lambda: team_pair(s, 'a typed pass phrase')),
+                '%s: a team\'s pair of halves is worked out from its key: the same key the same pair, another key another' % s.name)
+
+            readers = [{'key': 'made-up-team-key', 'kind': 'team', 'who': 'a made-up team', 'public': t_public},
+                       {'key': 'made-up-person-key', 'kind': 'person', 'who': 'a made-up person', 'public': public}]
+
+            def for_readers(data, whom = readers):
+                out = io.BytesIO()
+                return seal_for_stream(io.BytesIO(data).read, out.write, whom, {'name': 'x', 'kind': 'file', 'bytes': len(data)}, s), out.getvalue()
+
+            def by_reader(blob, name, pair):
+                src, out = io.BytesIO(blob), io.BytesIO()
+                d, _ = read_readers(src.read)
+                open_stream(src.read, out.write, reader_key(d, [h for h in d['holders'] if h['key'] == name][0], pair[0], pair[1], s), None, s)
+                return out.getvalue()
+
+            (n, d), for_two = for_readers(plains[700000])
+            say(n == 700000 and for_two.startswith(LOCK_MAGIC) and [h['key'] for h in d['holders']] == ['made-up-team-key', 'made-up-person-key'] and
+                by_reader(for_two, 'made-up-person-key', (public, private)) == plains[700000] and
+                by_reader(for_two, 'made-up-team-key', team_pair(s, team_key)) == plains[700000] and
+                key.encode() not in for_two and team_key.encode() not in for_two,
+                '%s: a file sealed for a team and a person with their public halves alone opens for each of them' % s.name)
+            say(refused(lambda: by_reader(for_two, 'made-up-person-key', other)) and refused(lambda: by_reader(for_two, 'made-up-team-key', team_pair(s, new_key()))) and
+                refused(lambda: by_reader(for_two, 'made-up-person-key', team_pair(s, team_key))),
+                '%s: another person\'s halves, another team\'s key and a reader\'s copy opened by another reader are refused' % s.name)
+
+            (_, d2), another = for_readers(plains[1310])
+            start = read_readers(io.BytesIO(for_two).read)[1]
+            swapped = dict(d, holders = [dict(d['holders'][0]), dict(d['holders'][1], box = d2['holders'][1]['box'])])
+            raw = json.dumps(swapped).encode()
+            say(refused(lambda: by_reader(LOCK_MAGIC + struct.pack('>I', len(raw)) + raw + for_two[start:], 'made-up-person-key', (public, private))),
+                '%s: the copy of another file\'s key put in its place is refused' % s.name)
+            say(refused(lambda: read_readers(io.BytesIO(for_two[:40]).read)) and refused(lambda: read_readers(io.BytesIO(for_two[:start - 3]).read)) and
+                refused(lambda: read_readers(io.BytesIO(for_two[:8] + struct.pack('>I', 1 << 30) + for_two[12:]).read)) and
+                refused(lambda: read_readers(io.BytesIO(blob).read)) and
+                refused(lambda: by_reader(for_two[:start + 100] + bytes([for_two[start + 100] ^ 1]) + for_two[start + 101:], 'made-up-person-key', (public, private))) and
+                refused(lambda: by_reader(for_two[:-5], 'made-up-person-key', (public, private))) and
+                refused(lambda: by_reader(for_two + b'x', 'made-up-person-key', (public, private))),
+                '%s: a cut or changed description, a changed byte of the content, a cut file and bytes after the end are refused' % s.name)
+            say(refused(lambda: for_readers(plains[1], [])) and refused(lambda: for_readers(plains[1], [{'key': 'half', 'kind': 'person', 'public': public[:31]}])) and
+                refused(lambda: for_readers(plains[1], [{'key': '', 'kind': 'person', 'public': public}])),
+                '%s: nothing is sealed for nobody, for a public half that is not one, or for a reader without a name' % s.name)
+
             blobs = [seal(plains[1310], key, sodium = s) for _ in range(1000)]
             t = time.perf_counter()
             for x in blobs:
@@ -883,6 +1330,14 @@ class Category(InitCategory):
             say(c.box_open(a.box_seal(key.encode(), pc), pc, sc) == key.encode() and a.box_open(c.box_seal(key.encode(), pa), pa, sa) == key.encode() and
                 a.box_public(sc) == pc and c.box_public(sa) == pa,
                 'a key sealed for a public half through one libsodium opens through the other, both ways')
+            team_key = new_key()
+            out = io.BytesIO()
+            seal_for_stream(io.BytesIO(plains[CHUNK + 1]).read, out.write, [{'key': 'made-up-team-key', 'kind': 'team', 'public': team_pair(a, team_key)[0]}], None, a)
+            src, back = io.BytesIO(out.getvalue()), io.BytesIO()
+            d, _ = read_readers(src.read)
+            open_stream(src.read, back.write, reader_key(d, d['holders'][0], *team_pair(c, team_key), c), None, c)
+            say(team_pair(a, team_key) == team_pair(c, team_key) and back.getvalue() == plains[CHUNK + 1],
+                'a team\'s pair of halves is the same through both, and a file sealed for the team through one opens through the other')
 
         own = not work
         work = os.path.abspath(work) if work else tempfile.mkdtemp(prefix = 'cmeta-protection-')

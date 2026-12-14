@@ -3,6 +3,22 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.47.0.1)
+- **A file sealed for a key: `cx protection encode <file> --for=<a person's or a team's key>`.** Sealing needed a key
+  at hand: a holder of the team's key had to be there and type a passphrase, so an import or a scheduled job could
+  not write sealed files. With `--for` (one more reader with each `--for+=`) nothing secret is needed: the file gets
+  a key of its own, and that key is kept inside the sealed file once per reader, sealed for the reader's public
+  half. `cx protection decode <sealed file>` opens it for the person I am - with my own key when the file was sealed
+  for it, else with a team's key I hold a copy of, also when I was given that key after the file was sealed - and
+  for a team's recovery copy (`--key_file`). `cx protection info` names the readers without any key. Who cannot
+  open a file is told which keys do, before a passphrase is asked. Such a file starts with `CMLOCK1`, the form the
+  task `lock-file` of cMeta AOps writes: `decode` opens a file that task locked. Files sealed with a key given
+  directly (`--key`, `--key_file`) are made and opened as before.
+- **A team's key has a public half: `cx protection.key team <team key> --public`.** It is worked out from the key
+  (BLAKE2b with a person string of its own, then libsodium's public half: `team_pair` of the category
+  `protection`) and written into the key's `_desc.yaml` when the key is made; `status` shows its fingerprint.
+  `--public` alone prints it; for a key made by 0.46 or 0.47 a holder opens the key once and the half is written
+  down - until then `--for=<that key>` is refused with the line that records it. `cx protection.key team <alias>
+  --public=<half>` keeps a team whose key is elsewhere by its public half alone: a machine that only seals.
 - **A long run of the index shows its progress without `--verbose`.** `cx --reindex`, the first run of a home,
   `cx repo reindex`, `pull`, `plug`, `unplug` and `unzip` said one line at a console ("Reindexing all repos - it can
   take some time ...") and nothing more until the end, however long the run took. A run that is still going after 3

@@ -5,7 +5,9 @@
 # `decode` to work out the name of the file to make.
 extension: .fpk
 
-extensions_read: []
+# `.locked` is the name the task lock-file of cMeta AOps gives a file locked for the holders of a key: the same form
+# as a file sealed with `encode --for`, so `decode` opens it and takes the name of the file to make from it.
+extensions_read: [.locked]
 
 # Where libsodium comes from, in the order it is looked for: the Python package, the library file a variable names,
 # the system's own library. `cx protection check` prints the entries that fit the system it runs on.
