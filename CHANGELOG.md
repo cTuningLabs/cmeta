@@ -3,6 +3,11 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.48.0.1)
+- **`cx --version` no longer fails when the site that says the latest version does not answer.** The command
+  printed the versions and then exited 1 with "Accessing latest version info failed" whenever cTuning.ai did not
+  answer (a restart of the site, a machine without a network): a script that asks the version stopped there. It is
+  a warning now ("the latest version of cMeta could not be asked for: ..."), the exit code is 0 and the answer says
+  why in `last_cmeta_version_error`. `core.py`; two tests (`test_version_when_the_site_is_down.py`).
 - **A default key to lock for, apart from who I am: `cx protection.key lock_for <key>`.** `cx protection encode
   <file>` with no key named sealed for who I am - a person's key - so a file meant for a team's key (one's own key
   and a recovery key together) needed `--for` every time. The key `protection_lock_for` of the default config now

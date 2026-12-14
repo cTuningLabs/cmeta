@@ -714,7 +714,12 @@ class CMeta:
                                     print ('')
                                     print (f'Your cMeta version is up-to-date!')
                 else:
-                    return self.error(f'Accessing latest version info failed: {r["error"]}')
+                    # The site that says the latest version did not answer (it is down, or this machine is offline):
+                    # what is printed above holds, so this is a warning in the answer, never a failure of the command
+                    # (2026-12-14: "cx --version" exited 1 for the minute cTuning.ai restarted)
+                    result['last_cmeta_version_error'] = r['error']
+                    utils.common.console_line(f'the latest version of cMeta could not be asked for: {r["error"]}', 'warning',
+                                              logger=self.logger, con=con)
 
             elif control_params.get('reindex', False):
                 r = self.repos.reindex(con=con, verbose=verbose)
