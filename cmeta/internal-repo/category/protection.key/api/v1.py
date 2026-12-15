@@ -229,7 +229,7 @@ class Category(InitCategory):
 
         parts = found[0]['cmeta_ref_parts']
         key = {'path': found[0]['path'], 'alias': parts.get('artifact_alias') or '', 'uid': parts['artifact_uid'],
-               'desc': _read_yaml(os.path.join(found[0]['path'], '_desc.yaml'))}
+               'desc': self._desc(found[0]['path'])}
         key['name'] = self._name(key['alias'], key['uid'])
         key['kind'] = key['desc'].get('kind')
 
@@ -245,14 +245,30 @@ class Category(InitCategory):
         keys = []
         for a in (r.get('artifacts') or []) if r['return'] == 0 else []:
             parts = a['cmeta_ref_parts']
-            desc = _read_yaml(os.path.join(a['path'], '_desc.yaml'))
+            desc = self._desc(a['path'])
             alias = parts.get('artifact_alias') or ''
             keys.append({'path': a['path'], 'alias': alias, 'uid': parts['artifact_uid'], 'desc': desc,
                          'name': self._name(alias, parts['artifact_uid']), 'kind': desc.get('kind')})
         return sorted(keys, key = lambda k: (str(k['kind']), k['name']))
 
+    def _stays(self, path):
+        """Whether a file of a key stays in the key's repository: a link is not followed out of the repository it is
+        in (Repos.stays_in_repo; an engine core from before that wall has no say)."""
+        stays = getattr(self.cm.repos, 'stays_in_repo', None)
+        return stays is None or stays(path)
+
+    def _desc(self, path):
+        """The _desc.yaml of a key's folder: {} when there is none - and when it is reached through a link that
+        leaves the key's repository (another place's file is not this key)."""
+        desc_file = os.path.join(path, '_desc.yaml')
+        return _read_yaml(desc_file) if self._stays(desc_file) else {}
+
     def _save(self, key):
-        r = self.cm.utils.files.safe_write_file(os.path.join(key['path'], '_desc.yaml'), key['desc'], sort_keys = False)
+        desc_file = os.path.join(key['path'], '_desc.yaml')
+        if not self._stays(desc_file):
+            return _err('%s: its _desc.yaml is reached through a link that leaves its repository - a link is not '
+                        'followed out of the repository it is in; nothing was written' % key['name'])
+        r = self.cm.utils.files.safe_write_file(desc_file, key['desc'], sort_keys = False)
         return r if r['return'] > 0 else None
 
     def _public(self, person):

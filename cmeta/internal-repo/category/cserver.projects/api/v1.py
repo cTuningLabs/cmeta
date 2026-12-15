@@ -278,11 +278,18 @@ def _valid_name(name):
         not name.endswith('.') and len(name) <= 255 and not UID_RE.match(name) and not alias_ends_with_uid(name)
 
 
-def _read_desc(path):
-    """The _desc.yaml of a button's folder, read once while it is unchanged -> a dict ({} when there is none)."""
+def _read_desc(path, stays=None):
+    """The _desc.yaml of a button's folder, read once while it is unchanged -> a dict ({} when there is none, and
+    when it is a link that leaves its repository: such a link is not followed - stays: Repos.stays_in_repo, asked
+    for a link alone; None on an engine core from before that wall)."""
     p = os.path.join(path, '_desc.yaml')
+    is_link = getattr(files, 'is_link', None) if stays is not None else None
     try:
-        st = os.stat(p)
+        st = os.stat(p) if is_link is None else os.lstat(p)
+        if is_link is not None and is_link(st=st):
+            if not stays(p):
+                return {}
+            st = os.stat(p)
     except OSError:
         return {}
     key = (st.st_mtime_ns, st.st_size)
@@ -301,11 +308,15 @@ def _read_desc(path):
     return data
 
 
-def _write_desc(folder, data):
+def _write_desc(folder, data, stays=None):
     """A button's _desc.yaml written: an existing one changed in place (only its keys that changed, the rest of its
-    text kept), a new one with the keys in the order given - under the engine's lock of the file."""
+    text kept), a new one with the keys in the order given - under the engine's lock of the file. Never through a
+    link that leaves the button's repository (stays: Repos.stays_in_repo): that would write another place's file."""
     path = os.path.join(folder, '_desc.yaml')
     _DESC.pop(path, None)
+    if stays is not None and not stays(path):
+        raise OSError('%s is reached through a link that leaves its repository - a link is not followed out of the '
+                      'repository it is in' % path)
     if os.path.isfile(path):
         r = files.safe_write_file(path, data, preserve=True)
         if r.get('return', 1) > 0:
@@ -432,6 +443,12 @@ class Category(InitCategory):
 
     def _uses(self, key, default):
         return ((self.cmeta or {}).get('uses_categories', {}) or {}).get(key, default)
+
+    def _stays(self):
+        """Repos.stays_in_repo - does a path stay in its repository: a link is not followed out of the repository it
+        is in - for the readers and the writer of a button's _desc; None on an engine core from before that wall (a
+        server not restarted since its upgrade)."""
+        return getattr(self.cm.repos, 'stays_in_repo', None)
 
     # ------------------------------------------------------------------ data
     @staticmethod
@@ -567,7 +584,7 @@ class Category(InitCategory):
         for a in r.get('artifacts') or []:
             parts = a.get('cmeta_ref_parts') or {}
             path = a.get('path') or ''
-            d = _read_desc(path) if path else {}
+            d = _read_desc(path, self._stays()) if path else {}
             alias = str(parts.get('artifact_alias') or '')
             order = d.get('order')
             page, url = str(d.get('page') or '').strip(), str(d.get('url') or '').strip()
@@ -684,9 +701,9 @@ class Category(InitCategory):
                 p, by_ref = self._page_of(b, by_name, by_uid)
                 if p is not None and not by_ref and keep and _page_ref(p):
                     try:
-                        desc = dict(_read_desc(b['_path']))
+                        desc = dict(_read_desc(b['_path'], self._stays()))
                         desc['page_category'] = _page_ref(p)
-                        _write_desc(b['_path'], desc)
+                        _write_desc(b['_path'], desc, self._stays())
                         kept.append(b['alias'])
                     except Exception as e:
                         print('cMeta warning: cserver.projects: the button %s could not keep its page as alias,UID: %s'
@@ -763,14 +780,14 @@ class Category(InitCategory):
         return seq[:at] + [dict(button, section=section)] + seq[at:], section, ''
 
     def _write(self, button, old_desc):
-        _write_desc(button['_path'], _desc_of(old_desc, button))
+        _write_desc(button['_path'], _desc_of(old_desc, button), self._stays())
 
     def _orders(self, seq, moving, skip=()):
         """The new orders of a sequence written into the buttons' files (except those in skip) -> {uid: order}."""
         new = _assign_orders(seq, moving)
         for x in seq:
             if x['uid'] in new and x['uid'] not in skip:
-                self._write(dict(x, order=new[x['uid']]), _read_desc(x['_path']))
+                self._write(dict(x, order=new[x['uid']]), _read_desc(x['_path'], self._stays()))
         return new
 
     def _create(self, where, title, section, taken, generator=None, uid=''):
@@ -954,7 +971,7 @@ class Category(InitCategory):
             new['order'] = self._orders(seq, {button['uid']}, skip={button['uid']}).get(button['uid'], button['order'])
         changed = any(new[k] != old[k] for k in old)
         if changed:
-            self._write(new, _read_desc(button['_path']))
+            self._write(new, _read_desc(button['_path'], self._stays()))
             print('cMeta info: cserver.projects: changed the button %s (%s)' %
                   (button['alias'], ', '.join(k for k in old if new[k] != old[k])))
         return {'button': self._public(new), 'old': old, 'changed': changed}
@@ -1054,7 +1071,7 @@ class Category(InitCategory):
             x = by_uid[u]
             if s == x['section'] and v == x['order']:
                 continue
-            self._write(dict(x, section=s, order=v), _read_desc(x['_path']))
+            self._write(dict(x, section=s, order=v), _read_desc(x['_path'], self._stays()))
             changed.append({'uid': u, 'title': x['title'], 'section': s, 'order': v})
             undo.append({'uid': u, 'order': x['order'], 'section': x['section']})
         if changed:
@@ -1098,7 +1115,7 @@ class Category(InitCategory):
         if error:
             return {'error': error}
         removed = {'uid': button['uid'], 'alias': button['alias'], 'repo': button['repo'],
-                   'desc': dict(_read_desc(button['_path']))}
+                   'desc': dict(_read_desc(button['_path'], self._stays()))}
         r = self.cm.access({'category': self._cat(), 'command': 'delete', 'arg1': button['uid'], 'force': True,
                             'con': False})
         if r.get('return', 1) > 0:

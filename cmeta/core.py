@@ -730,6 +730,11 @@ class CMeta:
                 if r.get('not_indexed'):
                     result['not_indexed'] = r['not_indexed']
 
+                # What the index left out because it is a link that leaves its repository (said by the index, one
+                # line per repository; "cx repo links" lists them): listed in the answer - no error
+                if r.get('links_left_out'):
+                    result['links_left_out'] = r['links_left_out']
+
                 # The folders the index left out because their UID is there at another folder (said by the index):
                 # what an index command does after it met them - at a terminal the offer to settle them now, with the
                 # setting duplicate_uids "error" an error while they remain (the index is complete)

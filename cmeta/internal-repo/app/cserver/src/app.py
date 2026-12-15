@@ -1516,6 +1516,12 @@ async def task_files(
     if not os.path.isfile(full_file_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
 
+    # A file reached through a link that leaves the repository of the page is another place's file: not served (an
+    # engine core from before that wall - a server not restarted since its upgrade - has no say)
+    stays = getattr(cm.repos, 'stays_in_repo', None)
+    if stays is not None and not stays(full_file_path, artifact.get('cmeta_ref_parts')):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+
     # Determine media type
     media_type, _ = mimetypes.guess_type(full_file_path)
     if media_type is None:

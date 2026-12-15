@@ -33,6 +33,14 @@ import threading
 import time
 import zipfile
 
+# a junction (Windows) is listed as the folder it is, as before - but not out of its repository (the wall of a
+# repository, 2026-12-15: a link is not followed out of the repository it is in; None for a repository that is not
+# walled); this file loaded by itself, or on an engine core from before that, goes without
+try:
+    from cmeta.utils.files import is_link as _is_link, stays_in_repo as _stays_in_repo
+except ImportError:
+    _is_link = _stays_in_repo = None
+
 FORMAT = 1                       # a database of another format is rebuilt
 DB_FILE = 'files.sqlite'
 LOCK_FILE = 'files.sqlite.building'
@@ -290,9 +298,10 @@ def _reserved(name):
     return name.split('.')[0].lower() in RESERVED
 
 
-def _list_dir(folder, skip_dirs, top=False, secrets=False):
+def _list_dir(folder, skip_dirs, top=False, secrets=False, wall=None):
     """One folder listed: (files: [(name, size, mtime_ns)], subfolders: [name]) - dot-entries, the skip list and
-    symlinks left out, and the folders of keys and secrets and the key-like files unless secrets; at the top of an
+    symbolic links left out, a junction that leaves the artifact's repository (wall: that repository's folder, None
+    for no wall) too, and the folders of keys and secrets and the key-like files unless secrets; at the top of an
     artifact its meta files too (the search of the artifacts reads them already). None when it cannot be read."""
     try:
         with os.scandir(folder) as it:
@@ -306,7 +315,8 @@ def _list_dir(folder, skip_dirs, top=False, secrets=False):
             continue
         try:
             if e.is_dir(follow_symlinks=False):
-                if name.lower() in skip_dirs or (not secrets and SECRET_DIR_RE.search(name)):
+                if name.lower() in skip_dirs or (not secrets and SECRET_DIR_RE.search(name)) or \
+                        (_is_link is not None and _is_link(entry=e) and not _stays_in_repo(wall, e.path, entry=e)):
                     continue
                 subs.append(name)
                 continue
@@ -330,6 +340,8 @@ class _Build:
 
     def __init__(self, path, items, s, stamp):
         self.path, self.items, self.s, self.stamp = path, items, s, stamp
+        # the wall of each artifact's repository (the page sets it on its items; None: no wall)
+        self.walls = {it['uid']: it.get('wall') for it in items}
         self.lock = os.path.join(os.path.dirname(path), LOCK_FILE)
         self.touched = time.monotonic()
         self.con = _connect(path, write=True)
@@ -453,7 +465,8 @@ class _Build:
         while stack:
             rel, did, depth = stack.pop()
             full = os.path.join(root, *rel.split('/')) if rel else root
-            got = _list_dir(full, self.s['skip_dirs'], top=not rel, secrets=self.s.get('secrets', False))
+            got = _list_dir(full, self.s['skip_dirs'], top=not rel, secrets=self.s.get('secrets', False),
+                            wall=self.walls.get(uid))
             if got is None:
                 if did is not None:
                     self.drop_dir(did)

@@ -79,6 +79,13 @@ import yaml
 from cmeta.category import InitCategory
 from cmeta.utils.names import split_cmeta_name
 
+# the wall of a repository (2026-12-15): a link is not followed out of the repository it is in; an engine core from
+# before it (a server not restarted since its upgrade) has none, and this page reads as it did
+try:
+    from cmeta.utils.files import stays_in_repo as _stays_in_repo
+except ImportError:
+    _stays_in_repo = None
+
 CATEGORY_UID = 'dd9ea50e7f76467f'
 CONFIG_UID = 'cc6bfe174be847ed'
 CONFIG_CATEGORY = 'config,' + CONFIG_UID
@@ -1163,8 +1170,15 @@ def _scan_text(text, kind, stats, routes=None):
     return {'facts': cmd + _doc_tables(text, cmd)}
 
 
-def _walk(root, settings, max_depth=None):
-    """The files of a folder that are scanned -> [(path, relative path, kind, [mtime_ns, size])]."""
+def _stays(wall, path, entry=None):
+    """Whether a path stays in its repository (wall: that repository's folder, None for no wall): the entry of a
+    listing alone, else every folder from the repository down to the path (cmeta.utils.files.stays_in_repo)."""
+    return _stays_in_repo is None or _stays_in_repo(wall, path, entry=entry)
+
+
+def _walk(root, settings, max_depth=None, wall=None):
+    """The files of a folder that are scanned -> [(path, relative path, kind, [mtime_ns, size])]. An entry that is
+    a link leaving the folder's repository (wall) is neither read nor entered: it is another place's content."""
     out = []
     code, docs = settings['code_files'], settings['doc_files']
     skip = set(settings['skip_dirs'])
@@ -1179,6 +1193,8 @@ def _walk(root, settings, max_depth=None):
             continue
         for e in entries:
             try:
+                if not _stays(wall, e.path, e):
+                    continue
                 if e.is_dir(follow_symlinks=False):
                     if depth < deepest and e.name not in skip and not e.name.startswith('.'):
                         stack.append((e.path, rel + e.name + '/', depth + 1))
@@ -1583,9 +1599,10 @@ class Category(InitCategory):
         _state['dirty'] = True
         return res
 
-    def _helper(self, art, path, call, stats, force):
+    def _helper(self, art, path, call, stats, force, wall=None):
         """The file of the module a call names, looked for next to the file that calls it, in its artifact and in
-        the folder of its category (from _lib import graph: task/_lib/graph.py) -> its path or ''."""
+        the folder of its category (from _lib import graph: task/_lib/graph.py) -> its path or '' (never a file
+        reached through a link that leaves the artifact's repository: wall)."""
         bases = [os.path.dirname(path), art['path'], os.path.dirname(art['path'])]
         module = [str(m) for m in call.get('m') or [] if m]
         for base in bases:
@@ -1593,7 +1610,7 @@ class Category(InitCategory):
             if key not in _state['resolved']:
                 found = ''
                 for cand in (os.path.join(base, *module) + '.py', os.path.join(base, *module, '__init__.py')):
-                    if os.path.isfile(cand):
+                    if os.path.isfile(cand) and _stays(wall, cand):
                         found = cand
                         break
                 _state['resolved'][key] = found
@@ -1647,16 +1664,24 @@ class Category(InitCategory):
             _state['resolved'] = {}
             seen, results, errors = set(), [], []
 
+            # the wall of each repository: its folder, which a link is not followed out of (None: no wall - the
+            # engine's own repository, an engine core from before the wall)
+            wall_of = getattr(self.cm.repos, 'wall', None)
+            walls = {repo['uid']: wall_of(repo['path']) for repo in repos if repo['path']} if wall_of else {}
+
             for art in arts:
-                for path, rel, kind, st in _walk(art['path'], settings):
+                for path, rel, kind, st in _walk(art['path'], settings, wall=walls.get(art['repo_uid'])):
                     seen.add(path)
                     results.append((art, rel, path, self._file(path, kind, st, stats, force)))
             for repo in repos:
                 root = repo['path']
+                wall = walls.get(repo['uid'])
                 for item in settings['repo_docs']:
                     target = os.path.join(root, *item.split('/'))
+                    if not _stays(wall, target):
+                        continue
                     if os.path.isdir(target):
-                        for path, rel, kind, st in _walk(target, settings):
+                        for path, rel, kind, st in _walk(target, settings, wall=wall):
                             if kind != 'py':
                                 seen.add(path)
                                 results.append((repo, item.rstrip('/') + '/' + rel, path,
@@ -1675,7 +1700,7 @@ class Category(InitCategory):
             extra = []
             for art, rel, path, res in results:
                 for call in res.get('calls') or []:
-                    hp = self._helper(art, path, call, stats, force)
+                    hp = self._helper(art, path, call, stats, force, walls.get(art['repo_uid']))
                     if not hp:
                         continue
                     try:
@@ -1878,8 +1903,12 @@ class Category(InitCategory):
                 continue
             data = {}
             try:
-                with open(os.path.join(art['path'], 'data.json'), encoding='utf-8') as f:
-                    data = json.load(f)
+                # (a data.json reached through a link that leaves its repository is another place's file: not read)
+                stays = getattr(self.cm.repos, 'stays_in_repo', None)
+                data_file = os.path.join(art['path'], 'data.json')
+                if stays is None or stays(data_file, {'repo_uid': (a.get('cmeta_ref_parts') or {}).get('repo_uid')}):
+                    with open(data_file, encoding='utf-8') as f:
+                        data = json.load(f)
             except (OSError, ValueError):
                 pass
             art['data'] = data if isinstance(data, dict) else {}

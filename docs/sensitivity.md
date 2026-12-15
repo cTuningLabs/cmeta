@@ -156,6 +156,12 @@ local        personal (this machine)  -     -      above the clearance
   through the server only.
 - **A label is not encryption.** Whoever has a shell on a machine reads its disk; put a repository only on machines
   whose administrators may read it.
+- **A repository does not reach outside its own folder.** A link (a symbolic link, on Windows also a junction) is
+  not followed out of the repository it is in, and the `subdir` of a `_cmr.yaml` is a folder inside it: a repository
+  that somebody else writes cannot make the artifacts of another repository - or any file of the machine - its own,
+  with its own label and readers. The index says what it left out for that reason, and `cx repo links` lists it
+  ([using-cmeta.md §11](using-cmeta.md)). The home's own repository (`local`) and the engine's internal one are
+  this machine's own and are not walled: put nothing into `local` that somebody else wrote without looking at it.
 
 ---
 

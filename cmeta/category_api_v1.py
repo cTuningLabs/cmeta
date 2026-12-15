@@ -779,10 +779,15 @@ class Category(InitCategory):
         if len(load_files) > 0:
             artifacts = artifacts.copy()
 
+            # (a file reached through a link that leaves the artifact's repository is not read: the wall of each
+            # repository is asked for once)
+            walls = {}
+
             for artifact in artifacts:
                 path = artifact['path']
 
-                r = utils.files.load_files(path, load_files, self.fail_on_error)
+                r = utils.files.load_files(path, load_files, self.fail_on_error, logger = self.logger,
+                                           repo_path = self._wall_of(artifact, walls))
                 if r['return']>0: return r
 
                 artifact['loaded_files'] = r['loaded_files']
@@ -905,6 +910,56 @@ class Category(InitCategory):
             return None
 
         return {'return':1, 'error':f'{what} refused: {why}'}
+
+    ###############################################################################################
+    def _wall_of(
+        self,
+        artifact: dict,  # An artifact as find returns it (its path and cmeta_ref_parts).
+        walls: dict = None,  # A cache for one call: (repo UID, repo alias) -> the wall.
+    ):
+        """
+            The folder of the repository an artifact is in, which nothing of the artifact is followed out of
+            through a link (Repos.wall_of; None: no wall - the engine's own repository).
+
+            Returns:
+                str or None: The wall.
+        """
+
+        parts = artifact.get('cmeta_ref_parts') or {}
+        key = (parts.get('repo_uid'), parts.get('repo_alias'))
+
+        if walls is None or key == (None, None):
+            return self.cm.repos.wall_of(parts, artifact.get('path'))
+
+        if key not in walls:
+            walls[key] = self.cm.repos.wall_of(parts, artifact.get('path'))
+
+        return walls[key]
+
+    ###############################################################################################
+    def _leaves_repo(
+        self,
+        path: str,  # A folder or a file of an artifact, as the engine joins it.
+        wall: str,  # The wall of its repository (_wall_of, Repos.wall).
+        what: str,  # What was about to be done ("updating an artifact", ...).
+        below: str = None,  # A folder on the way that was asked about already.
+    ):
+        """
+            The error when a path leaves its repository through a link (utils.files.stays_in_repo), else None -
+            asked before the engine reads a meta file or writes, moves or removes anything by that path: a record
+            of the index may be older than the folder, and a link there would take the read or the write out of
+            the repository the call was allowed into.
+
+            Returns:
+                dict or None: A cMeta error dictionary, or None when the path stays in its repository.
+        """
+
+        if utils.files.stays_in_repo(wall, path, below = below):
+            return None
+
+        return {'return':1, 'error':f'{what} refused: "{path}" is reached through a link that leaves its repository '
+                                    f'("{wall}") - a link is not followed out of the repository it is in '
+                                    f'("cx repo links" lists what the index left out for that reason)'}
 
     ###############################################################################################
     def _link_refused(
@@ -1099,6 +1154,8 @@ class Category(InitCategory):
 
         # The scope of this call: a repository it may not write into, a connection it may not make - refused
         # before any artifact is touched
+        walls = {}
+
         for artifact in artifacts:
             r = self._write_refused(artifact.get('cmeta_ref_parts'), 'updating an artifact')
             if r: return r
@@ -1106,17 +1163,27 @@ class Category(InitCategory):
             r = self._link_refused(artifact.get('cmeta_ref_parts'), artifact.get('cmeta'), plan)
             if r: return r
 
+            # A folder that became a link out of its repository since it was indexed: its meta is not this
+            # artifact's, and a write there would land outside the repository this call may write into
+            r = self._leaves_repo(artifact['path'], self._wall_of(artifact, walls), 'updating an artifact')
+            if r: return r
+
         for artifact in artifacts:
             updated = False
 
             artifact_path = artifact['path']
 
-            # Read real meta file
+            # Read real meta file (one that is a link out of the repository is another file: never read or
+            # written through)
             found_cmeta_filename = None
             for ext in ['json', 'yaml']:
                 cmeta_filename = os.path.join(artifact_path, self.cm.cfg['meta_filename_base'] + '.' + ext)
+                kind = utils.files.kind_in_repo(self._wall_of(artifact, walls), cmeta_filename)
 
-                if os.path.isfile(cmeta_filename):
+                if kind == 'out':
+                    return self._leaves_repo(cmeta_filename, self._wall_of(artifact, walls), 'updating an artifact', below = artifact_path)
+
+                if kind == 'file':
                     found_cmeta_filename = cmeta_filename
                     break
 
@@ -1343,7 +1410,8 @@ class Category(InitCategory):
         if len(load_files) > 0:
             path = artifact['path']
 
-            r = utils.files.load_files(path, load_files, self.fail_on_error)
+            r = utils.files.load_files(path, load_files, self.fail_on_error, logger = self.logger,
+                                       repo_path = self._wall_of(artifact))
             if r['return']>0: return r
 
             result['loaded_files'] = r['loaded_files']
@@ -1437,9 +1505,17 @@ class Category(InitCategory):
         no_index = category_cmeta.get('no_index', False)
 
         # The scope of this call: a repository it may not write into - refused before any artifact is touched
+        walls = {}
+
         for artifact in artifacts:
             r = self._write_refused(artifact.get('cmeta_ref_parts'), 'deleting an artifact')
             if r: return r
+
+            # A folder reached through a link that leaves its repository (a category folder that became a link
+            # since the index read it): what would be removed lies in another place - nothing is deleted
+            r = self._leaves_repo(artifact['path'], self._wall_of(artifact, walls), 'deleting an artifact')
+            if r: return r
+
 
         # A folder in use is not deleted on Windows (2026-11-21): a program with its working directory or a file open in
         # it kept the folder - its files went, the folder and its index record stayed ("artifact already exists" at the
@@ -1826,6 +1902,16 @@ class Category(InitCategory):
             r = self._write_refused(repo_cmeta_ref_parts, 'creating an artifact', repo = True)
             if r: return r
 
+        # A link is not followed out of the repository it is in: the folder of its content (a `subdir`) and the
+        # folder of the category there are asked about before anything is made - a link in their place would
+        # take the new artifact into another repository, or anywhere else
+        wall = None
+        if not virtual:
+            wall = self.cm.repos.wall(repo_artifact['path'])
+
+            r = self._leaves_repo(os.path.join(repo_path, ctx['category']['artifact_alias']), wall, 'creating an artifact')
+            if r: return r
+
         if not virtual:
             # Need to check detached but kept repos (such as USB)
             keep = repo_cmeta.get('keep', False)
@@ -1873,6 +1959,17 @@ class Category(InitCategory):
 
         cmeta_filename_json = os.path.join(artifact_path, self.cm.cfg['meta_filename_base'] + '.json')
         cmeta_filename_yaml = os.path.join(artifact_path, self.cm.cfg['meta_filename_base'] + '.yaml')
+
+        # (... and the shard folders, the folder of the artifact and its meta file, when something is there under
+        # their names: a link out of the repository - to a file that is not there yet, too - is never written
+        # through, nor read as the meta of a folder indexed as it is)
+        if not virtual:
+            r = self._leaves_repo(artifact_path, wall, 'creating an artifact', below = category_path)
+            if r: return r
+
+            for f in (cmeta_filename_json, cmeta_filename_yaml):
+                r = self._leaves_repo(f, wall, 'creating an artifact', below = artifact_path)
+                if r: return r
 
         # The meta file of an artifact that is indexed as it is (made or copied by hand)
         existing_meta_file = None
@@ -2376,6 +2473,14 @@ class Category(InitCategory):
         # the sidecar: YAML, else a JSON to convert, else a new YAML
         path_yaml = os.path.join(artifact_path, DESC_FILENAME_BASE + '.yaml')
         path_json = os.path.join(artifact_path, DESC_FILENAME_BASE + '.json')
+        # (never through a link that leaves the artifact's repository: the folder - of this artifact, or of the
+        # other side of a connection - and both names of the sidecar, a link to a file that is not there too)
+        wall = self.cm.repos.wall_of(path = artifact_path)
+        r = self._leaves_repo(artifact_path, wall, 'changing a _desc')
+        if r: return r
+        for p in (path_yaml, path_json):
+            r = self._leaves_repo(p, wall, 'changing a _desc', below = artifact_path)
+            if r: return r
         data = {}
         convert = None
         for p in (path_yaml, path_json):
@@ -2437,10 +2542,14 @@ class Category(InitCategory):
         self,
         artifact_path: str,  # The artifact's folder.
     ):
-        """The artifact's _desc.yaml (else its _desc.json) as a dict; {} when it has none or it does not read."""
+        """The artifact's _desc.yaml (else its _desc.json) as a dict; {} when it has none or it does not read - or
+        when it is reached through a link that leaves the artifact's repository (it is not this artifact's)."""
+        wall = self.cm.repos.wall_of(path = artifact_path)
+        if not utils.files.stays_in_repo(wall, artifact_path):
+            return {}
         for ext in ('yaml', 'json'):
             p = os.path.join(artifact_path, DESC_FILENAME_BASE + '.' + ext)
-            if os.path.isfile(p):
+            if utils.files.kind_in_repo(wall, p) == 'file':
                 r = utils.files.safe_read_file(p, fail_on_error = False, logger = self.logger)
                 return r['data'] if r['return'] == 0 and isinstance(r.get('data'), dict) else {}
         return {}
@@ -2668,9 +2777,23 @@ class Category(InitCategory):
 
         # The scope of this call: the artifacts' repositories (a move takes them out, a rename changes them) and
         # the target repository - refused before any artifact is touched; a copy leaves its sources as they are
+        walls = {}
+
         for artifact in artifacts:
             if not copy:
                 r = self._write_refused(artifact.get('cmeta_ref_parts'), command2 + ' an artifact')
+                if r: return r
+
+            # A folder or a meta file reached through a link that leaves its repository (since the index read it):
+            # what would be moved, copied or rewritten lies in another place - nothing is touched
+            wall = self._wall_of(artifact, walls)
+
+            r = self._leaves_repo(artifact['path'], wall, command2 + ' an artifact')
+            if r: return r
+
+            for ext in ('.json', '.yaml'):
+                r = self._leaves_repo(os.path.join(artifact['path'], self.cm.cfg['meta_filename_base'] + ext), wall,
+                                      command2 + ' an artifact', below = artifact['path'])
                 if r: return r
 
         if target_repo_alias is not None or target_repo_uid is not None:
@@ -2718,6 +2841,9 @@ class Category(InitCategory):
 
         # Iterate over artifacts
         tmp_target_uid = None
+
+        # The entries a copy left out because they are links that leave the repository of their artifact
+        links_left_out = []
 
         # The full paths of the source artifacts' repositories, looked up once per repository (_category_folder_of)
         source_repos = {}
@@ -2817,6 +2943,13 @@ class Category(InitCategory):
             if path == path_to_target_artifact and not update_uid:
                 return {'return':1, 'error':f"can't {command} artifact {artifact_alias} to itself"}
 
+            # The place it goes to - the folder of the category in the target repository, its shard folders, a
+            # folder under the new name - is never reached through a link that leaves that repository
+            target_wall = self.cm.repos.wall(target_repo_artifact['path']) if target_repo_path is not None else self._wall_of(artifact, walls)
+
+            r = self._leaves_repo(path_to_target_artifact, target_wall, command2 + ' an artifact')
+            if r: return r
+
             if os.path.isdir(path_to_target_artifact) and (copy or not update_uid):
                 return {'return':1, 'error':f"artifact already exists in path {path_to_target_artifact}"}
 
@@ -2834,6 +2967,21 @@ class Category(InitCategory):
                 if target_repo_uid is not None:
                     cmeta_ref_parts['repo_uid'] = target_repo_uid
 
+            # A move carries the folder as it is - its links too. A link that leaves the repository it comes from
+            # is not followed there; in a repository that is not walled (the home's own) it would be: the move is
+            # refused, and the link is named (a copy leaves such links out, see below)
+            if not copy and target_wall is None and not os.path.isdir(path_to_target_artifact):
+                carried = utils.files.links_out(self._wall_of(artifact, walls), path)
+
+                if len(carried) > 0:
+                    return {'return':1, 'error':f'{command2} an artifact refused: "{path}" holds {len(carried)} '
+                                                f'link{"" if len(carried) == 1 else "s"} that leave{"s" if len(carried) == 1 else ""} '
+                                                f'its repository (the first: "{carried[0]}"), and a move would carry '
+                                                f'{"it" if len(carried) == 1 else "them"} into a repository where links are followed - '
+                                                f'remove {"it" if len(carried) == 1 else "them"}, or copy the artifact '
+                                                f'(a copy leaves such links out)',
+                            'links_left_out': carried}
+
             # Move/copy artifact
             if con:
                 print (command2.capitalize() + f" {path} -> {path_to_target_artifact} ...")
@@ -2849,11 +2997,22 @@ class Category(InitCategory):
                     os.makedirs(made[0], exist_ok=True)
 
                 if copy:
+                    # A copy follows the links inside the folder, as before - but not out of the repository: what
+                    # lies elsewhere would become plain files of the copy. Such links are left out of it, and said
+                    links_left = []
+
                     try:
-                        shutil.copytree(path, path_to_target_artifact, copy_function=shutil.copy2, ignore_dangling_symlinks=False)
+                        shutil.copytree(path, path_to_target_artifact, copy_function=shutil.copy2, ignore_dangling_symlinks=False,
+                                        ignore=utils.files.ignore_links_out(self._wall_of(artifact, walls), links_left))
                         r = {'return':0}
                     except Exception as e:
                         r = {'return':1, 'error': f'error {command2} artifact {path} to {path_to_target_artifact} - {e}'}
+
+                    if len(links_left) > 0:
+                        links_left_out.extend(links_left)
+                        utils.common.console_line(f'{len(links_left)} entr{"y" if len(links_left) == 1 else "ies"} of "{path}" not copied - '
+                                                  f'a link is not followed out of the repository it is in (the first: "{links_left[0]}")',
+                                                  'warning', logger=self.logger, con=con)
                 else:
                     # Renamed or copied whole, never half; a folder in use is refused on Windows by the system
                     r = utils.files.move_folder(path, path_to_target_artifact)
@@ -2922,7 +3081,13 @@ class Category(InitCategory):
                 r = self.cm.repos.add_to_index(cmeta, cmeta_ref_parts, path_to_target_artifact, **kwargs)
                 if r['return']>0: return r
 
-        return {'return':0, 'artifacts': artifacts}
+        result = {'return':0, 'artifacts': artifacts}
+
+        # (the links out of their repository that a copy left out: said above, listed here)
+        if len(links_left_out) > 0:
+            result['links_left_out'] = links_left_out
+
+        return result
 
     ############################################################
     def copy__(
@@ -3233,18 +3398,10 @@ class Category(InitCategory):
             uid = parts.get('artifact_uid', '')
             return f'"{alias}" ({uid})' if alias else uid
 
-        def _uid_in_folder(path):
-            # The UID the meta file of a folder names, or None (no folder, no meta, no valid UID)
-            if not os.path.isdir(path):
-                return None
-            r = utils.files.safe_read_yaml_or_json(os.path.join(path, self.cm.cfg['meta_filename_base']), fail_on_error=False, logger=self.logger)
-            if r['return']>0 or not isinstance(r.get('data'), dict):
-                return None
-            r = utils.names.parse_cmeta_name(r['data'].get('artifact'))
-            if r['return']>0:
-                return None
-            uid = r['name'].get('uid')
-            return uid if uid is not None and utils.names.is_valid_cmeta_uid(uid) else None
+        def _uid_in_folder(path, parts = None):
+            # The UID the meta file of a folder names, or None (no folder, no meta, no valid UID - or a folder or a
+            # meta file reached through a link that leaves its repository: Repos._uid_in_folder)
+            return self.cm.repos._uid_in_folder(path, parts)
 
         # 1. The folders on disk that the reference names: the real folder name and the meta as it is now,
         #    built as the full reindex builds its records (a long scan at a console shows its progress, as the index
@@ -3255,8 +3412,10 @@ class Category(InitCategory):
 
         entries = [e for e in r['artifacts'] if self._match_tags(e['cmeta'].get('tags', []), tags)]
 
-        # (a folder that is there and was left out because a name in its meta file is not text: the reason is said)
-        left_out = r.get('not_indexed', [])
+        # (a folder that is there and was left out because a name in its meta file is not text: the reason is said;
+        # and so is one left out because it is a link that leaves its repository, or its meta file is)
+        left_out = r.get('not_indexed', []) + [{'why': f'"{d["path"]}" ({d["what"]}) is {utils.files.LINK_LEAVES}'}
+                                               for d in r.get('links_left_out', [])]
 
         # 2. The records the index holds for the reference (a migration stub is reindexed as itself)
         r = self.find_(ctx, arg1, tags, sort=False, add_index_file=True, skip_uids=skip_uids, follow_migrated=False)
@@ -3305,6 +3464,12 @@ class Category(InitCategory):
                                   'index_file': a.get('index_file'),
                                   'alias_lowercase': parts.get('artifact_alias_lowercase', parts.get('artifact_alias')),
                                   'other': _ref(other['cmeta_ref_parts'])})
+                elif os.path.isdir(a['path']) and not self.cm.repos.stays_in_repo(a['path'], parts):
+                    # The folder is reached through a link that leaves its repository now: it is not this artifact's
+                    errors.append({'ref': _ref(parts), 'path': a['path'],
+                                   'error': f'{category_alias} artifact {_ref(parts)} is indexed at "{a["path"]}", which is reached through a link that leaves '
+                                            f'its repository now - a link is not followed out of the repository it is in: remove the link (or '
+                                            f'put the folder back), then run "cx repo reindex <repository>"'})
                 elif os.path.isdir(a['path']):
                     # The folder is there, but its meta file cannot be read or has no valid artifact UID
                     errors.append({'ref': _ref(parts), 'path': a['path'],
@@ -3354,7 +3519,7 @@ class Category(InitCategory):
                 old_path = record.get('path', '')
 
                 # A conflict only when the folder the index knows still holds this very UID
-                if old_path and not _same_folder(old_path, e['path']) and _uid_in_folder(old_path) == uid:
+                if old_path and not _same_folder(old_path, e['path']) and _uid_in_folder(old_path, record.get('cmeta_ref_parts')) == uid:
                     errors.append({'ref': _ref(parts), 'path': e['path'],
                                    'error': f'{category_alias} artifact {_ref(parts)} is indexed at "{old_path}", which still exists, while the same UID is in "{e["path"]}" - '
                                             f'two folders with one UID: give one of them a new UID (or remove it), then reindex'})

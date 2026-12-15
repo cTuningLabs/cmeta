@@ -3,6 +3,52 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.48.1.1)
+- **A link is not followed out of the repository it is in.** A repository whose content somebody else writes - a
+  clone that is pulled, a repository people push into - can hold links, and the engine followed them: a folder
+  link to an artifact, a category or the whole tree of another repository made those artifacts records of the
+  repository that holds the link - with its label, its readers and its scope -, and a `_cmeta.*` or `_desc.*` that
+  was a link gave any file of the machine that parses as YAML or JSON back as an artifact's meta or description. The
+  scope of a call (clearance, `allow_repos`, `hide_repos`, `write_repos`) is the wall between repositories, and a
+  link walked through it. Now an entry that is a link - a symbolic link, on Windows also a junction or another
+  reparse point that stands for another place - whose real place lies outside the real place of its own repository
+  is not followed: the folder of a category, of an artifact or on the way to them, `_cmeta.*`, `_desc.*`, the
+  `_cmr.yaml` of a repository, a file loaded by name (`load_files`), a file a page lists or serves. The `subdir` of
+  a `_cmr.yaml` is held to the same rule - `subdir: ../<another repository>` passed the same wall with no link at
+  all, on Windows too: such a folder is not indexed, and not plugged. It is said, never silent: the index run that
+  meets such entries says one `cMeta warning:` line per repository (how many, why, the first one, where it leads),
+  lists them in `links_left_out` of its answer and keeps them with the repository's record, and the new `cx repo
+  links [<repo>]` shows them (under a scope: the repositories the call reads, without where a link leads). An
+  artifact whose folder or `_cmeta` is such a link is no artifact of that repository; one whose `_desc` is such a
+  link stays, without its description (`load_files` answers `left_out` in the place of `data`, the browse page
+  says it in the place of the description). Nothing is written or removed through such a link either: `update`, a
+  `_desc` change, `add`, `rm`, `mv`, `cp` (a copy no longer turns such a link into plain files of the copy), `cx
+  repo plug`, `cx config set`, the editor and the buttons of the pages refuse and name the path - a record of
+  the index whose category folder had become a link let `rm` remove a folder of another repository. A link that
+  stays inside its repository is followed as ever; a repository whose own folder is reached through a link is as it
+  was (real places are compared with real places). Two repositories are not walled - the two that are this
+  machine's own, which nobody pulls or pushes into: the engine's internal repository (an installer may link its
+  files into a store of its own) and the home's own, `local`, where a machine keeps a state or a cache of its own
+  on another disk through a link: such an artifact is indexed, read and written as ever. No command of the engine
+  makes a link, and the one way a link of another repository could get into the home's own - a move, which carries
+  a folder as it is - is refused for an artifact that holds a link leaving the repository it comes from, with the
+  link named (a copy leaves such links out). For every other repository there is no switch: to have what a link
+  names in a repository, put the files there or plug the place it leads to as a repository of its own. The file
+  search of the browse page listed no symbolic link before and lists none now; a junction is listed as it was,
+  unless it leaves its repository. An index that an engine from before this rule wrote may still name such folders as
+  artifacts, and a record is believed until its repository is indexed again: the index of the repositories carries
+  a mark of the rule from now on, and the first start that finds an index without it builds the index again,
+  whole, once (one `cMeta info:` line: "... indexing it again"; several processes that start at the same moment
+  wait for the one that builds). An older engine that indexes the same home afterwards writes the index without
+  the mark, and the next start of this one builds it again. One function answers the question for every reader -
+  `cmeta.utils.files.stays_in_repo` (with `is_link`, `kind_in_repo`, `listdir_in_repo`, `ignore_links_out`,
+  `links_out`; `Repos.wall`, `wall_of`, `stays_in_repo`) - at the cost of one `lstat` in the place of the `stat` a
+  reader made (none where a folder is listed); only a link is resolved. Not covered: a hard link, a file system
+  mounted inside a repository, an entry replaced by a link between the look and the read; the pages' bulk readers go
+  by the folders the index recorded and check the files they open. `repos.py`, `utils/files.py`, `category_api_v1.py`,
+  `core.py`, the categories `repo`, `utils`, `config`, `protection.key`, `cserver.browse`, `cserver.cref`,
+  `cserver.projects`, `cserver.cmeta.configs`, `app/cserver/`; 63 tests (`test_utils_files_stays_in_repo.py`,
+  `test_integration_links_wall.py`, `test_cserver_browse_links.py`), with symbolic links on Linux and macOS, with
+  junctions and - where the account may make them - symbolic links on Windows.
 - **A file sealed for keys opens into memory, and by itself for a machine's own key: `cx protection open`.** A
   secret that a server needs - the password of a mailbox - was a plain file wherever it was copied, because a
   server has no console to type a passphrase at, and `decode` writes a file. `cx protection open <sealed file>`

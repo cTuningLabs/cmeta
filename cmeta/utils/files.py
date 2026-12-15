@@ -146,6 +146,278 @@ def is_path_within(
     return common == base
 
 ##########################################################################################
+# The wall of a repository: a link is not followed out of it
+#
+# A repository whose content somebody else writes - a clone that is pulled, a repository people push into - can
+# hold links: a symbolic link, on Windows also a junction or a mounted volume (the reparse points that stand for
+# another place). Followed, a link makes what lies elsewhere a part of the repository it is in: a folder link to an
+# artifact of another repository made that artifact a record of this one - with this one's label, readers and
+# scope - and a meta file that is a link gave the content of any file that parses back as an artifact's meta or
+# description (2026-12-15). The scope of a call (clearance, allow_repos, hide_repos, write_repos) is the wall
+# between repositories, and a link walked through it.
+#
+# The rule: what the engine reads to describe an artifact, and what it hands out or writes by a path inside a
+# repository, is not followed through a link whose real place lies outside the real place of that repository. A
+# link that stays inside its repository is followed as before. Real places are compared with real places: a
+# repository whose own folder is reached through a link (a home on another drive, /tmp on macOS) is as it was.
+# The engine's own repository is not walled (its callers pass None): it is the engine's code, laid out by whatever
+# installed the engine - an installer may link every file of a package into a store of its own. The home's own
+# repository (the folder `local` of the home) is not walled either: it is written by this machine alone - the
+# engine and the owner of the machine -, nobody pulls it or pushes into it, and a machine keeps a state or a cache
+# of its own on another disk through a link (Repos.wall). No command of the engine makes a link; the one way a
+# link of another repository could get there is a move of an artifact (`links_out`).
+#
+# The cost: an entry that is no link costs one lstat (none when the caller has its os.DirEntry or its stat); only
+# a link is resolved. Not covered: a hard link (it has no other place to compare), a file system mounted inside a
+# repository, and an entry replaced by a link between the look and the read.
+
+LINK_LEAVES = 'a link that leaves its repository: not followed'   # what a reader says of an entry it did not read
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_REPARSE_TAG_NAME_SURROGATE = 0x20000000   # in a reparse tag: the entry stands for another place (a link, a junction, a mounted volume)
+
+def is_link(
+    path: str = None,  # The path of the entry: looked at with one lstat, unless
+    entry = None,  # its os.DirEntry (from os.scandir) or
+    st = None,  # its os.lstat result is given.
+):
+    """
+        Whether an entry is a link: a symbolic link, or - on Windows - a junction or another reparse point that
+        stands for another place (a mounted volume). A cloud placeholder or a deduplicated file is the file
+        itself, no link. An entry that is not there is no link.
+
+        Args:
+            path (str | None): The path of the entry.
+            entry: Its os.DirEntry, when the caller lists its folder: no call of the system is made.
+            st: Its os.lstat result, when the caller has it.
+
+        Returns:
+            bool: True for a link.
+    """
+    try:
+        if st is None:
+            if entry is not None:
+                if entry.is_symlink():
+                    return True
+                if os.name != 'nt':
+                    return False
+                st = entry.stat(follow_symlinks=False)      # (what the listing gave: no call of the system)
+            else:
+                st = os.lstat(path)
+    except OSError:
+        return False
+
+    if stat.S_ISLNK(st.st_mode):
+        return True
+
+    return bool(getattr(st, 'st_file_attributes', 0) & _FILE_ATTRIBUTE_REPARSE_POINT) and \
+           bool(getattr(st, 'st_reparse_tag', 0) & _REPARSE_TAG_NAME_SURROGATE)
+
+def _real_place(
+    path: str,  # A path.
+):
+    """The real place of a path - every link on its way resolved - in the form two such places are compared in."""
+    return os.path.normcase(_from_extended_path(os.path.realpath(path)))
+
+def _real_place_within(
+    repo_path: str,  # The folder of a repository.
+    path: str,  # A path.
+):
+    """Whether the real place of a path is the real place of the repository's folder or lies inside it."""
+    real_repo = _real_place(repo_path)
+    real = _real_place(path)
+
+    return real == real_repo or real.startswith(real_repo.rstrip(os.sep) + os.sep)
+
+def stays_in_repo(
+    repo_path: str,  # The folder of the repository as it is registered (where its _cmr.yaml is); None: no wall (the engine's own repository).
+    path: str,  # A file or a folder of it, as the engine joins it: <repo_path>/<category>/.../<name>.
+    entry = None,  # The os.DirEntry of `path`, when the caller lists its folder: only that entry is looked at, for free.
+    st = None,  # The os.lstat result of `path`, when the caller has it: only that entry is looked at.
+    below: str = None,  # A folder on the way that the caller has asked about already: only what lies below it is looked at.
+):
+    """
+        Does this path stay in this repository?
+
+        It does not when one of the folders from the repository's own down to the path, or the path itself, is a
+        link (see `is_link`) whose real place lies outside the real place of the repository - or when its name
+        leaves the repository (`..`, another drive). A link that stays inside the repository, an entry that is no
+        link and an entry that is not there all stay. The repository's own folder may be reached through a link:
+        real places are compared.
+
+        Every reader of the engine that walks a repository or opens a file by a path inside one asks here before
+        it follows the path (see "The wall of a repository" above).
+
+        Args:
+            repo_path (str | None): The folder of the repository; None: no wall, the answer is True.
+            path (str): The file or folder.
+            entry: The os.DirEntry of `path` (a scan that comes down folder by folder): the entry alone, no lstat.
+            st: The os.lstat result of `path`: the entry alone, no further lstat.
+            below (str | None): A folder between the repository and the path that was asked about already.
+
+        Returns:
+            bool: False when the path leaves the repository.
+    """
+    if repo_path is None:
+        return True
+
+    if entry is not None or st is not None:
+        return not is_link(path, entry, st) or _real_place_within(repo_path, path)
+
+    # Every folder on the way down, then the path itself
+    start = repo_path if below is None else below
+
+    try:
+        rel = os.path.relpath(path, start)
+    except ValueError:
+        return False        # (another drive)
+
+    names = [name for name in rel.split(os.sep) if name not in ('', '.')]
+
+    if '..' in names:
+        return False
+
+    current = start
+    for name in names:
+        current = os.path.join(current, name)
+
+        if is_link(current) and not _real_place_within(repo_path, current):
+            return False
+
+    return True
+
+def kind_in_repo(
+    repo_path: str,  # The folder of the repository (None: no wall).
+    path: str,  # An entry of it whose folder the caller has asked about (or listed).
+    entry = None,  # The os.DirEntry of `path`, when the caller lists its folder.
+):
+    """
+        What an entry of a repository is, never followed out of it: 'file', 'dir', '' (not there, or neither) - or
+        'out', a link that leaves the repository (`stays_in_repo`). The form of the question for a scan: one
+        lstat in the place of the os.path.isfile or os.path.isdir it had (none with `entry`); a link that stays
+        inside is followed, as os.path.isfile and os.path.isdir follow it.
+
+        Args:
+            repo_path (str | None): The folder of the repository; None: no wall ('out' is never answered).
+            path (str): The entry.
+            entry: Its os.DirEntry, when the caller lists its folder.
+
+        Returns:
+            str: 'file', 'dir', 'out' or ''.
+    """
+    try:
+        if entry is not None:
+            if not is_link(entry=entry):
+                return 'dir' if entry.is_dir(follow_symlinks=False) else 'file' if entry.is_file(follow_symlinks=False) else ''
+        else:
+            st = os.lstat(path)
+
+            if not is_link(st=st):
+                return 'dir' if stat.S_ISDIR(st.st_mode) else 'file' if stat.S_ISREG(st.st_mode) else ''
+    except OSError:
+        return ''
+
+    if repo_path is not None and not _real_place_within(repo_path, path):
+        return 'out'
+
+    return 'dir' if os.path.isdir(path) else 'file' if os.path.isfile(path) else ''
+
+def listdir_in_repo(
+    repo_path: str,  # The folder of the repository (None: no wall).
+    path: str,  # A folder of it that the caller has asked about.
+):
+    """
+        The names in a folder of a repository, as os.listdir gives them, without the entries that are links
+        leaving the repository - those apart, for the caller to say.
+
+        Args:
+            repo_path (str | None): The folder of the repository; None: no wall.
+            path (str): The folder to list.
+
+        Returns:
+            tuple: (the names, the names of the links that leave the repository).
+
+        Raises:
+            OSError: The folder cannot be listed (as os.listdir).
+    """
+    if repo_path is None:
+        return os.listdir(path), []
+
+    names, out = [], []
+
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if stays_in_repo(repo_path, entry.path, entry = entry):
+                names.append(entry.name)
+            else:
+                out.append(entry.name)
+
+    return names, out
+
+def ignore_links_out(
+    repo_path: str,  # The folder of the repository a tree is copied from (None: no wall).
+    left: list = None,  # Collects the paths that were left out, when given.
+):
+    """
+        The `ignore` of shutil.copytree that leaves out of a copy the entries that are links leaving the
+        repository: a copy that follows them would turn what lies elsewhere into plain files of the copy.
+
+        Args:
+            repo_path (str | None): The folder of the repository the tree is in.
+            left (list | None): Collects the paths left out.
+
+        Returns:
+            callable: ignore(folder, names) -> the names to leave out.
+    """
+    def ignore(folder, names):
+        out = [name for name in names if not stays_in_repo(repo_path, os.path.join(folder, name), below = folder)]
+
+        if left is not None:
+            left.extend(os.path.join(folder, name) for name in out)
+
+        return out
+
+    return ignore
+
+def links_out(
+    repo_path: str,  # The folder of the repository a folder is in (None: no wall).
+    folder: str,  # A folder of it - an artifact.
+):
+    """
+        The entries under a folder of a repository, at any depth, that are links leaving the repository (see
+        `stays_in_repo`). A link is never entered. Asked before a folder is moved as it is - a rename carries its
+        links - into a repository that is not walled, where such a link would be followed.
+
+        Args:
+            repo_path (str | None): The folder of the repository; None: no wall, nothing leaves.
+            folder (str): The folder to look into.
+
+        Returns:
+            list: The paths of the links that leave the repository, sorted.
+    """
+    if repo_path is None:
+        return []
+
+    out = []
+    folders = [folder]
+
+    while folders:
+        current = folders.pop()
+
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if is_link(entry=entry):
+                        if not _real_place_within(repo_path, entry.path):
+                            out.append(entry.path)
+                    elif entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+        except OSError:
+            continue
+
+    return sorted(out)
+
+##########################################################################################
 # The path lock
 #
 # One exclusive lock per path for processes and threads alike, through the sidecar file `<path>.lock`:
@@ -3880,6 +4152,7 @@ def load_files(
     fail_on_error = False,  # Value for fail on error.
     logger = None,  # Value for logger.
     timeout = 1,  # Timeout value in seconds.
+    repo_path = None,  # The folder of the repository the directory is in: a file reached through a link that leaves it is not read.
 ):
     """
         Load selected files from a directory using safe readers.
@@ -3890,6 +4163,9 @@ def load_files(
             fail_on_error: Value for fail on error.
             logger: Value for logger.
             timeout: Timeout value in seconds.
+            repo_path: The folder of the repository the directory (an artifact's) is in. With it, a file that
+                is a link leaving the repository - or that lies behind such a link - is not read: its entry
+                says 'left_out' in the place of 'data' (see `stays_in_repo`). None: no such check, as before.
         Returns:
             dict: Operation result.
         Raises:
@@ -3897,6 +4173,9 @@ def load_files(
     """
 
     loaded_files = {}
+
+    # The folder itself (an artifact's, by a record of the index that may be older than the folder): asked once
+    folder_stays = repo_path is None or stays_in_repo(repo_path, path)
 
     # A command line gives a word as text: --load_files=_desc was read letter by letter ('_', 'd', 'e', ...) and loaded
     # nothing (2026-11-26). Text is ONE file name, whole - a name may hold a comma or a ";", so nothing is split here;
@@ -3926,7 +4205,16 @@ def load_files(
                 file_path = yaml_path
         
         loaded_files[filename] = {'path': file_path}
-        
+
+        # A link out of the repository is not followed: the file is not read, and its entry says so
+        if not folder_stays or not stays_in_repo(repo_path, file_path, below = path):
+            loaded_files[filename]['left_out'] = LINK_LEAVES
+
+            if logger is not None:
+                logger.warning(f'{file_path} is {LINK_LEAVES}')
+
+            continue
+
         if os.path.isfile(file_path):
             r = safe_read_file(file_path, fail_on_error = fail_on_error, logger = logger, timeout = timeout)
             if r['return']>0: return r

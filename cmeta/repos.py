@@ -234,6 +234,35 @@ INDEX_LOCK_NOTICE_SECONDS = 3
 # longer shows it from then on as --verbose does, the lines of its first seconds first (see _IndexProgress)
 INDEX_PROGRESS_AFTER_SECONDS = 3
 
+# A link is not followed out of the repository it is in (utils.files.stays_in_repo). What a run of the index left
+# out for that reason is said in one line per repository and kept with the repository's record in the index of the
+# repositories, under a key of its own that no code from before reads: {'count': <how many>, 'entries': [{'path':
+# <the link>, 'what': <what it is there>, 'to': <its real place>, 'category': <for an entry among the artifacts of
+# a category>}]} - the first LINKS_KEPT of them (a repository full of links must not fill the index that every
+# process loads). "cx repo links" lists them.
+KEY_LINKS_LEFT_OUT = 'links_left_out'
+LINKS_KEPT = 100
+
+# The mark of the wall in the index of the repositories - a key at its top that no code from before reads. Every
+# index that a walled engine built whole carries it. An index without it was last written by an engine that followed
+# links out of a repository: it may name, as artifacts of a repository, folders that a link brought there, and a
+# record is believed until its repository is indexed again. The first start that finds no mark builds the index
+# again, whole, once (Repos.init); an older engine that indexes the same home afterwards writes the index without
+# the mark, and the next start of a walled one builds it again. A later change of the rule that the records of
+# before must not survive raises the number.
+KEY_INDEX_WALL = 'links_wall'
+INDEX_WALL = 1
+
+LINK_DESCRIPTOR = 'the descriptor of the repository'
+LINK_SUBDIR = 'the folder of its content (the subdir of its descriptor: by its name or through a link)'
+LINK_CATEGORIES = 'the folder of its categories'
+LINK_CATEGORY = 'the folder of a category'
+LINK_CATEGORY_META = 'the meta file of a category'
+LINK_ARTIFACTS = 'the folder of the artifacts of a category'
+LINK_SHARD = 'a shard folder'
+LINK_ARTIFACT = 'the folder of an artifact'
+LINK_META = 'the meta file of an artifact'
+
 
 class _IndexProgress:
     """
@@ -621,7 +650,15 @@ class Repos:
         filename = os.path.join(path, self.cfg['repo_meta_desc'])
 
         try:
-            st = os.stat(filename)
+            st = os.lstat(filename)
+
+            # (a descriptor that became a link since the index read it is followed inside its repository only:
+            # one that leaves it is another file's content and says nothing of this repository - the index is asked)
+            if utils.files.is_link(st = st):
+                if not utils.files.stays_in_repo(self.wall(path), filename, st = st):
+                    return from_index
+
+                st = os.stat(filename)
         except OSError:
             return from_index
 
@@ -998,6 +1035,26 @@ class Repos:
             if r['return']>0: return r
             self._soft_lock_registered = True
 
+            # The index was last written by an engine from before the wall for links (KEY_INDEX_WALL): it is built
+            # again, whole, once - a record of a folder that a link brought into a repository must not be answered
+            # by the engine that no longer follows such a link. The rebuild reads this engine's internal repository
+            # too, so the two cases below are looked at again after it
+            if r.get('before_the_wall'):
+                utils.common.console_line('this home was indexed by an engine that followed links out of a repository '
+                                          '(a link is not followed out of the repository it is in): indexing it again, whole, once',
+                                          'info', logger=self.logger, con=con)
+                rr = self._index_behind_the_wall(verbose)
+                if rr['return']>0:
+                    # (a home this process cannot write: it goes on as before, "cx --reindex" heals it)
+                    utils.common.console_line(f'could not index this home again: {rr.get("error", "")} - until "cx --reindex" its index may '
+                                              f'name, as artifacts of a repository, folders that a link brought there',
+                                              'warning', logger=self.logger, con=con)
+                else:
+                    self._say_not_indexed(rr, con)
+
+                    r = self._register_soft_lock_repos()
+                    if r['return']>0: return r
+
             # The internal repository the index names is gone: the home was indexed by an installation of the engine
             # that is not there any more (a tool reinstalled onto another Python, a virtual environment made again).
             # Its records named files that are gone ("cx app find cserver" answered a folder that is not there) until
@@ -1047,6 +1104,92 @@ class Repos:
             # (logged by the run already)
             utils.common.console_line(d['why'], 'warning', logger=None, con=con)
 
+        # ... and what it left out because it is a link that leaves its repository, one line per repository
+        for d in r.get('links_left_out') or []:
+            if not d.get('unreachable'):
+                utils.common.console_line(self.links_left_out_line(d), 'warning', logger=None, con=con)
+
+    def _index_behind_the_wall(
+        self,
+        verbose = False,  # If True, enable verbose output.
+    ):
+        """
+            The full rebuild of an index that an engine from before the wall for links wrote (see KEY_INDEX_WALL),
+            under the index lock: several processes that start at once on such a home - a script, the workers of a
+            server - wait for the first one and then find the mark; only that one builds.
+
+            Returns:
+                dict: the answer of the rebuild ('duplicates', 'not_indexed', 'links_left_out') - or {'return': 0}
+                      alone when another process built it meanwhile; 'return' > 0 and 'error' when it cannot be built.
+        """
+        index_repo_file = os.path.join(self.index_path, 'repo' + self.index_extension)
+
+        what = 'the rebuild of an index from before the wall for links'
+        note = f'{what} by pid {os.getpid()} on {utils.files._lock_host_name()} since {time.strftime("%Y-%m-%d %H:%M:%S")}'
+
+        r = self._lock_index(what, note=note)
+        if r['return']>0: return r
+        index_lock = r['lock']
+        try:
+            before = self._read_index_file(index_repo_file)
+            if before is not None and before.get(KEY_INDEX_WALL) == INDEX_WALL:
+                return {'return':0}
+
+            return self._index_full(con=False, verbose=verbose)
+        finally:
+            index_lock.release()
+
+    @staticmethod
+    def links_left_out_line(
+        d,  # What a run of the index left out of one repository: {'repo', 'repo_path', 'count', 'entries'}.
+    ):
+        """
+            The one line a run of the index says of a repository that holds links leaving it: how many entries
+            were left out, why, the first of them, and the command that lists them.
+        """
+        count = d.get('count', 0)
+        first = (d.get('entries') or [{}])[0]
+
+        return (f'repository "{d.get("repo", "")}" ({d.get("repo_path", "")}): {count} entr{"y" if count == 1 else "ies"} left out - '
+                f'a link is not followed out of the repository it is in (the first: "{first.get("path", "")}", '
+                f'{first.get("what", "")}, leads to "{first.get("to", "")}"). "cx repo links {d.get("repo", "")}" lists them')
+
+    def links_left_out_in_index(
+        self,
+        repos = None,  # The UIDs of the repositories to list (None: all of them).
+    ):
+        """
+            What the last run of the index left out of each repository because it is a link that leaves it, from
+            the index of the repositories alone (no scan): see KEY_LINKS_LEFT_OUT.
+
+            Returns:
+                dict: {'return': 0, 'links_left_out': [{'repo', 'repo_uid', 'repo_path', 'count', 'entries'}]},
+                      the repositories in the order of their names.
+        """
+        out = []
+
+        r = self.find_in_index('repo', self.cfg['category_repo_uid'], scope = False)
+        if r['return']>0 and r['return']!=16: return r
+
+        for record in r.get('artifacts') or []:
+            parts = record.get('cmeta_ref_parts') or {}
+            kept = record.get(KEY_LINKS_LEFT_OUT)
+
+            if not isinstance(kept, dict) or not kept.get('entries'):
+                continue
+
+            if repos is not None and parts.get('artifact_uid') not in repos:
+                continue
+
+            out.append({'repo': parts.get('artifact_alias') or parts.get('artifact_uid', ''), 'repo_uid': parts.get('artifact_uid', ''),
+                        'repo_path': record.get('path', ''), 'count': kept.get('count', len(kept['entries'])),
+                        'entries': list(kept['entries'])})
+
+        out.sort(key = lambda d: str(d['repo']).lower())
+
+        return {'return':0, 'links_left_out':out}
+
+
     ###################################################################################################
     def _this_internal_repo_path(self):
         """
@@ -1064,15 +1207,151 @@ class Repos:
         return os.path.normcase(os.path.normpath(path1)) == os.path.normcase(os.path.normpath(path2))
 
     ###################################################################################################
+    # The wall of a repository (utils.files.stays_in_repo): a link is not followed out of the repository it is in
+
+    def wall(
+        self,
+        repo_path,  # The registered folder of a repository (where its _cmr.yaml is).
+    ):
+        """
+            The folder the entries of a repository must stay in - what `utils.files.stays_in_repo` and
+            `kind_in_repo` take as their `repo_path`: the repository's own folder, or None (no wall) for the two
+            repositories that are this machine's own and that nobody else writes. The engine's internal
+            repository is the engine's code (an installer may link each of its files into a store of its own).
+            The home's own repository - the folder `local` of the home, known by its folder as in `own_repo` -
+            is written by the engine and by the owner of the machine, never by a pull or a push: a link in it
+            is the machine's own (a state or a cache kept on another disk), and it is followed as ever.
+        """
+        if not repo_path:
+            return None
+
+        if self._same_path(repo_path, self._this_internal_repo_path()) or \
+           self._same_path(repo_path, os.path.join(self.home_path, 'local')):
+            return None
+
+        return repo_path
+
+    def wall_of(
+        self,
+        cmeta_ref_parts = None,  # The cmeta_ref_parts of an artifact (its repo_uid, else its repo_alias), or None.
+        path = None,  # A path inside a repository, when the parts name none: the deepest registered repository that holds it.
+    ):
+        """
+            The wall (see `wall`) of the repository an artifact is in: the repository its record names by UID
+            (else by alias); for a path alone, the deepest registered repository that holds it - the lookup of "."
+            on a command line. None when there is no wall: the engine's own repository, or no registered
+            repository found.
+
+            Args:
+                cmeta_ref_parts (dict | None): The parts of an index record.
+                path (str | None): A path inside a repository.
+            Returns:
+                str or None: The folder of the repository, or None.
+        """
+        index_file = os.path.join(self.index_path, 'repo' + self.index_extension)
+
+        r = utils.files.safe_read_file_via_cache(index_file, cache=self.file_cache, fail_on_error=False, logger=self.logger)
+        index = r.get('data') if r.get('return', 1) == 0 and isinstance(r.get('data'), dict) else {}
+        records = index.get(self.KEY_INDEX_UIDS) or {}
+
+        record = None
+        parts = cmeta_ref_parts or {}
+
+        uid = parts.get('repo_uid')
+        if uid:
+            record = records.get(uid)
+        elif parts.get('repo_alias'):
+            uids = (index.get(self.KEY_INDEX_LOWERCASE_ALIASES) or {}).get(str(parts['repo_alias']).lower()) or []
+            record = records.get(uids[0]) if len(uids) == 1 else None
+
+        if record is None and path:
+            best = ''
+            for candidate in records.values():
+                repo_path = candidate.get('path') or ''
+                if repo_path and len(repo_path) > len(best) and utils.files.is_path_within(repo_path, path):
+                    record, best = candidate, repo_path
+
+        return self.wall(record.get('path')) if record is not None else None
+
+    def stays_in_repo(
+        self,
+        path,  # A file or a folder of an artifact, as the engine joins it.
+        cmeta_ref_parts = None,  # The cmeta_ref_parts of the artifact (its repository), or None: the repository is found by the path.
+        below = None,  # A folder on the way that was asked about already.
+    ):
+        """
+            Does this path stay in its repository (`utils.files.stays_in_repo` with the wall of `wall_of`)? For a
+            reader that has the record of an artifact, or its path alone: every folder from the repository down
+            to the path, and the path itself, is looked at - a record of the index may be older than the folder.
+
+            Returns:
+                bool: False when the path leaves its repository through a link.
+        """
+        return utils.files.stays_in_repo(self.wall_of(cmeta_ref_parts, path), path, below = below)
+
+    def _meta_file_in(
+        self,
+        wall,  # The wall of the repository (`wall`).
+        folder,  # The folder of an artifact, a category or a repository, which the caller has asked about.
+        base,  # The name of the meta file without its extension (_cmeta).
+        out = None,  # Collects the meta files that are links leaving the repository, when given.
+    ):
+        """
+            The meta file of a folder - <base>.yaml, else <base>.json, as the index takes them - or None. A meta
+            file that is a link leaving the repository is not one (it is another file's content): it is handed to
+            `out`, and the other format is looked for. One lstat for each name looked at.
+        """
+        for ext in ('.yaml', '.json'):
+            meta_file = os.path.join(folder, base + ext)
+            kind = utils.files.kind_in_repo(wall, meta_file)
+
+            if kind == 'file':
+                return meta_file
+
+            if kind == 'out' and out is not None:
+                out.append(meta_file)
+
+        return None
+
+    @staticmethod
+    def _link_left_out(
+        path,  # The link.
+        what,  # What it is in its repository (LINK_KINDS).
+        category = None,  # For an entry of the artifacts of a category: that category (its folder name).
+    ):
+        """One entry a run of the index left out because it is a link that leaves its repository."""
+        entry = {'path': path, 'what': what, 'to': os.path.realpath(path)}
+
+        if category is not None:
+            entry['category'] = category
+
+        return entry
+
+
+    ###################################################################################################
     def _uid_in_folder(
         self,
         path,  # The folder of an artifact.
+        cmeta_ref_parts = None,  # The parts of its record (its repository), or None: the repository is found by the path.
+        wall_of = None,  # In a run of the index: record parts -> the wall of their repository as that run knows it (None: `wall_of`, from the index).
     ):
-        """The UID that the meta file of a folder names, or None (no folder, no meta file, no valid UID)."""
+        """
+            The UID that the meta file of a folder names, or None (no folder, no meta file, no valid UID - or a
+            folder or a meta file reached through a link that leaves its repository: it is not the artifact's).
+        """
         if not path or not os.path.isdir(path):
             return None
 
-        r = utils.files.safe_read_yaml_or_json(os.path.join(path, self.cfg['meta_filename_base']), fail_on_error=False, logger=self.logger)
+        wall = self.wall_of(cmeta_ref_parts, path) if wall_of is None else wall_of(cmeta_ref_parts)
+
+        if not utils.files.stays_in_repo(wall, path):
+            return None
+
+        meta_file = self._meta_file_in(wall, path, self.cfg['meta_filename_base'])
+        if meta_file is None:
+            return None
+
+        r = utils.files.safe_read_file(meta_file, fail_on_error=False, logger=self.logger)
         if r['return']>0 or not isinstance(r.get('data'), dict):
             return None
 
@@ -1138,7 +1417,7 @@ class Repos:
             for key in (self.KEY_INDEX_LEFT_OUT, self.KEY_INDEX_LEFT_OUT_CATEGORIES):
                 for uid, records in sorted((index.get(key) or {}).items()):
                     kept = (index.get(self.KEY_INDEX_UIDS) or {}).get(uid)
-                    left_out = [x for x in records if self._uid_in_folder(x.get('path', '')) == uid]
+                    left_out = [x for x in records if self._uid_in_folder(x.get('path', ''), x.get('cmeta_ref_parts')) == uid]
 
                     if kept is not None and len(left_out) > 0:
                         out.append({'category': name[:-len(self.index_extension)], 'uid': uid, 'kept': kept, 'left_out': left_out})
@@ -1167,6 +1446,7 @@ class Repos:
         self,
         index_data,  # The index of a category, changed in place.
         uid,  # A UID whose record has just left it.
+        wall_of = None,  # In a run of the index: record parts -> the wall of their repository (see `_uid_in_folder`).
     ):
         """
             The record of a UID left the index of a category - its folder was deleted, its repository was unplugged
@@ -1185,7 +1465,7 @@ class Repos:
         while promoted is None and len(records) > 0:
             record = records.pop(0)
 
-            if self._uid_in_folder(record.get('path', '')) == uid:
+            if self._uid_in_folder(record.get('path', ''), record.get('cmeta_ref_parts'), wall_of) == uid:
                 promoted = record
 
         if promoted is None:
@@ -1272,7 +1552,8 @@ class Repos:
             Returns 'internal_repo_gone': the internal repository the index names when it is another one than
             this engine's and is not there any more, and 'internal_repo_stale': (path, the version indexed, the
             version there) when it is this engine's folder holding another release than the index read - the
-            engine upgraded in place (see `init`).
+            engine upgraded in place (see `init`); 'before_the_wall': the index does not carry the mark of the
+            wall for links (KEY_INDEX_WALL) - an engine from before it wrote it last.
         """
         index_repo_file = os.path.join(self.index_path, 'repo' + self.index_extension)
         if not os.path.isfile(index_repo_file):
@@ -1307,7 +1588,8 @@ class Repos:
                     if there and there != indexed:
                         internal_repo_stale = (path, indexed, there)
 
-        return {'return':0, 'internal_repo_gone': internal_repo_gone, 'internal_repo_stale': internal_repo_stale}
+        return {'return':0, 'internal_repo_gone': internal_repo_gone, 'internal_repo_stale': internal_repo_stale,
+                'before_the_wall': r['data'].get(KEY_INDEX_WALL) != INDEX_WALL}
 
     ###################################################################################################
     def add_to_index(
@@ -1757,7 +2039,7 @@ class Repos:
                 left_out = (index.get(self.KEY_INDEX_LEFT_OUT) or {}).get(artifact_uid)
 
                 if left_out:
-                    others = [x.get('path', '') for x in left_out if self._uid_in_folder(x.get('path', '')) == artifact_uid]
+                    others = [x.get('path', '') for x in left_out if self._uid_in_folder(x.get('path', ''), x.get('cmeta_ref_parts')) == artifact_uid]
 
                     if others and self.duplicate_uids_mode() == 'error':
                         record = index[self.KEY_INDEX_UIDS][artifact_uid]
@@ -1809,7 +2091,9 @@ class Repos:
                 verbose: With con, the progress at once.
             Returns:
                 dict: {'return': 0, 'artifacts': [...], 'not_indexed': [the folders left out because a name
-                      in their meta file is not text: {'category', 'path', 'file', 'why'}]} or error
+                      in their meta file is not text: {'category', 'path', 'file', 'why'}], 'links_left_out':
+                      [the entries left out because they are links that leave their repository: {'path',
+                      'what', 'to', 'category'}]} or error
 
             Raises:
                 Exception: Propagated runtime errors, if any.
@@ -1840,12 +2124,23 @@ class Repos:
         # (the folders left out because a name in their meta file is not text: see _find_artifacts)
         not_indexed = []
 
+        # (the entries left out because they are links that leave their repository: see _find_artifacts)
+        links_left_out = []
+
         for repo_artifact in repo_artifacts:
             repo_meta = repo_artifact['cmeta']
             repo_path = repo_artifact['path']
 
             # Take into account subdir if exists
             full_repo_path = _get_full_path(repo_path, repo_meta)
+
+            # A link is not followed out of the repository it is in (utils.files.stays_in_repo): the folder of its
+            # content first, then what _find_artifacts meets
+            wall = self.wall(repo_path)
+
+            if full_repo_path != repo_path and not utils.files.stays_in_repo(wall, full_repo_path):
+                links_left_out.append(self._link_left_out(full_repo_path, LINK_SUBDIR))
+                continue
 
             repo_cmeta_ref_parts = repo_artifact['cmeta_ref_parts']
 
@@ -1869,10 +2164,12 @@ class Repos:
                 # Look for artifacts
                 r = self._find_artifacts(repo_meta, repo_alias, repo_uid, category_meta, category_alias, category_uid, path_to_category, 
                                          False, False, None, 0, 
-                                         artifact_alias = artifact_alias, artifact_uid = artifact_uid, progress = progress)
+                                         artifact_alias = artifact_alias, artifact_uid = artifact_uid, progress = progress,
+                                         wall = wall)
                 if r['return'] >0: return r
 
                 not_indexed.extend(r.get('not_indexed', []))
+                links_left_out.extend(r.get('links_left_out', []))
 
                 for a in r['artifacts']:
                     # an artifact's own label above the clearance of the call
@@ -1884,7 +2181,7 @@ class Repos:
 
                     artifacts.append(a)
 
-        return {'return': 0, 'artifacts': artifacts, 'not_indexed': not_indexed}
+        return {'return': 0, 'artifacts': artifacts, 'not_indexed': not_indexed, 'links_left_out': links_left_out}
 
     ###################################################################################################
     def find(
@@ -2514,6 +2811,11 @@ class Repos:
         repos_config_lock = r['file_lock']
 
         paths_to_repos = {}           # the repositories indexed by this run
+        walls = {}                    # path -> the folder the entries of that repository must stay in (see `wall`)
+        links_out = {}                # path -> what this run left out of that repository because it is a link that
+                                      # leaves it (see KEY_LINKS_LEFT_OUT)
+        content_out = set()           # the repositories whose whole content is left out (a subdir that leaves them)
+        scanned = {}                  # path -> the categories whose artifacts this run read in that repository
         repos_to_write = {}           # what repos.json lists after it: those, and - in their places - the registered
                                       # repositories that cannot be reached now
         unreachable = {}              # path -> why
@@ -2537,7 +2839,18 @@ class Repos:
 
             why_not = ''
 
-            if not os.path.isfile(path_to_repo_desc):
+            # The wall of this repository (None for the engine's own and the home's own, see `wall`). A descriptor
+            # that is a link out of its repository is the content of another file - another repository's
+            # descriptor, any file that reads as one: it is not read, and the repository is left out as one that
+            # cannot be reached (said below, with the others)
+            walls[path] = self.wall(path)
+
+            if utils.files.kind_in_repo(walls[path], path_to_repo_desc) == 'out':
+                why_not = ('its ' + self.cfg['repo_meta_desc'] + ' is a link that leaves the repository - a link is not followed '
+                           'out of the repository it is in')
+                links_out[path] = [self._link_left_out(path_to_repo_desc, LINK_DESCRIPTOR)]
+
+            elif not os.path.isfile(path_to_repo_desc):
                 if extra_meta.get('keep') and 'keep_repo_meta' in local_meta:
                     repo_meta = local_meta['keep_repo_meta']
 
@@ -2665,7 +2978,14 @@ class Repos:
             full_path = _get_full_path(path, repo_meta)
                   
             progress.say(f'  Analyzing repository in {full_path} ...')
-                
+
+            # The folder of its content (the `subdir` of its descriptor) is a folder of the repository: one that
+            # leaves it - by its name ("..", a full path elsewhere) or through a link - would make another place
+            # the content of this repository. Nothing of it is indexed then; the repository stays listed
+            if full_path != path and not utils.files.stays_in_repo(walls[path], full_path):
+                content_out.add(path)
+                links_out.setdefault(path, []).append(self._link_left_out(full_path, LINK_SUBDIR))
+
             artifact_name = repo_meta['artifact']
 
             r = utils.names.parse_cmeta_name(artifact_name)
@@ -2808,37 +3128,46 @@ class Repos:
             repo_full_path = _get_full_path(path, repo_meta)
             category_full_path = os.path.join(repo_full_path, 'category')
 
-            if os.path.isdir(category_full_path):
+            # (a link is not followed out of the repository it is in: its content, then the folder of its
+            # categories, each category's folder and its meta file - see utils.files.stays_in_repo)
+            wall = walls[path]
+
+            if path in content_out:
+                continue
+
+            kind = utils.files.kind_in_repo(wall, category_full_path)
+
+            if kind == 'out':
+                links_out.setdefault(path, []).append(self._link_left_out(category_full_path, LINK_CATEGORIES))
+
+            if kind == 'dir':
                 progress.say(f'  Processing categories in {category_full_path} ...')
 
-                category_dirs = os.listdir(category_full_path)
+                category_dirs, links = utils.files.listdir_in_repo(wall, category_full_path)
+
+                for category in sorted(links):
+                    links_out.setdefault(path, []).append(self._link_left_out(os.path.join(category_full_path, category), LINK_CATEGORY))
 
                 for category in sorted(category_dirs):
-                    category_meta_desc_file_json = os.path.join(category_full_path, category, self.cfg['meta_filename_base'] + '.json')
-                    category_meta_desc_file_yaml = os.path.join(category_full_path, category, self.cfg['meta_filename_base'] + '.yaml')
+                    category_path = os.path.join(category_full_path, category)
 
                     category_meta = {}
-                    
-                    if os.path.isfile(category_meta_desc_file_yaml):
-                        r = utils.files.safe_read_file(category_meta_desc_file_yaml, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
-                        if r['return']==0: 
-                            category_meta = r['data']
-                    elif os.path.isfile(category_meta_desc_file_json):
-                        r = utils.files.safe_read_file(category_meta_desc_file_json, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
-                        if r['return']==0: 
-                            category_meta = r['data']
-                    else:
-                        # Checking older format
-                        category_meta_desc_file_json = os.path.join(category_full_path, category, '_cm.json')
-                        category_meta_desc_file_yaml = os.path.join(category_full_path, category, '_cm.yaml')
 
-                        if os.path.isfile(category_meta_desc_file_yaml):
-                            r = utils.files.safe_read_file(category_meta_desc_file_yaml, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
-                            if r['return']==0: 
-                                category_meta = r['data']
-                        elif os.path.isfile(category_meta_desc_file_json):
-                            r = utils.files.safe_read_file(category_meta_desc_file_json, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
-                            if r['return']==0: 
+                    links = []
+                    category_meta_file = self._meta_file_in(wall, category_path, self.cfg['meta_filename_base'], links)
+
+                    if category_meta_file is not None:
+                        r = utils.files.safe_read_file(category_meta_file, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
+                        if r['return']==0:
+                            category_meta = r['data']
+                    elif len(links) == 0:
+                        # Checking older format (never beside a meta file that was left out as a link: the new
+                        # format would be written through that link)
+                        category_meta_file = self._meta_file_in(wall, category_path, '_cm', links)
+
+                        if category_meta_file is not None:
+                            r = utils.files.safe_read_file(category_meta_file, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
+                            if r['return']==0:
                                 category_meta = r['data']
 
                         if category_meta:
@@ -2853,19 +3182,18 @@ class Repos:
                                 if key in category_meta:
                                     del(category_meta[key])
 
-                            category_meta_desc_file_yaml = os.path.join(category_full_path, category, self.cfg['meta_filename_base'] + '.yaml')
+                            category_meta_file = os.path.join(category_path, self.cfg['meta_filename_base'] + '.yaml')
 
-                            r = utils.files.safe_write_file(category_meta_desc_file_yaml, category_meta, fail_on_error=self.fail_on_error, logger=self.logger, preserve=True)
+                            r = utils.files.safe_write_file(category_meta_file, category_meta, fail_on_error=self.fail_on_error, logger=self.logger, preserve=True)
                             if r['return']>0: return r
 
-                    if category_meta:
-                        category_path = os.path.join(category_full_path, category)
+                    for link in links:
+                        links_out.setdefault(path, []).append(self._link_left_out(link, LINK_CATEGORY_META))
 
+                    if category_meta:
                         # The category's own name must be there and be text: one whose UID was read as a number is
                         # never turned back into a name - that category is left out (and with it its artifacts,
                         # which are found through it), said with the file and the cure; the run goes on
-                        category_meta_file = category_meta_desc_file_yaml if os.path.isfile(category_meta_desc_file_yaml) else category_meta_desc_file_json
-
                         if not isinstance(category_meta, dict):
                             why = f'{category_meta_file} holds no keys (it is not a mapping)'
                         elif not category_meta.get('artifact'):
@@ -3062,6 +3390,10 @@ class Repos:
 
                 repo_full_path = _get_full_path(path, repo_meta)
 
+                # (the folder of its content leaves the repository: nothing of it is indexed, see above)
+                if path in content_out:
+                    continue
+
                 progress.say(f'  Processing repo in {repo_full_path} ...')
 
                 # (an incremental run alone narrows the other repositories to the categories it found new or changed:
@@ -3096,8 +3428,16 @@ class Repos:
                     path_to_category = os.path.join(repo_full_path, category)
 
                     r = self._find_artifacts(repo_meta, repo_alias, repo_uid, category_meta, category_alias, category_uid, path_to_category,
-                                             con, conx, index_artifacts, artifact_num, leave_out_duplicates=True, progress=progress)
+                                             con, conx, index_artifacts, artifact_num, leave_out_duplicates=True, progress=progress,
+                                             wall=walls[path])
                     if r['return'] >0: return r
+
+                    # (the links that leave this repository among the artifacts of the category: left out, said at
+                    # the end of the run; the categories whose artifacts this run read are noted, for those links)
+                    scanned.setdefault(path, set()).add(category)
+
+                    if r['links_left_out']:
+                        links_out.setdefault(path, []).extend(r['links_left_out'])
 
                     an = r['artifact_num']
                     artifact_num = an
@@ -3147,6 +3487,12 @@ class Repos:
         # nested in a touched one and of another installation's internal repository with it (issue #13; the two
         # fixes of 0.37.3 were cases of it). The path decides only for a touched repository whose UID is known
         # nowhere (see above), and a record of a registered repository stays wherever it lies
+        def wall_of_record(parts):
+            # (the wall of the repository a record names, as this run read the repositories: the index of the
+            # repositories is written at its end)
+            repo = index_repos[self.KEY_INDEX_UIDS].get((parts or {}).get('repo_uid'))
+            return walls.get(repo['path']) if repo is not None else None
+
         def leaves(record):
             record_repo_uid = str(record.get('cmeta_ref_parts', {}).get('repo_uid', '')).lower()
 
@@ -3248,7 +3594,7 @@ class Repos:
                                     new_rank = repo_rank(new)
 
                                     # (the folder of the other record is read only for a UID met at two places)
-                                    if old_rank != new_rank and old_rank < len(repo_uids_to_use) and self._uid_in_folder(old.get('path', '')) == uid:
+                                    if old_rank != new_rank and old_rank < len(repo_uids_to_use) and self._uid_in_folder(old.get('path', ''), old.get('cmeta_ref_parts'), wall_of_record) == uid:
                                         if old_rank < new_rank:
                                             leave_out(left_out, uid, new)
                                             lost.add(uid)
@@ -3289,12 +3635,12 @@ class Repos:
                             met = uid in new_uids
 
                             if uid not in uids and len(left_out[uid]) > 0:
-                                met = self._promote_left_out(existing_category_index, uid) is not None
+                                met = self._promote_left_out(existing_category_index, uid, wall_of_record) is not None
 
                             if met and uid in left_out:
                                 left_out[uid] = [record for record in left_out[uid]
                                                  if not self._same_path(record.get('path', ''), uids[uid]['path']) and
-                                                    self._uid_in_folder(record.get('path', '')) == uid]
+                                                    self._uid_in_folder(record.get('path', ''), record.get('cmeta_ref_parts'), wall_of_record) == uid]
 
                                 for record in left_out[uid]:
                                     duplicates.append(self._duplicate_record(category, uids[uid], record))
@@ -3324,7 +3670,57 @@ class Repos:
         # finds this file fresh (init: the version of this engine's internal repository) then finds the files of the
         # categories fresh too. Written first, it let a process that started while another one indexed the upgraded
         # engine's repository read the new repositories and the old categories - "not found", once (2026-11-05)
-        r = self._write_index_file(index_repo_file, index_repos, old=None if clean else self._read_index_file(index_repo_file))
+        index_repos_before = None if clean else self._read_index_file(index_repo_file)
+
+        # What this run left out of each repository because it is a link that leaves it (utils.files.stays_in_repo)
+        # is kept with the record of the repository, under a key of its own (KEY_LINKS_LEFT_OUT), and said below.
+        # A run reads the artifacts of the repositories it indexes (all of them in a full rebuild): for the
+        # categories it did not read in a repository, what the run before left out there still stands (a list cut
+        # at LINKS_KEPT keeps its count)
+        links_left_out = []
+        known_categories = set(category_mix['category'] for category_mix in categories)
+
+        for uid, record in index_repos[self.KEY_INDEX_UIDS].items():
+            path = record['path']
+            entries = list(links_out.get(path, []))
+            more = 0
+
+            before = ((index_repos_before or {}).get(self.KEY_INDEX_UIDS) or {}).get(uid) or {}
+
+            if path not in add_repo_paths and self._same_path(before.get('path', ''), path) and isinstance(before.get(KEY_LINKS_LEFT_OUT), dict):
+                old = before[KEY_LINKS_LEFT_OUT]
+                old_entries = [e for e in old.get('entries') or [] if isinstance(e, dict)]
+                read = scanned.get(path, ())
+
+                entries += [e for e in old_entries if e.get('category') in known_categories and e['category'] not in read]
+                more = max(0, int(old.get('count') or 0) - len(old_entries))
+
+            if len(entries) > 0:
+                entries.sort(key=lambda e: str(e.get('path', '')))
+
+                record[KEY_LINKS_LEFT_OUT] = {'count': len(entries) + more, 'entries': entries[:LINKS_KEPT]}
+
+                # (said, and listed in the answer, by the run that found them: a run that only carries what an
+                # earlier one left out of a repository it did not read says nothing of that repository again)
+                if path in links_out:
+                    parts = record.get('cmeta_ref_parts', {})
+                    links_left_out.append({'repo': parts.get('artifact_alias') or uid, 'repo_uid': uid, 'repo_path': path,
+                                           'count': len(entries) + more, 'entries': entries[:LINKS_KEPT]})
+
+        # (a repository whose own descriptor is such a link has no record: it is said above, as one that cannot be
+        # reached, and listed in the answer)
+        for path in unreachable:
+            if path in links_out:
+                links_left_out.append({'repo': path, 'repo_uid': '', 'repo_path': path, 'unreachable': True,
+                                       'count': len(links_out[path]), 'entries': links_out[path][:LINKS_KEPT]})
+
+        # The mark of the wall (KEY_INDEX_WALL): a full rebuild is behind the wall whole, and an incremental run
+        # keeps the mark its index had - it gives none to an index that an engine from before the wall wrote, whose
+        # other repositories it did not read
+        if clean or (index_repos_before or {}).get(KEY_INDEX_WALL) == INDEX_WALL:
+            index_repos[KEY_INDEX_WALL] = INDEX_WALL
+
+        r = self._write_index_file(index_repo_file, index_repos, old=index_repos_before)
         if r['return']>0: return r
 
         time_end = time.monotonic()
@@ -3364,6 +3760,13 @@ class Repos:
                                       f'then run "cx repo reindex <repository>" for the repository of the folder you changed',
                                       'warning', logger=self.logger, con=con)
 
+        # A link that leaves its repository is not followed: what this run left out for that reason, one line per
+        # repository (never silent: an artifact that is "not found" must be said somewhere), and the list in the
+        # answer. No error: the index is whole without them
+        for d in links_left_out:
+            if not d.get('unreachable'):
+                utils.common.console_line(self.links_left_out_line(d), 'warning', logger=self.logger, con=con)
+
         # A name that is not text: every case is said once more here, after the progress lines, with its file and
         # its cure, and the list is in the answer. No error: one line written by hand must not stop a home or a site
         for d in not_indexed:
@@ -3375,7 +3778,7 @@ class Repos:
                                       f'"cx repo reindex <repository>" for the repository of the file you changed',
                                       'warning', logger=self.logger, con=con)
 
-        r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates, 'not_indexed':not_indexed}
+        r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates, 'not_indexed':not_indexed, 'links_left_out':links_left_out}
         return r
 
 
@@ -3397,9 +3800,15 @@ class Repos:
         artifact_uid = None,  # Optional artifact UID to filter results.
         leave_out_duplicates = False,  # When indexing: a folder whose UID is in the index already at another folder is left out and kept under KEY_INDEX_LEFT_OUT (False: it is an error).
         progress = None,  # The progress of the run of the index (_IndexProgress); None: one made of con and conx.
+        wall = None,  # The folder of the repository, which no entry is followed out of through a link (`wall`); None: no wall.
     ):
         """
             Find and index artifacts in a category directory.
+
+            A link is not followed out of the repository it is in (`utils.files.stays_in_repo`): the folder of
+            the category's artifacts, a shard folder, the folder of an artifact or its meta file that is a link
+            whose real place lies outside `wall` is left out and handed back in 'links_left_out'. The caller has
+            asked about the folders above `path_to_category`.
 
             When indexing, the folders of the category are taken in the order of their names, so that the
             same files always give the same index. One UID names one artifact: with `leave_out_duplicates`,
@@ -3425,8 +3834,10 @@ class Repos:
                     folder is left out and kept under KEY_INDEX_LEFT_OUT (False: it is an error).
                 progress: The progress of the run of the index that calls it (see _IndexProgress); None: the
                     lines and the bar are shown as `con` and `conx` say.
+                wall: The folder of the repository (see `wall`); None: no wall.
             Returns:
-                dict: Dictionary with 'return': 0, 'artifacts' list, and 'artifact_num' on success,
+                dict: Dictionary with 'return': 0, 'artifacts' list, 'artifact_num' and 'links_left_out' (the
+                      entries left out as links that leave the repository: see `_link_left_out`) on success,
                       or 'return' > 0 and 'error' on failure.
 
             Raises:
@@ -3445,23 +3856,37 @@ class Repos:
 
         category = category_alias
 
+        # The entries left out because they are links that leave the repository (see `_link_left_out`)
+        links_left_out = []
+
         if category_uid in repo_meta.get('sharding_slices', {}):
             sharding_slices = repo_meta['sharding_slices'][category_uid]
         else:
             sharding_slices = category_meta.get('sharding_slices')
 
-        if os.path.isdir(path_to_category):
+        # (one lstat in the place of os.path.isdir: the folder of the artifacts of this category, never followed
+        # out of the repository)
+        kind = utils.files.kind_in_repo(wall, path_to_category)
+
+        if kind == 'out':
+            links_left_out.append(self._link_left_out(path_to_category, LINK_ARTIFACTS, category))
+
+        if kind == 'dir':
             progress.say(f'    Processing category {category} ...')
 
-
+            # (the folders of the artifacts come from a listing that looks at every entry: it tells a link for free)
             if index_artifacts is not None:
                 # TBD sharding
                 if sharding_slices is not None:
                     # Pass artifact_alias for smart shard pruning when not indexing
                     search_alias = artifact_alias if index_artifacts is None else None
-                    artifact_dirs = _get_artifacts_from_sharded_path(path_to_category, sharding_slices, artifact_alias=search_alias)
+                    artifact_dirs = _get_artifacts_from_sharded_path(path_to_category, sharding_slices, artifact_alias=search_alias,
+                                                                     wall=wall, links=links_left_out, category=category)
                 else:
-                    artifact_dirs = os.listdir(path_to_category)
+                    artifact_dirs, links = utils.files.listdir_in_repo(wall, path_to_category)
+
+                    for link in sorted(links):
+                        links_left_out.append(self._link_left_out(os.path.join(path_to_category, link), LINK_ARTIFACT, category))
 
                 # In the order of the names (the order of a listing is the file system's own): of two folders
                 # with one UID the same one is indexed on every machine and at every run
@@ -3477,13 +3902,20 @@ class Repos:
                     artifact_alias = '*'
 
                 artifact_alias_lowercase = artifact_alias.lower()
-                
+
+                # (the links that leave the repository among the names asked for: left out, and said)
+                links = []
+
                 if '*' in artifact_alias or '?' in artifact_alias:
                     if sharding_slices is not None:
-                        tmp_artifact_dirs = _get_artifacts_from_sharded_path(path_to_category, sharding_slices, artifact_alias=artifact_alias)
+                        tmp_artifact_dirs = _get_artifacts_from_sharded_path(path_to_category, sharding_slices, artifact_alias=artifact_alias,
+                                                                             wall=wall, links=links_left_out, category=category)
                     else:
                         # Only the folders the pattern names (case-insensitively, as the sharded search does)
-                        tmp_artifact_dirs = [d for d in os.listdir(path_to_category) if fnmatch.fnmatch(d.lower(), artifact_alias_lowercase)]
+                        names, links = utils.files.listdir_in_repo(wall, path_to_category)
+
+                        tmp_artifact_dirs = [d for d in names if fnmatch.fnmatch(d.lower(), artifact_alias_lowercase)]
+                        links = [os.path.join(path_to_category, d) for d in links if fnmatch.fnmatch(d.lower(), artifact_alias_lowercase)]
 
                 else:
                     last_artifact_dirs_parent = None
@@ -3498,12 +3930,23 @@ class Repos:
                             last_artifact_dirs_parent = os.path.join(*(last_artifact_dirs[:-1]))
                             path_to_category_with_shard = os.path.join(path_to_category, last_artifact_dirs_parent)
 
-                    if os.path.isdir(path_to_category_with_shard):
+                    if not utils.files.stays_in_repo(wall, path_to_category_with_shard, below=path_to_category):
+                        # (a shard folder on the way to the alias is a link that leaves the repository)
+                        links_left_out.append(self._link_left_out(path_to_category_with_shard, LINK_SHARD, category))
+
+                    elif os.path.isdir(path_to_category_with_shard):
                         # Every folder that spells the alias (two spellings can coexist on a case-sensitive file system)
-                        for artifact_dir in os.listdir(path_to_category_with_shard):
+                        names, links = utils.files.listdir_in_repo(wall, path_to_category_with_shard)
+
+                        for artifact_dir in names:
                             if artifact_dir.lower() == artifact_alias_lowercase:
                                 tmp_dir = artifact_dir if last_artifact_dirs_parent is None else os.path.join(last_artifact_dirs_parent, artifact_dir)
                                 tmp_artifact_dirs.append(tmp_dir)
+
+                        links = [os.path.join(path_to_category_with_shard, d) for d in links if d.lower() == artifact_alias_lowercase]
+
+                for link in sorted(links):
+                    links_left_out.append(self._link_left_out(link, LINK_ARTIFACT, category))
 
                 # (a long scan at a console shows its progress, as the index does: cx <category> reindex)
                 tmp_artifact_dirs = progress.steps(list(tmp_artifact_dirs), desc="      Reading artifacts: ")
@@ -3515,29 +3958,19 @@ class Repos:
 
                 tt1 = time.perf_counter()
 
-                artifact_meta_desc_file_json = os.path.join(path_to_artifact, self.cfg['meta_filename_base'] + '.json')
-                artifact_meta_desc_file_yaml = os.path.join(path_to_artifact, self.cfg['meta_filename_base'] + '.yaml')
-
                 artifact_meta = {}
 
-                if os.path.isfile(artifact_meta_desc_file_yaml):
-#                    import yaml
- 
-#                    with open(artifact_meta_desc_file_yaml, "r") as f:
-#                         artifact_meta = yaml.safe_load(f)
+                # The meta file: _cmeta.yaml, else _cmeta.json - one lstat each, in the place of os.path.isfile; one
+                # that is a link leaving the repository is not read (it is another file's content) and is said
+                links = []
+                artifact_meta_file = self._meta_file_in(wall, path_to_artifact, self.cfg['meta_filename_base'], links)
 
-                    r = utils.files.safe_read_file(artifact_meta_desc_file_yaml, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
-                    if r['return']==0: 
-                        artifact_meta = r['data']
+                for link in links:
+                    links_left_out.append(self._link_left_out(link, LINK_META, category))
 
-                elif os.path.isfile(artifact_meta_desc_file_json):
-#                    import json
-
-#                    with open(artifact_meta_desc_file_json, "r") as f:
-#                        artifact_meta = json.load(f)
-
-                    r = utils.files.safe_read_file(artifact_meta_desc_file_json, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
-                    if r['return']==0: 
+                if artifact_meta_file is not None:
+                    r = utils.files.safe_read_file(artifact_meta_file, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
+                    if r['return']==0:
                         artifact_meta = r['data']
 
                 tt2 = time.perf_counter()
@@ -3546,8 +3979,6 @@ class Repos:
                     # A name that is not text - a UID written without quotes that YAML or JSON read as a number, above
                     # all - is never turned back into a name: this one folder is left out, said with its file and
                     # the cure, and the scan goes on (it ended in a Python error that named no file until 2026-12-10)
-                    artifact_meta_file = artifact_meta_desc_file_yaml if os.path.isfile(artifact_meta_desc_file_yaml) else artifact_meta_desc_file_json
-
                     if not isinstance(artifact_meta, dict):
                         why = f'{artifact_meta_file} holds no keys (it is not a mapping)'
                     else:
@@ -3681,7 +4112,8 @@ class Repos:
 
 #                print (f'  time1 = {tt2-tt1:.4f} ; time2 = {tt3-tt2:.4f}')
 
-        return {'return':0, 'artifact_num': artifact_num, 'artifacts': artifacts, 'not_indexed': not_indexed}
+        return {'return':0, 'artifact_num': artifact_num, 'artifacts': artifacts, 'not_indexed': not_indexed,
+                'links_left_out': links_left_out}
 
 ################################################################################
 def _get_full_path(
@@ -3716,6 +4148,9 @@ def _get_artifacts_from_sharded_path(
     base_path,  # Base path to search
     slices,  # List of slice lengths (e.g. [2] or [3,2])
     artifact_alias = None,  # Optional alias to filter (supports wildcards)
+    wall = None,  # The folder of the repository, which no folder is followed out of through a link (Repos.wall); None: no wall.
+    links = None,  # Collects the folders left out as links that leave the repository (Repos._link_left_out), when given.
+    category = None,  # The category, for those entries.
 ):
     """
         Get list of artifact directories from sharded path structure.
@@ -3724,6 +4159,10 @@ def _get_artifacts_from_sharded_path(
             base_path: Base path to search
             slices: List of slice lengths (e.g. [2] or [3,2])
             artifact_alias: Optional alias to filter (supports wildcards)
+            wall: The folder of the repository: a shard folder or the folder of an artifact that is a link
+                leaving it is not followed (utils.files.kind_in_repo); None: no wall.
+            links: Collects those folders, when given.
+            category: The category, for those entries.
         Returns:
             list: List of relative paths to artifact directories
 
@@ -3764,19 +4203,17 @@ def _get_artifacts_from_sharded_path(
         matches = []
         
         try:
-            entries = os.listdir(current_path)
+            with os.scandir(current_path) as listing:
+                entries = list(listing)
         except (OSError, PermissionError):
             return matches
-        
+
         # At target depth - check for matching artifact directories
         if current_depth == total_depth:
-            for dirname in entries:
-                dir_path = os.path.join(current_path, dirname)
-                if not os.path.isdir(dir_path):
-                    continue
-                
+            for entry in entries:
+                dirname = entry.name
                 final_name = dirname.lower()
-                
+
                 # Filter by artifact_alias if provided
                 if artifact_alias_lowercase is not None:
                     if use_wildcard:
@@ -3785,16 +4222,32 @@ def _get_artifacts_from_sharded_path(
                     else:
                         if final_name != artifact_alias_lowercase:
                             continue
-                
+
+                # (a folder, never followed out of the repository: what the listing gave says it, no stat)
+                dir_path = os.path.join(current_path, dirname)
+                kind = utils.files.kind_in_repo(wall, dir_path, entry = entry)
+
+                if kind == 'out' and links is not None:
+                    links.append(Repos._link_left_out(dir_path, LINK_ARTIFACT, category))
+
+                if kind != 'dir':
+                    continue
+
                 # Build relative path
                 artifact_path = os.path.join(*(rel_path_parts + [dirname]))
                 matches.append(artifact_path)
         
         # Not at target depth yet - continue traversing
         elif current_depth < total_depth:
-            for dirname in entries:
+            for entry in entries:
+                dirname = entry.name
                 dir_path = os.path.join(current_path, dirname)
-                if os.path.isdir(dir_path):
+                kind = utils.files.kind_in_repo(wall, dir_path, entry = entry)
+
+                if kind == 'out' and links is not None:
+                    links.append(Repos._link_left_out(dir_path, LINK_SHARD, category))
+
+                if kind == 'dir':
                     # Recursively traverse subdirectory
                     matches.extend(_recursive_traverse(
                         dir_path,

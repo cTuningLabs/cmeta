@@ -291,10 +291,14 @@ class Category(InitCategory):
         view = {}
         try:
             r = self.cm.access({'category': 'category', 'command': 'find', 'arg1': cat, 'con': False})
-            path = ((r.get('artifacts') or [{}])[0].get('path') or '') if r.get('return', 1) == 0 else ''
+            found = ((r.get('artifacts') or [{}])[0]) if r.get('return', 1) == 0 else {}
+            path = found.get('path') or ''
+            # (a _cmeta reached through a link that leaves its repository is another place's file: not read; an
+            # engine core from before that wall has no say)
+            stays = getattr(self.cm.repos, 'stays_in_repo', None)
             for name in ('_cmeta.yaml', '_cmeta.json'):
                 p = os.path.join(path, name)
-                if path and os.path.isfile(p):
+                if path and os.path.isfile(p) and (stays is None or stays(p, found.get('cmeta_ref_parts'))):
                     st = os.stat(p)
                     cached = _view_cache.get(cat)
                     if cached and cached[0] == st.st_mtime_ns:

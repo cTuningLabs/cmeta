@@ -28,6 +28,23 @@ TRASH_NAME = 'cx repo duplicates: the copies of artifacts settled there, one fol
 TRASH_GENERATOR = {'method': 'script', 'script': 'cx repo duplicates (the cMeta engine)'}
 
 
+def _leaves(cm, repo_path, path, entry_only = False):
+    """
+        Whether a path of the repository in repo_path leaves it - through a link, or by its name ("..") - see
+        utils.files.stays_in_repo: a link is not followed out of the repository it is in. entry_only: `path` is an
+        entry of the repository's own folder (its descriptor), looked at alone. On an engine core from before that
+        check (a server that was not restarted after an upgrade loads this file again and keeps its core): False,
+        as it was.
+    """
+    stays = getattr(utils.files, 'stays_in_repo', None)
+    wall = getattr(cm.repos, 'wall', None)
+
+    if stays is None or wall is None:
+        return False
+
+    return not stays(wall(repo_path), path, below = repo_path if entry_only else None)
+
+
 def _files_of(folder):
     """The files of a folder: their paths relative to it (with "/") -> their full paths."""
     out = {}
@@ -338,7 +355,8 @@ class Category(InitCategory):
             if os.path.isdir(xpath):
                 xpath_to_repo_desc = os.path.join(xpath, self.cm.cfg['repo_meta_desc'])
 
-                if os.path.isfile(xpath_to_repo_desc):
+                # (a descriptor that is a link out of its folder is another file's content: not read)
+                if os.path.isfile(xpath_to_repo_desc) and not _leaves(self.cm, xpath, xpath_to_repo_desc, True):
                     r = utils.files.safe_read_file(xpath_to_repo_desc, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
                     if r['return']==0: 
                         xrepo_meta = r['data']
@@ -808,6 +826,13 @@ class Category(InitCategory):
                 if ident_name and method in ('git', 'hf'):
                     repo_meta_to_index['identity'] = ident_name
 
+                # A descriptor that is a link out of the folder - what a clone or an archive somebody else made can
+                # hold - is neither read (it is another file's content) nor written through (the write would land
+                # in that other file): the folder is not registered as it is
+                if _leaves(self.cm, path, repo_meta_desc_path, True):
+                    return {'return':1, 'error':f'the {self.cm.cfg["repo_meta_desc"]} of "{path}" is a link that leaves that folder - a link is not followed '
+                                                f'out of the repository it is in: put the file itself there, then plug the folder again'}
+
                 if os.path.isfile(repo_meta_desc_path):
                     r = utils.files.safe_read_file(repo_meta_desc_path, lock=True, keep_locked=True, fail_on_error=self.fail_on_error, logger=self.logger)
                     if r['return']>0: return r
@@ -851,6 +876,17 @@ class Category(InitCategory):
                 if keep:
                     repo_meta['keep'] = True
                     repo_meta_to_index['keep'] = True
+
+                # The folder of the content (the subdir of the descriptor: the one that was there, or the one of
+                # this command) is a folder of the repository: the index reads none that leaves it - "..", a full
+                # path elsewhere, a link out - so a folder with such a descriptor is not registered as it is
+                subdir_named = str(repo_meta.get('subdir') or '')
+                if subdir_named != '' and _leaves(self.cm, path, os.path.join(path, subdir_named)):
+                    if repo_meta_file_lock is not None:
+                        utils.files.unlock_path(repo_meta_desc_path, file_lock=repo_meta_file_lock, fail_on_error=False, logger=self.logger)
+
+                    return {'return':1, 'error':f'the subdir "{subdir_named}" leaves the repository in "{path}": the folder of its content is a '
+                                                f'folder inside it (a link is not followed out of the repository it is in)'}
 
                 if repo_updated:
                     if con and not os.path.isfile(repo_meta_desc_path):
@@ -903,6 +939,7 @@ class Category(InitCategory):
                 # Check subdir
                 if repo_meta_to_index.get('subdir','') != '':
                     full_path = os.path.join(path, repo_meta_to_index['subdir'])
+
                     if not os.path.isdir(full_path):
                         try:
                             os.makedirs(full_path)
@@ -2535,6 +2572,13 @@ class Category(InitCategory):
 
             paths.append(unindexed_path)
 
+        # A descriptor that is a link out of its repository is another file's content: the index does not read it
+        # and would leave the repository out as one that cannot be reached - said here, before anything changes
+        for path in paths:
+            if _leaves(self.cm, path, os.path.join(path, self.cm.cfg['repo_meta_desc']), True):
+                return {'return':1, 'error':f'the {self.cm.cfg["repo_meta_desc"]} of the repository in "{path}" is a link that leaves the repository - a link is not '
+                                            f'followed out of the repository it is in: put the file itself there, then reindex. Nothing was reindexed'}
+
         if con:
             print ('')
 
@@ -2558,11 +2602,98 @@ class Category(InitCategory):
             if unindexed_path is not None:
                 print (f'Reindexed the repository in "{unindexed_path}" (it was registered and not in the index)')
 
+        # ... and what it left out because it is a link that leaves its repository (said by the index, one line
+        # per repository; "cx repo links" lists them)
+        links_left_out = r.get('links_left_out', [])
+
         # Duplicates met: the offer at a terminal, the error of the setting duplicate_uids "error" (see duplicates_)
         r = self._after_index(ctx, duplicates)
         if r['return']>0: return r
 
-        return {'return':0, 'artifacts': repo_artifacts, 'paths': paths, 'duplicates': duplicates, 'not_indexed': not_indexed}
+        return {'return':0, 'artifacts': repo_artifacts, 'paths': paths, 'duplicates': duplicates, 'not_indexed': not_indexed,
+                'links_left_out': links_left_out}
+
+    ###############################################################################################
+    def links_(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str = None,  # The repository: alias, UID or alias,UID (wildcards allowed); nothing: every repository.
+    ):
+        """
+            What the index left out of a repository because it is a link that leaves it.
+
+            A link - a symbolic link, on Windows also a junction - is not followed out of the repository it is
+            in: a folder of a category or of an artifact, a folder on the way to them or a meta file whose real
+            place lies outside the repository is not read (it would make another repository's artifacts, or any
+            file, a part of this one, with this one's label and readers). A link that stays inside its
+            repository is followed as ever.
+
+                cx repo links                  # every repository that holds such links
+                cx repo links <repository>     # one repository
+
+            The list is what the last run of the index over each repository met - `cx repo reindex <repository>`
+            reads it again; the index keeps the first 100 of a repository and the count of all. To have what a
+            link names in the repository, put the files themselves there (or plug the place it leads to as a
+            repository of its own), then reindex.
+
+            Args:
+                ctx (dict): cMeta context.
+                arg1 (str | None): The repository: alias, UID or alias,UID (wildcards allowed); nothing: all.
+
+            Returns:
+                dict: A cMeta dictionary with the following keys:
+                    - **return** (int): 0 if success, >0 if error (16: no such repository).
+                    - **error** (str): Error message if `return > 0`.
+                    - **links_left_out** (list): One entry per repository that holds such links: `repo`,
+                      `repo_uid`, `repo_path`, `count`, `entries` (each: `path`, `what`, `to` - where it leads -,
+                      and `category` for an entry among the artifacts of a category). A call with a scope
+                      (clearance, hide_repos) gets the repositories it reads, without `to`.
+
+            Raises:
+                Exception: Propagated runtime errors, if any.
+        """
+
+        con = ctx.get('control', {}).get('con', False)
+
+        repos = None
+
+        if arg1 is not None and str(arg1).strip() != '':
+            r = self.cm.access({'category': ctx['category'], 'command': 'find', 'arg1': str(arg1).strip(), 'sort': False,
+                                'base': True, 'con': False})
+            if r['return']>0: return r
+
+            repos = [a['cmeta_ref_parts']['artifact_uid'] for a in r['artifacts']]
+
+        # (a server that was not restarted after the engine was upgraded runs this file on its older core)
+        if getattr(self.cm.repos, 'links_left_out_in_index', None) is None:
+            return {'return':1, 'error':'this process runs an engine core from before links were left out: restart it'}
+
+        r = self.cm.repos.links_left_out_in_index(repos)
+        if r['return']>0: return r
+
+        links_left_out = r['links_left_out']
+
+        # The scope of this call: the repositories it reads, and never where a link leads (a place outside them)
+        if self.cm.repos.scoped:
+            links_left_out = [dict(d, entries = [{k: v for k, v in e.items() if k != 'to'} for e in d['entries']])
+                              for d in links_left_out if not self.cm.repos.repo_hidden(None, alias = d['repo'], uid = d['repo_uid'])]
+
+        if con:
+            if len(links_left_out) == 0:
+                print ('No link that leaves its repository was left out of the index')
+
+            for d in links_left_out:
+                print (f'{d["repo"]} ({d["repo_path"]}): {d["count"]} entr{"y" if d["count"] == 1 else "ies"} left out - a link is not followed out of the repository it is in')
+
+                for e in d['entries']:
+                    print (f'  {e["path"]}')
+                    print (f'    {e["what"]}' + (f' -> {e["to"]}' if e.get('to') else ''))
+
+                if d['count'] > len(d['entries']):
+                    print (f'  ... and {d["count"] - len(d["entries"])} more (the index keeps the first {len(d["entries"])})')
+
+        return {'return':0, 'links_left_out':links_left_out}
+
 
     ###############################################################################################
     def duplicates_(

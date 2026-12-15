@@ -267,6 +267,10 @@ class Category(InitCategory):
 
             config_file_dict = loaded_files.get('data.json',{})
 
+            # A data.json that is a link leaving its repository was not read - and is not written through
+            if config_file_dict.get('left_out'):
+                return {'return':1, 'error':f'changing a config refused: "{config_file_dict.get("path", "")}" is {config_file_dict["left_out"]}'}
+
             path = config_file_dict['path']
 
             # Load with lock

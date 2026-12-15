@@ -183,6 +183,7 @@ cx repo pull <alias>
 cx repo status <alias>
 cx repo unplug <alias>                           # detach without deleting
 cx repo reindex <alias>                          # re-read its _cmr.yaml and rescan its artifacts; other repos untouched
+cx repo links [<alias>]                          # the links the index left out: a link is not followed out of its repository
 cx repo space                                    # disk usage
 ```
 
@@ -247,6 +248,14 @@ such an artifact cannot be used and the index commands end with an error until i
 is settled ([using-cmeta.md §11](using-cmeta.md)). A category that two repositories
 carry is listed and said in the same way, and never refused: the copy of the
 repository that comes first is the one whose commands run.
+
+A link is not followed out of the repository it is in: a folder of a category or of
+an artifact, or a meta file, that is a symbolic link (on Windows also a junction)
+whose real place lies outside the repository's own folder is left out of the index,
+said in one `cMeta warning:` line per repository, and listed by `cx repo links
+[<repo>]`; a `_desc` that is such a link is not read, and nothing is written through
+one. A link inside its repository is followed as ever, and so is every link in the
+home's own repository, `local` ([using-cmeta.md §11](using-cmeta.md)).
 
 Categories holding very many artifacts can spread them into sub-directories
 (`sharding_slices`) and/or skip the index entirely (`no_index: true`) — see

@@ -2118,6 +2118,44 @@ stop every command of that category. `--fix` asks about it, and Enter skips it;
 `--remove_identical` leaves it where it is. When the two copies differ, the list
 says so - then the commands that run may not be the ones you are editing.
 
+**A link is not followed out of its repository.** A repository whose content
+somebody else writes - a clone that is pulled, a repository people push into - can
+hold links. A folder of a category or of an artifact, a folder on the way to them,
+or a meta file (`_cmeta.*`, `_desc.*`, the `_cmr.yaml` of the repository) that is a
+symbolic link - on Windows also a junction - whose real place lies outside the
+repository's own folder is not read: followed, it made another repository's
+artifacts records of this one, with this one's label and readers, and gave any
+file of the machine that parses as YAML or JSON back as a description. The
+`subdir` of a `_cmr.yaml` is held to the same rule: a folder inside the repository.
+The index leaves such an entry out, says so in one `cMeta warning:` line per
+repository in the run that meets it, and lists it in `links_left_out` of its
+answer:
+
+```bash
+cx repo links                # every repository that holds such links: each link, what it is, where it leads
+cx repo links <repo>         # one repository
+```
+
+An artifact whose folder or `_cmeta` is such a link is no artifact of the
+repository; one whose `_desc` is such a link stays, without its description
+(`load_files` answers `left_out` in the place of `data`). Nothing is written or
+removed through such a link either: `update`, a `_desc` change, `add`, `rm`,
+`mv`, `cp` and `cx repo plug` refuse, and say the path. A link that stays inside
+its repository is followed as ever, and so is a repository whose own folder is
+reached through a link (real places are compared). Two repositories are not
+walled, the two that are this machine's own: the engine's internal repository (an
+installer may link its files into a store of its own) and the home's own
+repository, `local` - nobody pulls it or pushes into it, and a state or a cache of
+it may be kept on another disk through a link. (`mv` does not carry a link that
+leaves its repository into the home's own: it refuses and names the link; `cp`
+leaves such links out.) To have what a link names in any other repository, put
+the files themselves there, or plug the place it leads to as a repository of its
+own, then `cx repo reindex <repo>`. Not covered: a
+hard link (it has no other place), a file system mounted inside a repository, and
+an entry replaced by a link between the look and the read. An index that an engine
+from before this rule wrote is built again, whole, by the first start of an engine
+that has it (one `cMeta info:` line says so), once.
+
 `cx --reindex` rebuilds every index file from scratch — after a `CMETA_HOME`
 wipe, a bulk change across repositories, or when in doubt. It's safe, idempotent
 and typically fast. Categories that set `no_index: true` in their `_cmeta.yaml`

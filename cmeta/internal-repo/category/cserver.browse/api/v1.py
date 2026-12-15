@@ -185,6 +185,15 @@ from cmeta.category import InitCategory
 from cmeta.utils import names
 from cmeta.utils.names import alias_ends_with_uid, split_cmeta_name
 
+# the wall of a repository (2026-12-15): a link is not followed out of the repository it is in. A server started
+# before an engine upgrade keeps the core it loaded while this page reloads by itself: an older core has no wall,
+# and the page reads as it did until the server is restarted
+try:
+    from cmeta.utils.files import is_link as _is_link, stays_in_repo as _stays_in_repo
+except ImportError:
+    _is_link = _stays_in_repo = None
+
+
 # the file search (2026-11-12): the index of the files' names and texts, the module beside this file
 try:
     from . import files_index as _fx
@@ -1037,23 +1046,42 @@ def _load(f):
         return yaml.load(fh, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
 
 
-def _desc_file(path):
-    """The _desc file of an artifact folder and its stat: (file, stat) or ('', None)."""
+def _stays(wall, path, below=None):
+    """Whether a path of an artifact stays in the artifact's repository (wall: that repository's folder, None for no
+    wall): every folder from the repository - or from `below`, a folder asked about already - down to the path is
+    looked at (cmeta.utils.files.stays_in_repo)."""
+    return _stays_in_repo is None or _stays_in_repo(wall, path, below=below)
+
+
+def _desc_file(path, wall=None):
+    """The _desc file of an artifact folder and its stat: (file, stat) or ('', None). A _desc that is a link leaving
+    the artifact's repository (wall: that repository's folder) is another place's file, not this artifact's
+    description, and is not followed: (file, None). One lstat in the place of the stat for a file that is no link."""
     for fn in ('_desc.json', '_desc.yaml'):
         f = os.path.join(path, fn)
         try:
-            return f, os.stat(f)
+            if _is_link is None:
+                return f, os.stat(f)
+            st = os.lstat(f)
+            if _is_link(st=st):
+                if not _stays_in_repo(wall, f, st=st):
+                    return f, None
+                st = os.stat(f)
+            return f, st
         except OSError:
             continue
     return '', None
 
 
-def _read_desc(path):
-    """The _desc of an artifact folder, cached by mtime: (data, file name, size) or (None, '', 0)."""
-    f, st = _desc_file(path)
+def _read_desc(path, wall=None):
+    """The _desc of an artifact folder, cached by mtime: (data, file name, size) or (None, '', 0). A _desc that is a
+    link leaving the artifact's repository is not read: its data says so (_error), as for a file that does not parse."""
+    f, st = _desc_file(path, wall)
     if not f:
         return None, '', 0
     fn = os.path.basename(f)
+    if st is None:
+        return {'_error': '%s is a link that leaves its repository: not followed, not read' % fn}, fn, 0
     hit = _desc_cache.get(f)
     if hit and hit[0] == st.st_mtime:
         return hit[1], fn, st.st_size
@@ -1185,12 +1213,13 @@ def _resolve(ref, by_uid, by_key):
     return ''
 
 
-def _links_raw(path, fresh=None):
+def _links_raw(path, fresh=None, wall=None):
     """What the _desc of an artifact folder declares, unresolved: (its file or '', connections as parsed cRefs,
     uses, ai_uses, (its text, where its link lists start)). Cached by the file's mtime and size, so a rebuild of the
-    index re-reads only the _desc files that changed; fresh (a list) collects the files that were read now."""
-    f, st = _desc_file(path)
-    if not f:
+    index re-reads only the _desc files that changed; fresh (a list) collects the files that were read now. A _desc
+    that is a link leaving the artifact's repository (wall) declares nothing here: it is not read."""
+    f, st = _desc_file(path, wall)
+    if not f or st is None:
         return '', [], [], [], None
     key = (st.st_mtime, st.st_size)
     hit = _links_cache.get(f)
@@ -1294,7 +1323,7 @@ def _conn_compute(items, by_uid, by_key, trusted=None):
                 _conn['done'] = next(counter)
                 return (f, hit[1], hit[2], hit[3], hit[4]) if hit is not None else ('', [], [], [], None)
         try:
-            r = _links_raw(it['path'], fresh)
+            r = _links_raw(it['path'], fresh, it.get('wall'))
         except Exception:
             r = ('', [], [], [], None)
         _conn['done'] = next(counter)
@@ -1789,6 +1818,12 @@ class Category(InitCategory):
                     mine.append(it)
                 by_cat[cat] = mine
             items = [it for mine in by_cat.values() for it in mine]
+            # the wall of each item: the folder of its repository, which its files are not followed out of (a
+            # repository is its own; None: no wall - the engine's own repository, an engine core from before the wall)
+            wall = getattr(self.cm.repos, 'wall', None)
+            walls = {x['uid']: wall(x['path']) for x in by_cat.get('repo') or [] if x.get('path')} if wall else {}
+            for it in items:
+                it['wall'] = walls.get(it['uid'] if it['cat'] == 'repo' else str(it['repo_uid']).lower())
             for it in items:
                 by_uid[it['uid']] = it
                 by_key[(it['cat'].lower(), it['alias_l'])] = it['uid']          # cat::alias references
@@ -2251,9 +2286,11 @@ class Category(InitCategory):
         return {'kind': kind, 'repo': repo, 'url': full, 'repo_url': url, 'branch': branch, 'rel': rel, 'label': label}
 
     def _item(self, uid):
-        """A catalog item this server shows, by UID (None when it is unknown or hidden)."""
+        """A catalog item this server shows, by UID (None when it is unknown or hidden - or when its folder is by now
+        reached through a link that leaves its repository: the index's record may be older than the folder, and
+        everything below - the detail, the files, the editor, the buttons - goes by this folder)."""
         it = self._catalog()['by_uid'].get(str(uid or '').strip().lower())
-        if it is None:
+        if it is None or not _stays(it.get('wall'), it['path']):
             return None
         return it if any(x is it for x in self._visible()) else None
 
@@ -2306,7 +2343,7 @@ class Category(InitCategory):
             return {'error': 'artifact %s is not in the index of this server' % uid}
         by_uid, by_key = cat['by_uid'], cat['by_key']
         shown = set(x['uid'] for x in self._visible())
-        desc, desc_file, size = _read_desc(it['path'])
+        desc, desc_file, size = _read_desc(it['path'], it.get('wall'))
         desc_out = desc
         if desc is not None and size > DESC_MAX_BYTES:
             desc_out = {'_note': '%s is %d bytes; only its keys are shown' % (desc_file, size),
@@ -2610,8 +2647,12 @@ class Category(InitCategory):
             return {'error': 'the folder of this artifact is missing'}
         limit = _int(limit, FILES_DEFAULT, 5, 2000)
         rels, dirs, more = [], [], False
+        wall, left = it.get('wall'), 0
         for dp, dns, fns in os.walk(root):
-            dns[:] = sorted(d for d in dns if not _secret_dir(d))
+            # a folder that is a link leaving the repository is neither listed nor entered (a junction was entered)
+            inside = [d for d in dns if _stays(wall, os.path.join(dp, d), below=dp)]
+            left += len(dns) - len(inside)
+            dns[:] = sorted(d for d in inside if not _secret_dir(d))
             for d in dns:                        # the folders too (empty ones as well): the tree, and "delete"
                 dirs.append(os.path.relpath(os.path.join(dp, d), root).replace(os.sep, '/'))
             for fn in sorted(fns):
@@ -2630,13 +2671,24 @@ class Category(InitCategory):
         rels.sort(key=order)
         files = []
         for rel in rels[:limit]:
+            full = os.path.join(root, *rel.split('/'))
             try:
-                st = os.stat(os.path.join(root, *rel.split('/')))
+                # a file that is a link leaving the repository is not listed: its size and time are another place's
+                # (the file itself was never given: _file takes nothing from outside the artifact's folder)
+                st = os.stat(full) if _is_link is None else os.lstat(full)
+                if _is_link is not None and _is_link(st=st):
+                    if not _stays_in_repo(wall, full, st=st):
+                        left += 1
+                        continue
+                    st = os.stat(full)
             except OSError:
                 continue
             files.append({'rel': rel, 'size': st.st_size, 'kind': _file_kind(rel.rsplit('/', 1)[-1]),
                           'mtime': time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))})
-        return {'uid': it['uid'], 'total': len(rels), 'more': more, 'limit': limit, 'files': files, 'dirs': dirs[:limit]}
+        out = {'uid': it['uid'], 'total': len(rels) - left, 'more': more, 'limit': limit, 'files': files, 'dirs': dirs[:limit]}
+        if left:
+            out['links_left_out'] = left         # links that leave the repository: not followed, not listed
+        return out
 
     def _file(self, uid, rel):
         """One file of an artifact folder: text inline (the first 512 KB), a PDF or an image as base64."""
@@ -3028,6 +3080,11 @@ class Category(InitCategory):
             return {'error': '%s: its folder is not <repository>/%s/<name> - move it with cx %s move' % (name, cat, cat)}
         dst_dir = os.path.join(root, cat)
         dst = os.path.join(dst_dir, os.path.basename(src))
+        # the place it goes to is in that repository, not behind a link that leaves it (its category folder, its subdir)
+        wall = getattr(repos, 'wall', None)
+        if wall is not None and not _stays(wall(t.get('path')), dst):
+            return {'error': '%s: its place in %s (%s) is reached through a link that leaves that repository - a link is '
+                             'not followed out of the repository it is in; nothing was moved' % (name, to_alias, dst_dir)}
         if os.path.exists(dst):
             return {'error': '%s: %s holds a folder of that name already' % (name, to_alias)}
         try:
@@ -3272,6 +3329,10 @@ class Category(InitCategory):
             return {'error': '%s: its folder is not in the trash any more' % name}
         if not dst or os.path.exists(dst):
             return {'error': '%s: a folder of that name is where it was again (%s) - nothing was put back' % (name, dst)}
+        stays = getattr(self.cm.repos, 'stays_in_repo', None)
+        if stays is not None and not stays(dst):
+            return {'error': '%s: the place it was in (%s) is reached through a link that leaves its repository by now - '
+                             'a link is not followed out of the repository it is in; nothing was put back' % (name, dst)}
         try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             os.rename(held, dst)
@@ -3641,7 +3702,7 @@ class Category(InitCategory):
         drop = str(remove or '').strip()
         if not names_ and not drop:
             return {'error': 'name the artifacts to add, or the one to remove'}
-        desc = _read_desc(it['path'])[0] or {}
+        desc = _read_desc(it['path'], it.get('wall'))[0] or {}
         value = desc.get(key)
         entries = list(value) if isinstance(value, list) else ([value] if value else [])
         adds, errors, there, others = [], [], [], []
@@ -3674,7 +3735,7 @@ class Category(InitCategory):
             # "Connected with": the other side names this artifact too - where this viewer may write there
             cat = self._catalog()
             for o in others:
-                theirs = (_read_desc(o['path'])[0] or {}).get('connections')
+                theirs = (_read_desc(o['path'], o.get('wall'))[0] or {}).get('connections')
                 if isinstance(theirs, list) and any(_resolve(_parse_cref(str(c)), cat['by_uid'], cat['by_key']) == it['uid']
                                                     for c in theirs if c):
                     continue
@@ -3695,7 +3756,7 @@ class Category(InitCategory):
                     return isinstance(src, list) and any(_resolve(_parse_cref(str(c)), cat['by_uid'], cat['by_key']) == it['uid']
                                                          for c in src if c)
                 # the other side: an edge declared there stays in the graph
-                if names_me((_read_desc(o['path'])[0] or {}).get('connections')):
+                if names_me((_read_desc(o['path'], o.get('wall'))[0] or {}).get('connections')):
                     why = self._edit_refused(o, misc, cfg)
                     r = {'error': why} if why else self._update_list(o, key, ['-' + me])
                     if 'error' in r:

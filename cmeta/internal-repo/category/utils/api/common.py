@@ -94,6 +94,39 @@ DEFAULT_SEARCH_FILES = '*info*.md'
 
 
 ###################################################################################################
+def stays_in_repo(
+    cm,  # The CMeta object.
+    path: str,  # A file or a folder of an artifact.
+    parts: dict = None,  # The cmeta_ref_parts of the artifact (its repository), or None: found by the path.
+    below: str = None,  # A folder on the way that was asked about already.
+) -> bool:
+    """
+    stays_in_repo function.
+
+    Does this path stay in its repository (Repos.stays_in_repo)? A link is not followed out of the
+    repository it is in: a file or a folder of an artifact reached through such a link is not the
+    artifact's, and is neither named nor read. On an engine core from before that check (a server that
+    was not restarted after an upgrade loads this file again and keeps its core) the answer is True,
+    as it was.
+
+    Args:
+        cm: The CMeta object.
+        path (str): A file or a folder of an artifact.
+        parts (dict): The cmeta_ref_parts of the artifact, or None.
+        below (str): A folder on the way that was asked about already.
+
+    Returns:
+        bool: False when the path leaves its repository through a link.
+
+    Raises:
+        Exception: Propagated runtime errors, if any.
+    """
+    ask = getattr(cm.repos, 'stays_in_repo', None)
+
+    return True if ask is None else ask(path, parts, below)
+
+
+###################################################################################################
 def _files_matching_patterns(
     path: str,  # Artifact directory.
     patterns,  # List of glob patterns, relative to the artifact directory.
@@ -713,6 +746,7 @@ def _split_exact_cref_path(
 def _exact_path_in_artifact(
     root: str,  # The folder of the artifact.
     sub_path: str,  # The path after the cRef, as _split_exact_cref_path gives it.
+    stays = None,  # path -> whether it stays in the artifact's repository (stays_in_repo), or None: not asked.
 ):
     """
     _exact_path_in_artifact function.
@@ -724,6 +758,8 @@ def _exact_path_in_artifact(
     Args:
         root (str): The folder of the artifact.
         sub_path (str): The path after the cRef, as _split_exact_cref_path gives it.
+        stays: path -> whether it stays in the artifact's repository; a path reached through a link that
+               leaves the repository is not found ('left_out': True says why).
 
     Returns:
         dict: {'path': the full path, or None when it does not exist, 'shown': the path with "/"}, or {'error'}.
@@ -755,6 +791,10 @@ def _exact_path_in_artifact(
 
     if not inside:
         return {'error': 'the path after the cRef may not leave its artifact: "' + sub_path + '"'}
+
+    # A link is not followed out of the artifact's repository: what lies behind one is not there for this artifact
+    if stays is not None and not stays(path):
+        return {'path': None, 'shown': shown, 'left_out': True}
 
     return {'path': path if os.path.exists(path) else None, 'shown': shown}
 
@@ -1036,7 +1076,12 @@ def select_artifact_(
 
         # Check if need to load files
         if len(load_files) > 0:
-            r = self.cm.utils.files.load_files(artifact['path'], load_files, self.cm.fail_on_error, logger = self.logger)
+            # (a file reached through a link that leaves the artifact's repository is not read: Repos.wall_of; an
+            # engine core from before that check loads as before)
+            wall_of = getattr(self.cm.repos, 'wall_of', None)
+            extra = {'repo_path': wall_of(artifact.get('cmeta_ref_parts'), artifact['path'])} if wall_of is not None else {}
+
+            r = self.cm.utils.files.load_files(artifact['path'], load_files, self.cm.fail_on_error, logger = self.logger, **extra)
             if r['return']>0: return r
 
             result['loaded_files'] = r['loaded_files']
