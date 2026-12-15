@@ -1328,10 +1328,39 @@ or a private overlay network carries them.
 |---|---|---|
 | `login_email` | — | Who receives the codes. Any value here turns the e-mail way on. |
 | `login_smtp_host`, `login_smtp_port` | —, `587` | The SMTP server. Port 465 means TLS from the start, any other port STARTTLS (`login_smtp_starttls=no` turns it off). |
-| `login_smtp_user`, `login_smtp_password` | — | The SMTP login; `login_smtp_password_file` reads the password from a file instead. |
+| `login_smtp_user`, `login_smtp_password` | — | The SMTP login; `login_smtp_password_file` reads the password from a file instead, at each mail - a plain file, or one sealed for keys (below). |
 | `login_smtp_from` | the user | The sender address. |
 | `login_days` | `30` | How long a code keeps a browser in. |
 | `login_code_minutes` | `10` | How long a code is good for. One code per address per minute, five tries. |
+
+**The SMTP password sealed for keys.** A plain password file is readable in
+every copy of it: a backup, a synced repository of secrets. Seal it instead for
+this machine's own key and for a key of your own, and keep no plain file
+([protection.md](protection.md) §5):
+
+```bash
+cx repo create machine-keys                 # a repository that no backup or sync copies
+cx protection.key person machine-keys:vm1-key --no_passphrase --who="this machine"
+cx protection encode password.txt mailbox.fpk --for=vm1-key --for+=site-admins
+cx protection open mailbox.fpk --unattended   # does it open here by itself, as the server will open it?
+cx config set cserver --meta.login_smtp_password_file=<folder>/mailbox.fpk
+```
+
+`encode` leaves `password.txt` as it is: remove it once the sealed file opens. With cMeta AOps, `cx secret store
+<alias> --for=vm1-key --for+=site-admins` does all of it for a secret artifact - the value typed at a hidden prompt
+or taken from the plain file of before, sealed in `files/token.fpk`, proven to open, and no plain file left.
+
+The server knows a sealed file by what it starts with, whatever its name. It
+opens it by itself, in its own process, at each mail - with the person's key of
+this cMeta home that is kept without a passphrase and that the file names - and
+asks nothing: the password is in the memory of that one mail, never in the
+server's environment, a log, a page or a file. The file is read at each mail, so
+a renewed one is used by the next code without a restart. What does not open is
+said on the login page after "The code could not be sent": the file, the keys
+it is sealed for, that no key of this machine opens it. The second key
+(`site-admins` above, a team's key opened with your own key and its passphrase)
+is the way back on any machine: `cx protection decode mailbox.fpk <a private
+file>`. A plain file is read as before.
 
 **Behind a reverse proxy.** A proxy adds `X-Forwarded-For`, and any caller can
 send that header too, so it is never taken as proof of where a request came

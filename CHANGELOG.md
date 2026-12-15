@@ -2,6 +2,35 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## DEV VERSION (0.48.1.1)
+- **A file sealed for keys opens into memory, and by itself for a machine's own key: `cx protection open`.** A
+  secret that a server needs - the password of a mailbox - was a plain file wherever it was copied, because a
+  server has no console to type a passphrase at, and `decode` writes a file. `cx protection open <sealed file>`
+  says whether a file sealed FOR keys opens here and makes no file; code of the same process hands over a
+  dictionary (`into`) and finds the content there - nothing of it is in the answer. With `--unattended` the file
+  is opened by itself: with a person's key of this cMeta home whose private half is kept without a passphrase (a
+  machine's own key, `cx protection.key person <alias> --no_passphrase`) and that the file names. Nothing is
+  asked, at a console too, and no passphrase is taken from a file or a variable; who I am plays no part, and a
+  team's key opens nothing by itself. A file that names no such key is refused with the keys it is sealed for
+  (names, kinds, public fingerprints) and `no_key_here` in the answer. Without `--unattended` it opens as `decode`
+  does for the person I am (`--identity`, `--passphrase_file`, `--passphrase_env`, `--repeat`; `ask` for code that
+  serves a person at a console). The whole sealed file is read into memory (64 MB at most) and nothing is handed
+  over before all of it opened. `cx protection.key status` says how a private half is kept on this machine as a
+  field too - `private_sealed`: `none`, `passphrase` or nothing - beside its words, which code no longer needs to
+  read. `decode`, `encode` and `info` are what they were. `category/protection/`, `category/protection.key/`;
+  twelve tests (`test_protection_open.py`).
+- **The cserver's SMTP password may be a file sealed for keys.** `login_smtp_password_file` of the `cserver` config
+  named a plain file - in a repository of secrets that travels between machines and into backups, the password
+  travelled in clear. The file may now be one that `cx protection encode <file> <sealed file> --for=<this
+  machine's key> --for+=<a team's key>` made: the server knows it by what it starts with (`CMLOCK1`), whatever its
+  name, and opens it by itself in its own process at each mail (`cx protection open --unattended`). It asks
+  nothing; the password is in the memory of that one mail and never in the server's environment, a log, a page or
+  a file. A renewed file - sealed or plain - is used by the next code without a restart, as a plain one was. What
+  does not open is said on the login page after "The code could not be sent": the file, that it is sealed, the
+  keys it is sealed for, that no key of this machine opens it, the command that lists the keys - never a byte of
+  the content. A plain file is read as before. `app/cserver/`; seven tests with a stand-in SMTP server on
+  127.0.0.1 (`test_cserver_sealed_smtp_password.py`).
+
 ## 0.48.1
 - **On Windows a passphrase, password or key typed at the console keeps every letter, `à` too.** The masked prompt
   (`cmeta.utils.sys.read_hidden`, since 0.43) read the console with `msvcrt.getwch()`, which gives `à` (U+00E0, the

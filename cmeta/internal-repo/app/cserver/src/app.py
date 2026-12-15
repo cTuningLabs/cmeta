@@ -238,6 +238,16 @@ async def _resolve_cfg_paths():
 #                                                                     # ... or from a file of a secret artifact,
 #                                                                     # found at startup on whichever machine
 #
+# That file may be SEALED FOR KEYS (2026-12-15), so that no copy of it - a backup, a synced repository - holds the
+# password in clear: cx protection encode <file> <sealed file> --for=<this machine's key> --for+=<my team's key>,
+# where this machine's key is a person's key kept here without a passphrase (cx protection.key person <alias>
+# --no_passphrase, in a repository that is copied nowhere). The server knows such a file by what it starts with
+# (CMLOCK1), whatever its name, and opens it by itself in its own process at each mail (cx protection open
+# --unattended): nothing is asked, and the password is never in the environment, a log, a page or a file. What does
+# not open is said on the login page with the reason and the keys the file is sealed for. A plain file is read as
+# before. The file is read at each mail, so a renewed one - plain or sealed - is used by the next code, without a
+# restart; its path is found once, at startup.
+#
 # Port 465 means TLS from the start, any other port STARTTLS (login_smtp_starttls=no turns it off). The login page
 # then shows the masked address, a "Send a code" button and the code field; a code is six digits, one per minute
 # per address, five tries, kept hashed with its expiry in `login-codes.json` of the cserver config artifact (the
@@ -382,6 +392,49 @@ def _codes_write(codes):
     os.replace(tmp, path)
 
 
+# What a file sealed FOR keys starts with (the category protection: LOCK_MAGIC; cx protection encode --for). A
+# password file is known as sealed by what it says of itself, not by its name.
+SEALED_FOR_KEYS = b'CMLOCK1\n'
+
+
+def _password_of_file(path):
+    """The SMTP password from the file login_smtp_password_file names, read at each mail: a renewed file is used by
+    the next code, without a restart.
+
+    A plain file gives its text, as before. A file sealed FOR keys (it starts with CMLOCK1) is opened by the engine
+    in THIS process, by itself (cx protection open --unattended): with a person's key of this cMeta home whose
+    private half is kept without a passphrase and that the file was sealed for. Nothing is asked - a server has no
+    console - and nothing is written. The password lives in the memory of this call alone: never in the environment
+    (the workers and every program the server starts inherit that), a log, a page or a file. What does not open
+    raises with the reason - the file, that it is sealed, for which keys, that no key of this machine opens it,
+    the command that lists the keys - and never with anything of the content."""
+    with open(path, 'rb') as f:
+        sealed = f.read(len(SEALED_FOR_KEYS)) == SEALED_FOR_KEYS
+
+    if not sealed:
+        with open(path, encoding='utf-8') as f:
+            return f.read().strip()
+
+    # a plain CMeta of this process (as _session_secret takes one): the workers of `cm` are other processes, and
+    # what the engine opens must stay in this one
+    from cmeta.core import CMeta
+
+    got = {}                                         # the content is put here by the engine, never into its answer
+    try:
+        r = CMeta(debug=cm_debug).access({'category': 'protection,f879b85c86694178', 'command': 'open', 'arg1': path,
+                                          'unattended': True, 'into': got, 'con': False})
+        if r.get('return', 1) > 0 or not isinstance(got.get('content'), bytes):
+            raise RuntimeError('login_smtp_password_file %s is sealed for keys and this server does not open it by itself: %s'
+                               % (path, r.get('error') or 'the engine handed nothing over'))
+        try:
+            return got['content'].decode('utf-8').strip()
+        except UnicodeDecodeError:                   # (the exception itself names a byte of the content: not passed on)
+            raise RuntimeError('login_smtp_password_file %s is sealed for keys and opens, but what it holds is not text '
+                               '(UTF-8): a password is expected' % path) from None
+    finally:
+        got.clear()
+
+
 def _send_code(email, asked_from='', mfa=False):
     """Makes a six-digit code for the address, keeps its hash with the expiry, sends it; one per minute. The mail
     names the machine and the address that asked; with MFA it says that the password was typed right.
@@ -398,8 +451,7 @@ def _send_code(email, asked_from='', mfa=False):
         path = _cfg_path('login_smtp_password_file')
         if '{{{' in path:
             raise RuntimeError('login_smtp_password_file %s was not found when the server started' % path)
-        with open(path, encoding='utf-8') as f:
-            password = f.read().strip()
+        password = _password_of_file(path)
 
     codes = _codes_read()
     entry = codes.get(email) or {}

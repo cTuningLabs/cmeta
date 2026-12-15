@@ -26,6 +26,8 @@ Sealed **for** a key, with nothing secret at hand (the keys are artifacts of `pr
 cx protection encode notes.txt --for=example-team-key   -> notes.txt.fpk, for whoever holds the team's key
 cx protection info notes.txt.fpk                        for whom it is sealed; no key
 cx protection decode notes.txt.fpk                      by the person I am on this machine
+cx protection open notes.txt.fpk                        does it open here? yes or why not; no file, nothing shown
+cx protection open notes.txt.fpk --unattended           ... by itself, with this machine's own key? nothing is asked
 ```
 
 With **no key named at all**, a file is sealed for my own key - who I am on this machine - and a warning says so:
@@ -107,6 +109,46 @@ the keys that do, before any passphrase is asked.
 The description is no secret and it is not signed: it says for whom the file is sealed, not who sealed it. Anyone
 who knows a public half can seal a file for it. What a reader gets is guarded whole: the content opens only with
 the file's own key, and a copy from another file put in a reader's place is refused (the fingerprints differ).
+
+### Opened into memory, and by itself
+
+`cx protection open <sealed file>` says whether a file sealed for keys opens here - with which key, how many
+bytes - or why not. It makes **no file** and shows nothing of the content. Code of the same process hands over a
+dictionary and finds the content in it; nothing of it is in the answer, which can be printed, logged or sent
+anywhere:
+
+```python
+got = {}
+r = cm.access({'category': 'protection,f879b85c86694178', 'command': 'open', 'arg1': sealed_file,
+               'unattended': True, 'into': got, 'con': False})
+# r['return'] == 0: got['content'] holds the bytes; r says 'with' (the key that opened it), 'plain_bytes', 'for'
+# r['return'] > 0:  r['error'] says why, and r['no_key_here'] is True when no key of this machine opens it
+got.clear()
+```
+
+**`--unattended`** (`'unattended': True`) opens the file **by itself**: with a person's key of this cMeta home
+whose private half is kept without a passphrase - a machine's own key, `cx protection.key person <alias>
+--no_passphrase` - and that the file was sealed for. It is how a server or a job at night reads a secret:
+
+- **Nothing is asked**, at a console too, and no passphrase is taken from a file or a variable. Only keys kept
+  without one are tried.
+- **Who I am plays no part**: a machine's own key need not be the person at its console. **A team's key opens
+  nothing by itself**: a file opens so only where it names the machine's own key - the list of readers in the
+  file says on which machines.
+- The machine's copy is found as every reader's copy is: by the UID of its key, else by the fingerprint of the
+  public half. Two such keys of one machine open the same content; they are tried in the order of their names.
+- A file that names no such key is refused with the keys it is sealed for (names, kinds, public fingerprints),
+  the keys kept here without a passphrase, and `cx protection.key status` as the command that lists them. The
+  answer holds `no_key_here: True` then, and `for` (the readers, as `info` gives them).
+
+Without `--unattended` the file opens as `decode` opens it for the person I am (case 3 above; `--identity`,
+`--passphrase_file`, `--passphrase_env`, `--repeat`): the passphrase from its file, its variable, or the console.
+Code that opens a file for a person at a console, with its own lines off, says `'ask': True`.
+
+`open` is for a file sealed for keys. It reads the whole sealed file into memory - 64 MB at most: a secret,
+settings - and hands nothing over before the whole content opened. A larger file, and a file sealed with a key
+given directly, open with `decode`. The cserver app reads its SMTP password so (`login_smtp_password_file` of its
+config: a file sealed for the server's own key and for a key of its owner).
 
 ## The key
 
@@ -207,7 +249,9 @@ command with no console to ask at. With no key named: who I am named by a key th
 machine, and a key to lock for that is not a key of this machine or a team's key without a recorded public half.
 At `decode` of a file sealed for keys: a person
 the file was not sealed for, a description that is cut or changed, a reader's copy that was changed or taken from
-another file.
+another file. At `open`: the same, a file that is not sealed for keys, one of more than 64 MB, and with
+`--unattended` a file that names no key kept on this machine without a passphrase, or any word that says who I am
+or gives a passphrase beside it.
 
 Sealing with an empty key, or one of white space alone, is refused by the sealing functions themselves, whoever
 calls them: such a file would open for anyone. Opening is not refused, so that a file sealed so elsewhere can be
@@ -237,6 +281,8 @@ a header. Nothing else in cMeta is affected.
 - `tests/test_protection_for.py`: files sealed for keys, in cMeta homes of their own.
 - `tests/test_protection_default_key.py`: `encode` with no key named - for my own key, the question of before,
   `--key_typed`, and what did not change.
+- `tests/test_protection_open.py`: `open` - into memory, by itself with a machine's own key, never a question, the
+  refusals; `tests/test_cserver_sealed_smtp_password.py`: the cserver app reads its SMTP password so.
 
 ## Not there yet
 

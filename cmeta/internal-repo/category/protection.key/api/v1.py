@@ -1113,6 +1113,10 @@ class Category(InitCategory):
         Nothing secret is printed and no passphrase is asked. With a key, its details: for a person's key the
         public half to hand to whoever gives them a team's key; for a team's key its holders.
 
+        The answer says of each person's key how its private half is kept on this machine, in words ("private")
+        and as a field ("private_sealed": none - a plain file, it opens with no passphrase -, passphrase, or
+        nothing when it is not here): code reads the field, never the words.
+
         Args:
             arg1 (str): One key (default: all of them).
         """
@@ -1142,8 +1146,13 @@ class Category(InitCategory):
         for k in keys:
             d = k['desc']
             if k['kind'] == PERSON:
+                # private_sealed (2026-12-15): how the private half is kept ON THIS MACHINE, as a field - `none` (a
+                # plain file: it opens with no passphrase, a machine's own key), `passphrase`, or nothing (it is not
+                # here, or kept in a way this code does not know). The words of "private" are for a person to read
+                words, here = self._private_state(k)
                 rows.append({'name': k['name'], 'kind': PERSON, 'who': d.get('who'), 'made': d.get('made'), 'public': d.get('public'),
-                             'public_fingerprint': d.get('public_fingerprint'), 'private': self._private_state(k)[0], 'path': k['path']})
+                             'public_fingerprint': d.get('public_fingerprint'), 'private': words,
+                             'private_sealed': d.get('private_sealed') if here else None, 'path': k['path']})
             else:
                 rows.append({'name': k['name'], 'kind': TEAM, 'team': d.get('team'), 'made': d.get('made'), 'state': d.get('state'),
                              'fingerprint': d.get('fingerprint'), 'path': k['path'],
