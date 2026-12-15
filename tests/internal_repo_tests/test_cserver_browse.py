@@ -824,7 +824,8 @@ def test_the_desc_files_are_kept_in_the_cache_artifact(cm, tmp_path):
     assert r['return'] == 0 and len(r['artifacts']) == 1, r
     assert r['artifacts'][0]['cmeta']['generator']['method'] == 'script'     # made by the page, not by a person
     cache_dir = r['artifacts'][0]['path']
-    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.pickle'))
+    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.json'))       # plain data: nothing of it is run
+    assert not os.path.exists(os.path.join(cache_dir, 'desc_index.pickle'))
 
     cm2 = CMeta(home=str(tmp_path))                  # another server process: the _desc files come from the cache
     assert aliases(search(cm2, q='zebra', cats='log')) == ['cached-one']
@@ -840,7 +841,7 @@ def test_the_desc_files_are_kept_in_the_cache_artifact(cm, tmp_path):
     assert r['return'] == 0 and not os.path.isdir(cache_dir), r
     cm3 = CMeta(home=str(tmp_path))                  # removed: the next process reads everything and makes it again
     assert aliases(search(cm3, q='giraffe', cats='log')) == ['cached-one']
-    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.pickle'))
+    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.json'))
 
 
 def test_open_a_folder_only_from_this_machine_and_from_a_page_of_this_server(cm):

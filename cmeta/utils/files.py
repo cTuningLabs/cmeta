@@ -173,6 +173,12 @@ def is_path_within(
 
 LINK_LEAVES = 'a link that leaves its repository: not followed'   # what a reader says of an entry it did not read
 
+# What load_files reads: a file of an artifact is loaded as DATA - JSON, YAML (the safe loader), text - and as
+# nothing else. The reader of this module picks its loader by the ending of a name, and one of its loaders builds
+# objects (a pickle: loading it runs what the file holds). A name comes from the caller, the file from a repository
+DATA_FORMATS = ('json', 'yaml', 'text')
+NOT_DATA = 'not a file of data (JSON, YAML, text): not loaded - its loader would run what the file holds'
+
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 _REPARSE_TAG_NAME_SURROGATE = 0x20000000   # in a reparse tag: the entry stands for another place (a link, a junction, a mounted volume)
 
@@ -2922,6 +2928,32 @@ def _get_encoding(
     return encoding
 
 ##########################################################################################
+# What an archive may unpack to: a small file can hold gigabytes
+UNZIP_MAX_GB = 16
+UNZIP_MAX_ENV = 'CMETA_UNZIP_MAX_GB'
+
+def unzip_max_bytes():
+    """
+        The most an archive may unpack to, in bytes: UNZIP_MAX_GB (16 GB) unless the environment variable
+        CMETA_UNZIP_MAX_GB holds another number of GB; 0 (or less): no bound. A value that is no number is ignored.
+
+        Returns:
+            int: The bound in bytes; 0 for none.
+    """
+    value = UNZIP_MAX_GB
+
+    x = os.environ.get(UNZIP_MAX_ENV, '').strip()
+    if x != '':
+        try:
+            given = float(x)
+            if given == given:
+                value = given
+        except ValueError:
+            pass
+
+    return int(value * 2**30) if value > 0 else 0
+
+##########################################################################################
 def unzip(
     filename: str,  # Path to ZIP file to extract.
     path: str = None,  # Destination directory (defaults to current directory).
@@ -2943,8 +2975,16 @@ def unzip(
             clean (bool): If True, delete ZIP file after successful extraction.
             fail_on_error (bool): If True, raises exception on error instead of returning error dict.
 
+        An archive is somebody else's word: every member is placed and checked before anything is written.
+        The archive is refused whole (an error, nothing unpacked) when a member leaves the destination ("..", a
+        full path that does, a drive letter; on Windows a backslash or a colon inside a name), when two members
+        go to one file or to names that differ in capitals alone, or when it unpacks to more than
+        `unzip_max_bytes()` (16 GB; the environment variable CMETA_UNZIP_MAX_GB, 0: no bound). A member that is
+        a link or a device is not made and is named in `skipped`.
+
         Returns:
-            dict: Dictionary with 'return': 0 on success, or 'return' > 0 and 'error' on failure.
+            dict: Dictionary with 'return': 0 on success (and 'skipped': the members that are links or devices),
+                  or 'return' > 0 and 'error' on failure.
 
         Raises:
             Exception: Propagated runtime errors, if any.
@@ -2956,11 +2996,29 @@ def unzip(
     if not path:
         path = os.getcwd()
 
-    if not os.path.exists(path):
-        os.makedirs(path)
+    skipped = []
 
     try:
         with zipfile.ZipFile(filename, 'r') as zip_ref:
+            # What goes where: every member is placed, and checked, before anything is written - an archive is
+            # somebody else's word, and its names were joined to the folder as they came (2026-12-15: a member
+            # "x/../../file" was written two folders above the repository). An archive is refused WHOLE when
+            #   - a member leaves the folder it is unpacked into: "..", a full path that does, a drive letter, a
+            #     backslash or a colon inside a name on Windows (another folder, another drive, a stream of a file);
+            #   - two members go to one file, or to names that differ in capitals alone (on a disk that does not
+            #     tell capitals apart the second replaces the first);
+            #   - it unpacks to more than the bound (UNZIP_MAX_GB, CMETA_UNZIP_MAX_GB): a small file can hold
+            #     gigabytes.
+            # A member that is a link or a device is not made (it is no file of a repository): left out, and
+            # named in `skipped`
+            plan = []
+            files_seen = {}
+            total = 0
+            limit = unzip_max_bytes()
+
+            def refused(why):
+                return _error(f'Failed to unzip {filename}: {why} - nothing was unpacked', 1, None, fail_on_error)
+
             for member in zip_ref.infolist():
                 # Get original path
                 orig_path = member.filename
@@ -2970,7 +3028,7 @@ def unzip(
 
                 # Remove empty parts
                 parts = [p for p in parts if p]
-                
+
                 if not parts:
                     continue
 
@@ -2986,13 +3044,42 @@ def unzip(
                 # Check if we need to remove starting directories
                 if len(parts) <= remove_directories:
                     continue
-                
+
                 new_parts = parts[remove_directories:]
-                
+
                 target_path = os.path.join(path, *new_parts)
-                
+
+                if '..' in new_parts or (os.name == 'nt' and any('\\' in p or ':' in p for p in new_parts)) or \
+                   not is_path_within(path, target_path):
+                    return refused(f'its member "{orig_path}" leaves the folder it is unpacked into ("{path}")')
+
+                kind = stat.S_IFMT(member.external_attr >> 16)
+                if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+                    skipped.append(orig_path)
+                    continue
+
+                is_dir = member.is_dir() or orig_path.endswith('/')
+
+                if not is_dir:
+                    key = os.path.normpath(target_path).lower()
+                    if key in files_seen:
+                        return refused(f'its members "{files_seen[key]}" and "{orig_path}" go to one file (the same name, or names '
+                                       f'that differ in capitals alone)')
+                    files_seen[key] = orig_path
+
+                    total += member.file_size
+                    if limit and total > limit:
+                        return refused(f'it unpacks to more than {limit / 2**30:g} GB (the bound of {UNZIP_MAX_ENV}, in GB; 0: no bound)')
+
+                plan.append((member, target_path, is_dir))
+
+            # (the folder itself is made now: an archive that is refused leaves nothing behind)
+            if not os.path.exists(path):
+                os.makedirs(path)
+
+            for member, target_path, is_dir in plan:
                 # Check if directory
-                if member.is_dir() or orig_path.endswith('/'):
+                if is_dir:
                     if not os.path.exists(target_path):
                         os.makedirs(target_path)
                     continue
@@ -3017,7 +3104,7 @@ def unzip(
         except Exception as e:
             return _error(f"Failed to remove zip file {filename}: {e}", 1, e, fail_on_error)
 
-    return {'return': 0}
+    return {'return': 0, 'skipped': skipped}
 
 ##########################################################################################
 def zip_directory(
@@ -4166,6 +4253,10 @@ def load_files(
             repo_path: The folder of the repository the directory (an artifact's) is in. With it, a file that
                 is a link leaving the repository - or that lies behind such a link - is not read: its entry
                 says 'left_out' in the place of 'data' (see `stays_in_repo`). None: no such check, as before.
+
+        A file is loaded as data - JSON, YAML (the safe loader), text - and as nothing else: one that the reader
+        of this module would load in another way (a pickle, by the ending of its name: its loader runs what the
+        file holds) is not loaded, and its entry says 'left_out' too.
         Returns:
             dict: Operation result.
         Raises:
@@ -4212,6 +4303,19 @@ def load_files(
 
             if logger is not None:
                 logger.warning(f'{file_path} is {LINK_LEAVES}')
+
+            continue
+
+        # A file of an artifact is loaded as data and as nothing else (DATA_FORMATS): the name came from the
+        # caller - a command line, a request a server passes on -, the file is whatever its repository brought,
+        # and safe_read_file picks its loader by the ending of the name (2026-12-15: `--load_files=data.pkl` on
+        # an artifact of a repository somebody else writes unpickled that file - ran it - in the process that
+        # served the call). Whatever loader the reader learns next is not used here unless it is listed
+        if _detect_file_format(file_path) not in DATA_FORMATS:
+            loaded_files[filename]['left_out'] = NOT_DATA
+
+            if logger is not None:
+                logger.warning(f'{file_path} is {NOT_DATA}')
 
             continue
 

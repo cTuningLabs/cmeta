@@ -92,6 +92,59 @@ cm = CMetaAsync(max_workers = max_workers, debug = cm_debug, print_host_info = c
 templates.env.globals['cmeta_version'] = cm.__version__
 
 
+def _own_config():
+    """
+    The settings of this server are this machine's: the config `cserver` of the home's own repository, made there
+    BEFORE any config is read. The config was asked for by its name alone, and a repository whose content somebody
+    else writes can bring config/cserver: where the home had none yet, that one became the server's - its settings
+    and, beside them, the file of the session secret (2026-12-15).
+
+    - The home's own repository has it: that one is read (the config category gives it whenever several
+      repositories carry the name). One line names every other repository that carries one: not used.
+    - No repository has one: it is made in the home's own repository.
+    - The home's own repository has none and another one holds one: the server does not start. An empty new config
+      in the place of settings that exist would drop what they protect - hide_repos, a required sign-in, the API
+      keys - without a word, and taking the other one would be starting from a stranger's. The message says the
+      two ways on.
+
+    Returns the lines said (for a test); an engine core from before `own_artifact` has no say.
+    """
+    from cmeta.core import CMeta
+    core = CMeta(debug=cm_debug)
+    own = getattr(core, 'own_artifact', None)
+    if own is None:
+        return []
+
+    category = 'config,cc6bfe174be847ed'
+    r = own(category, 'cserver', create=False)
+
+    if r['return'] == 16:
+        others = r.get('look_alikes') or []
+        if others:
+            where = '; '.join('"%s" (%s)' % (d['repo'], d['path']) for d in others)
+            cmeta_catch({'return': 1, 'error':
+                         'this home has no config "cserver" of its own, and another repository holds one: %s. The settings of a '
+                         'server are this machine\'s and are read from the home\'s own repository alone. If that config is yours, '
+                         'copy it there: cx config copy "%s:cserver" local:cserver - else make an empty one: cx config set '
+                         'local:cserver --meta.own=yes - and look at the other one: it is an accident or an attack. The server '
+                         'does not start until then' % (where, others[0]['repo'])})
+        r = own(category, 'cserver')
+
+    if r['return'] > 0:
+        cmeta_catch(r)
+
+    lines = ['cMeta warning: cserver: the repository "%s" holds a config named cserver (%s): it is NOT used - the settings of '
+             'this server are the config of the home\'s own repository (%s). Such a config is an accident or an attack: look '
+             'at it, then remove it' % (d['repo'], d['path'], r.get('path', '')) for d in r.get('look_alikes') or []]
+    for line in lines:
+        print(line)
+
+    return lines
+
+
+_own_config()
+
+
 def _session_secret():
     """
     The key that signs the session cookie. A fixed, published default would let anyone forge a session on any

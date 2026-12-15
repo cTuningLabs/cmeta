@@ -161,6 +161,7 @@ TABLE_COLS = {'config': ('config', 'config artifact', 'artifact'), 'key': ('key'
 
 # What one server process knows: the scan of each file by path, the joined model, when it was built
 _lock = threading.Lock()
+_look_alikes_said = set()               # the folders of artifacts named like this page's cache, in other repositories: said once
 _state = {'home': None, 'files': {}, 'model': None, 'built': 0.0, 'dirty': False, 'disk_dir': '',
           'disk_loaded': False, 'resolved': {}, 'routes': {}}
 
@@ -1471,6 +1472,10 @@ class Category(InitCategory):
         """The cserver config, read (never created) on every request ({} when there is none)."""
         r = self.cm.access({'category': self._uses('config', CONFIG_CATEGORY), 'command': 'read', 'arg1': 'cserver',
                             'con': False})
+        # (settings that several repositories carry and the home's own does not are nobody's to choose: refused,
+        # never replaced by the defaults without a word - who may see the values is one of them)
+        if r.get('several'):
+            raise RuntimeError('the settings of this server cannot be read: ' + str(r.get('error', '')))
         cfg = r.get('config_cmeta') if r.get('return', 1) == 0 else None
         return cfg if isinstance(cfg, dict) else {}
 
@@ -1522,10 +1527,20 @@ class Category(InitCategory):
         if _state['disk_dir'] and os.path.isdir(_state['disk_dir']):
             return _state['disk_dir']
         try:
-            r = self.cm.access({'category': self._uses('cache', CACHE_CATEGORY), 'command': 'get', 'arg1': CACHE_ALIAS,
-                                'tags': list(CACHE_TAGS), 'con': False,
-                                'meta': {'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)}})
-            path = (r.get('artifact') or {}).get('path', '') if r.get('return', 1) == 0 else ''
+            # in the home's own repository and nowhere else (CMeta.own_artifact): an artifact of that name in
+            # another repository - what somebody else's repository can bring - is never read as this page's cache,
+            # and is said once per process. An engine core from before that lookup: no cache until the restart
+            own = getattr(self.cm, 'own_artifact', None)
+            r = own(self._uses('cache', CACHE_CATEGORY), CACHE_ALIAS, tags=list(CACHE_TAGS),
+                    meta={'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)}) if own else {'return': 1}
+            path = r.get('path', '') if r.get('return', 1) == 0 else ''
+            for d in r.get('look_alikes') or []:
+                if d['path'] not in _look_alikes_said:
+                    _look_alikes_said.add(d['path'])
+                    print('cMeta warning: cserver.cmeta.configs: the repository "%s" holds an artifact named like this '
+                          'page\'s own cache::%s (%s): it is NOT used - the page keeps its own in the home\'s repository. '
+                          'Such an artifact is an accident or an attack: look at it, then remove it'
+                          % (d['repo'], CACHE_ALIAS, d['path']))
         except Exception:
             path = ''
         _state['disk_dir'] = path if path and os.path.isdir(path) else ''

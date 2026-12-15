@@ -1207,7 +1207,50 @@ class Repos:
         return os.path.normcase(os.path.normpath(path1)) == os.path.normcase(os.path.normpath(path2))
 
     ###################################################################################################
+    def own_repo(self):
+        """
+            The home's own repository - the folder `local` of the home, made with it: where the engine and its
+            modules keep what is this machine's alone (a cache, a state, a trash, the machine's settings). It is
+            known by its folder, never by a name: another repository can call itself `local`, and its UID is the
+            same in every home.
+
+            Returns:
+                dict or None: {'path', 'alias', 'uid'} from the index of the repositories; None when the index
+                              does not hold it (a home that is being set up).
+        """
+        path = os.path.join(self.home_path, 'local')
+        index_file = os.path.join(self.index_path, 'repo' + self.index_extension)
+
+        r = utils.files.safe_read_file_via_cache(index_file, cache=self.file_cache, fail_on_error=False, logger=self.logger)
+        index = r.get('data') if r.get('return', 1) == 0 and isinstance(r.get('data'), dict) else {}
+
+        for uid, record in (index.get(self.KEY_INDEX_UIDS) or {}).items():
+            if self._same_path(record.get('path') or '', path):
+                return {'path': record['path'], 'uid': uid, 'alias': (record.get('cmeta_ref_parts') or {}).get('artifact_alias') or ''}
+
+        return None
+
+    def in_own_repo(
+        self,
+        artifact,  # A record of the index (its cmeta_ref_parts and its path).
+        own = None,  # What own_repo() answered, when the caller has it.
+    ):
+        """
+            Whether an artifact is one of the home's own repository (`own_repo`): its record names that repository,
+            and its folder lies in the repository's folder and is reached through no link that leaves it.
+        """
+        own = own or self.own_repo()
+        if own is None or not isinstance(artifact, dict):
+            return False
+
+        path = artifact.get('path') or ''
+
+        return (artifact.get('cmeta_ref_parts') or {}).get('repo_uid') == own['uid'] and path != '' and \
+               utils.files.is_path_within(own['path'], path) and utils.files.stays_in_repo(self.wall(own['path']), path)
+
+    ###################################################################################################
     # The wall of a repository (utils.files.stays_in_repo): a link is not followed out of the repository it is in
+
 
     def wall(
         self,

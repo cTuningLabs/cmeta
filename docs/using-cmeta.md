@@ -41,7 +41,9 @@ held by another process; 30, with a notice after 3),
 `CMETA_SOFT_LOCK_PATHS=<folder>[<os.pathsep><folder>...]` (the folders - a home,
 a repository - that several systems write at once through a shared drive, whose
 lock files use the soft lock; `*` for everywhere; a repository can ask for it in
-its own `_cmr.yaml` with `lock: soft` - see the concurrency guide).
+its own `_cmr.yaml` with `lock: soft` - see the concurrency guide),
+`CMETA_UNZIP_MAX_GB=<n>` (the most an archive may declare to unpack; 16, `0` for
+no bound).
 
 ---
 
@@ -1042,6 +1044,14 @@ cx repo get <name>                     # -> https://github.com/ctuninglabs/<name
 cx repo get <org>@<name>               # -> https://github.com/<org>/<name>
 ```
 
+**An archive is checked whole before anything is written.** An archive somebody
+else made (`cx repo unzip`, `--zip_file`, a `.zip` by URL) is refused - nothing of
+it is unpacked - when a member would land outside the folder (`..`, a full path, a
+drive, on Windows a backslash or a colon inside a name), when two members go to
+one file or to names that differ in capitals alone, and when it declares more
+than 16 GB to unpack (`CMETA_UNZIP_MAX_GB=<n>` changes the bound, `0` lifts it). A
+member that is a link or a device is not made; the answer names it in `skipped`.
+
 **Shallow clones (`--depth`).** `--depth=N` clones only the last N commits, with no older
 history. Use it for large repositories, and for any repository whose old history should not
 land on your disk (a secret that was committed and later removed stays in the history).
@@ -1242,6 +1252,17 @@ Notes:
   local FastAPI app), `ctuning_server` (external API creds), `task` (cache /
   version checks).
 - Values live in JSON, but you edit them from the CLI using dot-notation.
+- **The home's own config is the machine's setting.** A repository you pull can
+  carry a `config/<name>` of its own. When several repositories carry a config of
+  one name, the one of the home's own repository (`local`) is the one read, and
+  each other one is said once in a `cMeta warning:` line with its place. A name
+  that several other repositories carry and the home does not is an error that
+  names them: say which one (`cx config get <repo>:<name>`) or make the home's
+  own (`cx config set local:<name> --meta.<key>=<value>`). A config that one
+  other repository alone carries is read as before. The engine's server makes
+  `config::cserver` in the home's own repository before it reads one and does not
+  start on a home that has none while another repository holds one (`cx config
+  copy "<repo>:cserver" local:cserver` takes that one over).
 
 ### 8.2 Everyday examples
 
@@ -1542,7 +1563,8 @@ The meta comes from the index (every artifact's `_cmeta` with its repository and
 category), so a search over ten thousand artifacts takes milliseconds. The `_desc` files -
 their connections and their text - are read in the background as the page opens. What each
 one declared is kept in the cache artifact `cache::cserver--browse` of the `local`
-repository, by file, modification time and size, so a new server process, a restart or
+repository - the home's own, whatever another repository carries under that name -
+as plain data (`desc_index.json`), by file, modification time and size, so a new server process, a restart or
 the terminal command read again only the `_desc` files that changed (on ten thousand
 artifacts: about 0.3 s instead of 1-3 s). The artifact is made on first use; `cx cache rm
 cserver--browse` removes it, and it comes back with one full read. After an index change,
@@ -2155,6 +2177,20 @@ hard link (it has no other place), a file system mounted inside a repository, an
 an entry replaced by a link between the look and the read. An index that an engine
 from before this rule wrote is built again, whole, by the first start of an engine
 that has it (one `cMeta info:` line says so), once.
+
+**What a repository brings is data.** A file of an artifact that is loaded by
+name (`--load_files`, `load_files` of `read` and `find`) is loaded as data - JSON,
+YAML, text - whatever its ending: a `.pkl` or `.pickle` is not unpickled (loading
+one runs what it holds) and answers `left_out` with the reason. What a module of
+the engine keeps for itself - the cache of the browse page, its file index, its
+trash - is an artifact of the home's own repository (`local`), found there by the
+repository's folder and UID and made there when it is missing: an artifact of the
+same name in another repository is never taken, and is said once in a `cMeta
+warning:` line. Code of your own asks the same way:
+`cm.own_artifact('cache', '<name>')` answers `path`, `created` and `look_alikes`.
+The engine's index (`<CMETA_HOME>/index/*.pkl`) is the home's own and is no file
+of a repository. A repository that brings a category brings code, by design: plug
+only the repositories whose categories you would run.
 
 `cx --reindex` rebuilds every index file from scratch — after a `CMETA_HOME`
 wipe, a bulk change across repositories, or when in doubt. It's safe, idempotent

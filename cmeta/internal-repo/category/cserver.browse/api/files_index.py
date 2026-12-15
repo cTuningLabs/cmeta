@@ -298,6 +298,18 @@ def _reserved(name):
     return name.split('.')[0].lower() in RESERVED
 
 
+def _under(root, rel):
+    """The path of a file or folder the database names inside an artifact: rel under root - None when there is no
+    root, or when rel is no path inside it ("..", a full path, another drive). The database is this machine's own,
+    and still what it holds is checked before a file is opened by it."""
+    parts = str(rel or '').split('/')
+    if not root or not rel or any(p in ('', '.', '..') for p in parts):
+        return None
+    if os.name == 'nt' and (':' in rel or '\\' in rel):       # (a path is kept with "/" between its parts)
+        return None
+    return os.path.join(root, *parts)
+
+
 def _list_dir(folder, skip_dirs, top=False, secrets=False, wall=None):
     """One folder listed: (files: [(name, size, mtime_ns)], subfolders: [name]) - dot-entries, the skip list and
     symbolic links left out, a junction that leaves the artifact's repository (wall: that repository's folder, None
@@ -340,6 +352,9 @@ class _Build:
 
     def __init__(self, path, items, s, stamp):
         self.path, self.items, self.s, self.stamp = path, items, s, stamp
+        # the folder of each artifact as the engine's index names it for this pass: a file is looked at and read
+        # under that folder, never under one the database says (what a file holds is data, whoever wrote it)
+        self.roots = {it['uid']: it['path'] for it in items}
         # the wall of each artifact's repository (the page sets it on its items; None: no wall)
         self.walls = {it['uid']: it.get('wall') for it in items}
         self.lock = os.path.join(os.path.dirname(path), LOCK_FILE)
@@ -409,14 +424,15 @@ class _Build:
             self.con.execute('commit')
             return
         # the folders of the artifacts kept: a changed time -> that folder listed again
-        rows = self.con.execute('select d.id, d.uid, d.rel, d.mtime_ns, a.root from dirs d join arts a on a.uid = d.uid '
+        rows = self.con.execute('select d.id, d.uid, d.rel, d.mtime_ns from dirs d join arts a on a.uid = d.uid '
                                 'where a.seen = ? and d.seen != ?', (self.stamp, self.stamp)).fetchall()
         self.con.execute('begin')
-        for n, (did, uid, rel, mtime_ns, root) in enumerate(rows):
-            full = os.path.join(root, *rel.split('/')) if rel else root
+        for n, (did, uid, rel, mtime_ns) in enumerate(rows):
+            root = self.roots.get(uid)
+            full = _under(root, rel) if rel else root
             try:
                 now = int(os.stat(full).st_mtime_ns)
-            except OSError:
+            except (OSError, TypeError):
                 now = None
             if now is None:
                 self.drop_dir(did)
@@ -432,14 +448,14 @@ class _Build:
         self.drop_unseen()
         self.con.execute('commit')
         # the text files: a changed size or time is read again
-        rows = self.con.execute('select f.id, f.rel, f.size, f.mtime_ns, a.root from files f join arts a on a.uid = f.uid '
+        rows = self.con.execute('select f.id, f.rel, f.size, f.mtime_ns, f.uid from files f '
                                 'where f.state in (1, 2)').fetchall()
         self.con.execute('begin')
-        for n, (fid, rel, size, mtime_ns, root) in enumerate(rows):
+        for n, (fid, rel, size, mtime_ns, uid) in enumerate(rows):
             try:
-                st = os.stat(os.path.join(root, *rel.split('/')))
+                st = os.stat(_under(self.roots.get(uid), rel))
                 changed = int(st.st_size) != size or int(st.st_mtime_ns) != mtime_ns
-            except OSError:
+            except (OSError, TypeError):
                 changed = False                          # gone: the folder's time dropped it above, or will
             if changed:
                 fid = self.forget_text(fid)
@@ -580,13 +596,14 @@ class _Build:
         done = 0
         self.progress('texts', 0, total)
         while True:
-            rows = self.con.execute('select f.id, f.rel, f.ext, a.root from files f join arts a on a.uid = f.uid '
+            rows = self.con.execute('select f.id, f.rel, f.ext, f.uid from files f '
                                     'where f.state = 3 limit ?', (BATCH,)).fetchall()
             if not rows:
                 break
             self.con.execute('begin')
-            for fid, rel, ext, root in rows:
-                text = read_text(os.path.join(root, *rel.split('/')), ext, self.max_bytes)
+            for fid, rel, ext, uid in rows:
+                full = _under(self.roots.get(uid), rel)
+                text = read_text(full, ext, self.max_bytes) if full else ''
                 if text:
                     self.con.execute('insert into texts(rowid, body) values (?, ?)', (fid, text))
                     self.n_read += 1
@@ -1076,8 +1093,8 @@ class Query:
 def snippet(root, rel, words, max_bytes=SNIPPET_READ):
     """A line of context around the first word found in the file (read now, its first bytes), the file's own text -
     '' when nothing is found or the file is not readable."""
-    path = os.path.join(root, *rel.split('/'))
-    text = read_text(path, _ext(os.path.basename(path)), max_bytes)
+    path = _under(root, rel)
+    text = read_text(path, _ext(os.path.basename(path)), max_bytes) if path else ''
     if not text:
         return ''
     low = text.lower()

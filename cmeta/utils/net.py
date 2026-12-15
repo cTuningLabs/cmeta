@@ -872,13 +872,22 @@ def hf_sync(repo_id, repo_type = 'dataset', revision = 'main', folder = '.', tok
         lfs = x.get('lfs') if isinstance(x.get('lfs'), dict) else None
         return (lfs or {}).get('oid') or x.get('oid')
 
+    # The record of this folder (HF_RECORD) is written here and nowhere else: a file of that name in the repository
+    # is not fetched - fetched, and the sync then stopped by another file, it stayed as the record, and the next
+    # sync removed whatever paths it named
+    files = [x for x in files if os.path.normcase(str(x.get('path') or '')) != os.path.normcase(HF_RECORD)]
+
     root = os.path.realpath(folder)
+
+    def inside(path):
+        return os.path.realpath(os.path.join(folder, path)).startswith(root + os.sep)
+
     for x in files:
-        p = os.path.realpath(os.path.join(folder, x['path']))
-        if not p.startswith(root + os.sep):
+        if not inside(x['path']):
             return _error(f'{repo_id}: the path "{x["path"]}" leaves the folder - refused')
 
-    known = old.get('files') if isinstance(old.get('files'), dict) else {}
+    # (what the record names is checked like what the repository names: nothing outside the folder is removed)
+    known = {p: d for p, d in old.get('files').items() if isinstance(p, str) and inside(p)} if isinstance(old.get('files'), dict) else {}
     todo = [x for x in files if known.get(x['path']) != digest_of(x) or not os.path.isfile(os.path.join(folder, x['path']))]
     now = {x['path'] for x in files}
     gone = [p for p in known if p not in now and os.path.isfile(os.path.join(folder, p))]

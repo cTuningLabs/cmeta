@@ -3,6 +3,48 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.48.1.1)
+- **What a repository brings is data, and what a module keeps for itself is the home's own.** Three things let a
+  repository whose content somebody else writes run code or change settings on the machine that plugged it. (1) The
+  pages of the engine's server found their own artifacts by alias alone - `cache::cserver--browse`,
+  `result::cserver-browse-files`, `cache::cserver--cmeta-configs`, the two trashes -, so a repository could bring one;
+  the cache of the browse page was a pickle, and loading a pickle runs what it holds: a planted
+  `cache/cserver--browse/desc_index.pickle` ran in the server's process at the first search with words (on a home
+  that had no cache yet, and under any reader's scope that does not read the home's own repository). (2) A file
+  loaded by name (`load_files`, the `--load_files` of `read` and `find`) picked its loader by the file's ending, and
+  `.pkl` / `.pickle` meant unpickling - of any artifact the caller may read. (3) An archive was unpacked as it was:
+  a member named `../../x` was written outside the folder. And the settings: `config::cserver` was found by its
+  alias alone too - on a home without one, a repository's `config/cserver` became the server's (its settings and,
+  beside them, the file of the session secret); on a home with its own, the lookup answered "more than 1 artifact
+  found" and the pages went on with their defaults, `hide_repos`, `browse_hide_categories` and `browse_edit` gone
+  without a word. Now: **a module's own artifact is asked for in the home's own repository** - the folder `local`
+  of the home, known by its folder and its UID, never by a name a repository can give itself - with the scope of the
+  call set aside, and is made there when it is missing (`CMeta.own_artifact(category, alias)`, `Repos.own_repo`,
+  `Repos.in_own_repo`); an artifact of the same name in another repository is never taken and is said once per
+  process in a `cMeta warning:` line with its place. **Nothing of an artifact is unpickled**: the browse page keeps
+  its index of `_desc` files as JSON (`desc_index.json`, every entry checked for its shape when it is read) - the
+  pickle of before is never read again and is removed from the cache artifact at the next load, the page reads the
+  `_desc` files once more -; `load_files` loads data only (JSON, YAML with the safe loader, text) and answers
+  `left_out` with the reason for any other file; the file index (`files.sqlite`) takes the folder of an artifact
+  from the engine's index at the time of reading, never from the database, and checks every relative path.
+  **An archive is checked whole before anything is written** (`cx repo unzip`, `--zip_file`, a `.zip` by URL): it
+  is refused - nothing unpacked - when a member leaves the folder (`..`, a full path, a drive, on Windows a
+  backslash or a colon inside a name), when two members go to one file or to names that differ in capitals alone,
+  and when what it declares to unpack is more than a bound (16 GB; `CMETA_UNZIP_MAX_GB=<n>`, 0 for none); a member
+  that is a link or a device is not made and is named in `skipped` of the answer. A pull from the Hub never fetches
+  a file named like its own record (`.cmeta-hf.json`) and holds the paths that record names to the folder. **The
+  home's own config is the machine's setting**: when several repositories carry a config of one name, the one of
+  the home's own repository is read and each other one is said once with its place; a name that several other
+  repositories carry and the home does not is an error that names them (`several` in the answer) and both ways on
+  (name the repository, or make the home's own); a config that one other repository alone carries is read as
+  before. The engine's server makes its config in the home's own repository before it reads one, says which
+  look-alike it does not use, and does not start on a home that has no config of its own while another repository
+  holds one (`cx config copy "<repo>:cserver" local:cserver` takes that one over, `cx config set local:cserver
+  --meta.<key>=<value>` starts an own one); a page whose settings cannot be read refuses the request rather than
+  serving with its defaults. The engine's own index (`<home>/index/*.pkl`) is the home's and is as it was; `cx
+  utils pickle2json` converts a file a person names, as before. `core.py`, `repos.py`, `utils/files.py`,
+  `utils/net.py`, the categories `config`, `repo`, `cserver.browse`, `cserver.cmeta.configs`, `cserver.projects`,
+  `app/cserver/`; 34 tests (`test_cserver_own_artifacts.py`, `test_utils_files_data_only.py`,
+  `test_cserver_own_config.py`).
 - **A link is not followed out of the repository it is in.** A repository whose content somebody else writes - a
   clone that is pulled, a repository people push into - can hold links, and the engine followed them: a folder
   link to an artifact, a category or the whole tree of another repository made those artifacts records of the

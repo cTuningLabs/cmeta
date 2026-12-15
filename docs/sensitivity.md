@@ -136,6 +136,10 @@ local        personal (this machine)  -     -      above the clearance
   between `saved = cm.repos.suspend_scope()` and `cm.repos.pop_scope(saved)`; never around what the person asked
   for.
 - A page that writes files itself asks `cm.repos.write_refused(alias, uid)` (None: allowed) beside its own rules.
+- What a module keeps for itself - a cache, a state, a trash - is asked for with `cm.own_artifact(category, alias)`:
+  the artifact of the home's own repository, found by that repository's folder and UID with the scope set aside and
+  made there when it is missing. An artifact found by its alias alone can be one that a repository brought.
+- A cache is plain data (JSON): a file of a repository, or of a cache, is never unpickled.
 - The scope is per `CMeta` object: a server that serves several people at once gives each request its own
   (`CMetaAsync`'s workers have one each).
 - Cost: a clearance reads each repository's `_cmr.yaml` status once per request - about 0.3 ms for 18 repositories;
@@ -162,6 +166,13 @@ local        personal (this machine)  -     -      above the clearance
   with its own label and readers. The index says what it left out for that reason, and `cx repo links` lists it
   ([using-cmeta.md §11](using-cmeta.md)). The home's own repository (`local`) and the engine's internal one are
   this machine's own and are not walled: put nothing into `local` that somebody else wrote without looking at it.
+- **What a repository brings is data, and the machine's settings are the home's own.** A file of an artifact is
+  loaded as JSON, YAML or text and never unpickled; an archive is checked whole before anything of it is written;
+  a module's cache is the home's own artifact, never one of the same name in another repository; and where several
+  repositories carry a config of one name, the one of the home's own repository is read - a server's settings
+  (`hide_repos`, a required sign-in, `api_keys`) cannot be replaced, or silently lost, by a repository that brings a
+  `config/cserver` ([using-cmeta.md §8.1 and §11](using-cmeta.md)). A repository that brings a category, a task or a
+  page still brings code: that is the rule above.
 
 ---
 

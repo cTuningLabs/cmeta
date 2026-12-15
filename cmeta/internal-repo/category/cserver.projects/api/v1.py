@@ -513,10 +513,15 @@ class Category(InitCategory):
         return {'return': 0, 'pages': pages, 'others': others}
 
     def _cserver_config(self):
-        """The cserver config, read on every request ({} when it cannot be read)."""
+        """The cserver config, read on every request ({} when it cannot be read). Settings that several repositories
+        carry while the home's own carries none (the config category says `several`) are nobody's to choose: the
+        request is refused with that word - a page never goes on with its defaults in the place of settings that
+        exist (hide_repos would be gone without a word)."""
         r = self.cm.access({'category': self._uses('config', 'config,cc6bfe174be847ed'), 'command': 'get',
                             'arg1': 'cserver', 'con': False})
         if r.get('return', 1) > 0:
+            if r.get('several'):
+                raise RuntimeError('the settings of this server cannot be read: ' + str(r.get('error', '')))
             return {}
         return r.get('config_cmeta') or {}
 

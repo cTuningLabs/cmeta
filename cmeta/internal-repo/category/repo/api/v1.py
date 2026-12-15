@@ -3007,11 +3007,23 @@ class Category(InitCategory):
         """A copy of an artifact moved (renamed, on the same disk) into the trash of this machine, with a note of where it
         was: {'return': 0, 'to': <its folder in the trash>}; nothing changes when it cannot be moved."""
         trash, last = None, ''
+
+        # The trash is the home's own (CMeta.own_artifact: in the home's own repository, never an artifact of that
+        # name in another one - a repository can call itself "local"); an engine core from before that lookup
+        # (this file loaded again by a server that was not restarted) asks as it did
+        own = getattr(self.cm, 'own_artifact', None)
+
         for category in TRASH_CATEGORIES:
-            r = self.cm.access({'category': category, 'command': 'get', 'arg1': 'local:' + TRASH_ALIAS, 'con': False,
-                                'meta': {'name': TRASH_NAME, 'generator': dict(TRASH_GENERATOR)}})
-            if r.get('return', 1) == 0 and os.path.isdir((r.get('artifact') or {}).get('path') or ''):
-                trash = r['artifact']['path']
+            if own is not None:
+                r = own(category, TRASH_ALIAS, meta = {'name': TRASH_NAME, 'generator': dict(TRASH_GENERATOR)})
+                path = r.get('path') or ''
+            else:
+                r = self.cm.access({'category': category, 'command': 'get', 'arg1': 'local:' + TRASH_ALIAS, 'con': False,
+                                    'meta': {'name': TRASH_NAME, 'generator': dict(TRASH_GENERATOR)}})
+                path = (r.get('artifact') or {}).get('path') or ''
+
+            if r.get('return', 1) == 0 and os.path.isdir(path):
+                trash = path
                 break
             last = r.get('error', '')
 

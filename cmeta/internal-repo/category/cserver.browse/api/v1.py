@@ -157,7 +157,6 @@ created, then by updated; "-alias": by name from the end (dated names: the lates
 """
 
 import base64
-import contextlib
 import datetime
 import errno
 import fnmatch
@@ -166,7 +165,6 @@ import html
 import itertools
 import json
 import os
-import pickle
 import re
 import shlex
 import shutil
@@ -279,14 +277,20 @@ CREF_UID = 'a24a8d9cf3164903'    # the artifact page (cserver.cref): it renders 
 SEARCH_SKIP_KEYS = ('copyright', 'control', 'authors', 'contributors', 'generator', 'last_generator',
                     'artifact_defaults')
 
-# The cache artifact of this page: cache::cserver--browse in the local repository, created on first use
+# The cache artifact of this page: cache::cserver--browse in the home's own repository (CMeta.own_artifact: found
+# there and nowhere else, whatever the scope of the request shows), created on first use. Its file is plain data
+# (JSON), each value checked as it is read. Until 2026-12-15 it was a pickle in an artifact found by its alias
+# alone: a repository somebody else writes could bring cache/cserver--browse with a file of that name, and loading
+# it ran what it held in the process of the server. Nothing an artifact holds is unpickled; the file of before
+# (CACHE_FILE_BEFORE) is never read again and is removed from the cache artifact when the new one is written
 CACHE_CATEGORY = 'cache,1ebdcc1cc30c4022'
 CACHE_ALIAS = 'cserver--browse'
 CACHE_TAGS = ['cserver.browse', '14b2334988864507']
 CACHE_NAME = 'cserver.browse: what every _desc declares (connections, uses, ai_uses) and its text, by file'
 CACHE_GENERATOR = {'method': 'script', 'script': 'cserver.browse (the /browse page of the cMeta engine)'}
-CACHE_FILE = 'desc_index.pickle'
-CACHE_FORMAT = 1                 # a file of another format is ignored and rewritten
+CACHE_FILE = 'desc_index.json'
+CACHE_FILE_BEFORE = 'desc_index.pickle'
+CACHE_FORMAT = 2                 # a file of another format is ignored and rewritten
 
 # Delete and Rename of an artifact (2026-11-15): a deleted artifact's folder goes into the trash of this machine,
 # tmp::local:cserver-browse-trash (the tmp category of cmeta-aops; cache::local:cserver-browse-trash where a home has
@@ -341,6 +345,7 @@ _conn = {'stamp': None, 'want': 0, 'ready': False, 'building': False, 'thread': 
          'text': {}, 'reread': 0, 'desc_of': {}, 'all': False, 'trusted': 0}
 _links_cache = {}                # path of _desc -> ((mtime, size), connections, uses, ai_uses, text)
 _disk = {'key': None, 'dir': '', 'loaded': '', 'files': frozenset(), 'load_ms': 0, 'saved': '', 'error': ''}
+_look_alikes_said = set()        # the folders of artifacts named like this page's own, in other repositories: said once
 
 # the file search (2026-11-12): the folder of its result artifact, and the catalog stamp the index last followed
 _fdisk = {'key': None, 'dir': '', 'error': ''}
@@ -1187,19 +1192,6 @@ def _write_scope_refused(repos, alias, uid=None):
     return (refused(alias or None, uid or None) or '') if refused else ''
 
 
-@contextlib.contextmanager
-def _unscoped(repos):
-    """The page's own bookkeeping inside a request - its trash, the folder of its file index, in the machine's local
-    repository - with the scope of the request set aside (the engine's Repos.suspend_scope); never around what the
-    viewer asked to read or write."""
-    suspend = getattr(repos, 'suspend_scope', None)
-    saved = suspend() if suspend else None
-    try:
-        yield
-    finally:
-        if saved is not None:
-            repos.pop_scope(saved)
-
 
 def _resolve(ref, by_uid, by_key):
     """A parsed reference (cat, cat UID, alias, UID) -> the UID of a catalog artifact, or ''. The UID decides when
@@ -1251,19 +1243,49 @@ def _cache_load():
     t0 = time.monotonic()
     _disk['loaded'] = d
     try:
-        with open(os.path.join(d, CACHE_FILE), 'rb') as fh:
-            data = pickle.load(fh)
+        os.remove(os.path.join(d, CACHE_FILE_BEFORE))          # the pickle of before: never read again, not kept
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(d, CACHE_FILE), encoding='utf-8') as fh:
+            data = json.load(fh)
         if isinstance(data, dict) and data.get('format') == CACHE_FORMAT and isinstance(data.get('files'), dict):
+            kept = set()
             for f, entry in data['files'].items():
-                if isinstance(entry, tuple) and len(entry) == 5 and isinstance(entry[4], tuple):
+                entry = _cache_entry(entry)
+                if entry is not None:
                     _links_cache.setdefault(f, entry)
-            _disk['files'] = frozenset(data['files'])
+                    kept.add(f)
+            _disk['files'] = frozenset(kept)
     except FileNotFoundError:
         pass
-    except Exception as e:                       # unreadable or of another Python: read the files again
+    except Exception as e:                       # unreadable: read the files again
         _disk['error'] = 'the cache could not be read (%s: %s); the _desc files were read again' % (
             type(e).__name__, e)
     _disk['load_ms'] = int((time.monotonic() - t0) * 1000)
+
+
+def _cache_entry(entry):
+    """An entry of the cache file as _links_cache holds it - ((mtime, size), connections, uses, ai_uses, (text, where
+    its link lists start)) - or None when it is not shaped so. What a file holds is data to check, whoever wrote
+    it: numbers, texts and lists of texts, nothing else."""
+    def refs(rows, n):
+        if not isinstance(rows, list):
+            raise ValueError
+        for row in rows:
+            if not (isinstance(row, list) and len(row) == n and all(isinstance(x, str) for x in row)):
+                raise ValueError
+        return [tuple(row) for row in rows]
+
+    try:
+        key, conns, uses, ai, doc = entry
+        if not (isinstance(key, list) and len(key) == 2 and all(type(x) in (int, float) for x in key)):
+            return None
+        if not (isinstance(doc, list) and len(doc) == 2 and isinstance(doc[0], str) and type(doc[1]) is int):
+            return None
+        return (tuple(key), refs(conns, 4), refs(uses, 3), refs(ai, 4), (doc[0], doc[1]))
+    except (TypeError, ValueError):
+        return None
 
 
 def _cache_save(files):
@@ -1279,9 +1301,9 @@ def _cache_save(files):
     keep = {f: _links_cache[f] for f in files if f in _links_cache}
     tmp = os.path.join(d, '%s.tmp-%d-%d' % (CACHE_FILE, os.getpid(), threading.get_ident()))
     try:
-        with open(tmp, 'wb') as fh:
-            pickle.dump({'format': CACHE_FORMAT, 'files': keep,
-                         'written': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}, fh, protocol=4)
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump({'format': CACHE_FORMAT, 'files': keep,
+                       'written': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}, fh, separators=(',', ':'))
         for attempt in range(10):               # Windows: another process may be reading it right now
             try:
                 os.replace(tmp, os.path.join(d, CACHE_FILE))
@@ -1290,6 +1312,10 @@ def _cache_save(files):
                 time.sleep(0.05)
         else:
             raise PermissionError('the cache file stayed locked')
+        try:
+            os.remove(os.path.join(d, CACHE_FILE_BEFORE))      # the pickle of before: never read again, not kept
+        except OSError:
+            pass
         _disk['files'] = frozenset(keep)
         _disk['saved'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         _disk['error'] = ''
@@ -1714,10 +1740,15 @@ class Category(InitCategory):
         return ((self.cmeta or {}).get('uses_categories', {}) or {}).get(key, default)
 
     def _cserver_config(self):
-        """The cserver config, read on every request ({} when it cannot be read)."""
+        """The cserver config, read on every request ({} when it cannot be read). Settings that several repositories
+        carry while the home's own carries none (the config category says `several`) are nobody's to choose: the
+        request is refused with that word - a page never goes on with its defaults in the place of settings that
+        exist (hide_repos, browse_hide_categories, browse_edit would be gone without a word)."""
         r = self.cm.access({'category': self._uses('config', 'config,cc6bfe174be847ed'), 'command': 'get',
                             'arg1': 'cserver', 'con': False})
         if r.get('return', 1) > 0:
+            if r.get('several'):
+                raise RuntimeError('the settings of this server cannot be read: ' + str(r.get('error', '')))
             return {}
         return r.get('config_cmeta') or {}
 
@@ -1894,6 +1925,27 @@ class Category(InitCategory):
                     '(browse_hide_categories).']
         return []
 
+    # ------------------------------------------------------------ what this page keeps for itself
+    def _own(self, category, alias, tags, meta):
+        """An artifact this page keeps for itself on this machine - its cache, the index of the files, its trash - in
+        the home's own repository (CMeta.own_artifact): found there by its name and made there when missing, with
+        the scope of the request set aside; an artifact of that name in another repository is never taken, and is
+        said once per process (an accident or an attack). -> {'return': 0, 'path': its folder} or 'return' > 0 and
+        'error'. An engine core from before that (a server not restarted since its upgrade) has no such lookup: the
+        page goes without until the restart."""
+        own = getattr(self.cm, 'own_artifact', None)
+        if own is None:
+            return {'return': 1, 'error': 'this server runs an engine core older than its page: restart it'}
+        r = own(category, alias, tags=tags, meta=meta)
+        for d in r.get('look_alikes') or []:
+            if d['path'] not in _look_alikes_said:
+                _look_alikes_said.add(d['path'])
+                print('cMeta warning: cserver.browse: the repository "%s" holds an artifact named like this page\'s own '
+                      '%s::%s (%s): it is NOT used - the page keeps its own in the home\'s repository. Such an artifact '
+                      'is an accident or an attack: look at it, then remove it'
+                      % (d['repo'], str(category).split(',')[0], alias, d['path']))
+        return r
+
     # ------------------------------------------------------------ the connection index and its cache
     def _cache_dir(self):
         """The folder of cache::cserver--browse (local repository), created on first use: '' when it cannot be
@@ -1904,10 +1956,9 @@ class Category(InitCategory):
         if _disk['dir'] and os.path.isdir(_disk['dir']):
             return _disk['dir']
         try:
-            r = self.cm.access({'category': self._uses('cache', CACHE_CATEGORY), 'command': 'get',
-                                'arg1': CACHE_ALIAS, 'tags': list(CACHE_TAGS), 'con': False,
-                                'meta': {'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)}})
-            path = (r.get('artifact') or {}).get('path', '') if r.get('return', 1) == 0 else ''
+            r = self._own(self._uses('cache', CACHE_CATEGORY), CACHE_ALIAS, list(CACHE_TAGS),
+                          {'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)})
+            path = r.get('path', '') if r.get('return', 1) == 0 else ''
             _disk['error'] = '' if path else 'cache::%s: %s' % (CACHE_ALIAS, r.get('error', 'not available'))
         except Exception as e:
             path = ''
@@ -2047,12 +2098,10 @@ class Category(InitCategory):
         if _fdisk['dir'] and os.path.isdir(_fdisk['dir']):
             return _fdisk['dir']
         try:
-            with _unscoped(self.cm.repos):
-                r = self.cm.access({'category': self._uses('result', FILES_RESULT_CATEGORY), 'command': 'get',
-                                    'arg1': 'local:' + _fx.RESULT_ALIAS, 'tags': list(_fx.RESULT_TAGS), 'con': False,
-                                    'meta': {'name': _fx.RESULT_NAME, 'permanent': True, 'tags': list(_fx.RESULT_TAGS),
-                                             'generator': dict(CACHE_GENERATOR)}})
-            path = (r.get('artifact') or {}).get('path', '') if r.get('return', 1) == 0 else ''
+            r = self._own(self._uses('result', FILES_RESULT_CATEGORY), _fx.RESULT_ALIAS, list(_fx.RESULT_TAGS),
+                          {'name': _fx.RESULT_NAME, 'permanent': True, 'tags': list(_fx.RESULT_TAGS),
+                           'generator': dict(CACHE_GENERATOR)})
+            path = r.get('path', '') if r.get('return', 1) == 0 else ''
             _fdisk['error'] = '' if path else 'result::%s: %s' % (_fx.RESULT_ALIAS, r.get('error', 'not available'))
         except Exception as e:
             path = ''
@@ -3217,11 +3266,9 @@ class Category(InitCategory):
         engine's own cache category: a home without cmeta-aops), made at the first deletion."""
         last = ''
         for cat in (TMP_CATEGORY, self._uses('cache', CACHE_CATEGORY)):
-            with _unscoped(self.cm.repos):
-                r = self.cm.access({'category': cat, 'command': 'get', 'arg1': 'local:' + TRASH_ALIAS, 'con': False,
-                                    'meta': {'name': TRASH_NAME, 'generator': dict(CACHE_GENERATOR)}})
-            if r.get('return', 1) == 0 and os.path.isdir((r.get('artifact') or {}).get('path') or ''):
-                return r['artifact']['path']
+            r = self._own(cat, TRASH_ALIAS, None, {'name': TRASH_NAME, 'generator': dict(CACHE_GENERATOR)})
+            if r.get('return', 1) == 0 and os.path.isdir(r.get('path') or ''):
+                return r['path']
             last = r.get('error', '')
         raise RuntimeError('no trash for the deletions here (%s)' % last)
 
