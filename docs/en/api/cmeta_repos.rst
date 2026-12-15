@@ -39,6 +39,8 @@ Constants
 
 .. autodata:: cmeta.repos.INDEX_LOCK_TIMEOUT_ENV
 
+.. autodata:: cmeta.repos.INDEX_PROGRESS_AFTER_SECONDS
+
 .. autodata:: cmeta.repos.MAX_MIGRATED_HOPS
 
 .. autodata:: cmeta.repos.SCOPE_KEYS

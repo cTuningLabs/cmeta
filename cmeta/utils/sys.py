@@ -784,7 +784,8 @@ def console_input():
 def _console_reader():
     """
         The console's next-character function and the context that puts the console in the mode it needs:
-        getwch on Windows (a special key's two codes dropped); on Linux and macOS cbreak mode on the standard
+        on Windows the console's key events (_windows_key_events: à is a letter, a key without a character
+        '\x00'), else getwch (a special key's two codes dropped); on Linux and macOS cbreak mode on the standard
         input (no echo, no line buffering, Ctrl-C still a signal), one UTF-8 character per call, an escape
         sequence (an arrow key) dropped as a whole - a lone Escape stays Escape.
     """
@@ -792,11 +793,18 @@ def _console_reader():
     import sys
 
     if os.name == 'nt':
+        reader = _windows_key_events()
+        if reader is not None:
+            return reader
+
         try:
             import msvcrt                                  # part of every Python on Windows
         except ImportError:
             return None
 
+        # Only when the console's key events cannot be read (they always can when console_input() says yes): getwch
+        # gives a special key as '\x00' or '\xe0' and its code, and the letter à (U+00E0) as '\xe0' too - it is
+        # taken here as a special key, and the key after it is lost (cMeta from 0.43 until 2026-12-15 always read this way).
         def getch():
             ch = msvcrt.getwch()
             if ch in ('\x00', '\xe0'):                     # a special key: its code follows
@@ -842,6 +850,123 @@ def _console_reader():
         return ch
 
     return getch, cbreak()
+
+############################################################
+def _windows_key_events():
+    """
+        The console's keys on Windows read as key events (ReadConsoleInputW), each with the character it gives:
+        the letter à (U+00E0, the key "0" of a French keyboard) is a letter, where msvcrt.getwch() gives it as
+        '\xe0' - the same code as the first half of an arrow key - and cMeta before 2026-12-15 lost it with the key
+        after it. A key that gives no character (an arrow, Shift, F1) is '\x00'; a key held down gives its
+        character as often as it repeats; a character typed with Alt on the number pad comes when Alt is let go;
+        a character outside the BMP (two UTF-16 halves, an emoji) comes whole. While the value is read the
+        console gives keys, not lines: no echo, Ctrl-C a key ('\x03'), no VT sequences (an arrow would come as
+        Escape and letters); its mode is put back after. The standard library alone (ctypes).
+
+        Returns:
+            tuple or None: (getch, the context that sets the console's mode), or None when the standard input
+            is not a console that can be read that way.
+    """
+    import contextlib
+    import ctypes
+    import sys
+    from ctypes import wintypes
+
+    try:
+        import msvcrt
+        k32 = ctypes.WinDLL('kernel32', use_last_error = True)
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stdin.fileno()))
+        mode = wintypes.DWORD()
+        if not k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return None
+    except Exception:
+        return None
+
+    class KEY_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [('bKeyDown', wintypes.BOOL), ('wRepeatCount', wintypes.WORD), ('wVirtualKeyCode', wintypes.WORD),
+                    ('wVirtualScanCode', wintypes.WORD), ('UnicodeChar', wintypes.WCHAR),
+                    ('dwControlKeyState', wintypes.DWORD)]
+
+    class EVENT(ctypes.Union):
+        _fields_ = [('KeyEvent', KEY_EVENT_RECORD), ('_size', ctypes.c_byte * 16)]
+
+    class INPUT_RECORD(ctypes.Structure):
+        _fields_ = [('EventType', wintypes.WORD), ('Event', EVENT)]
+
+    KEY_EVENT, VK_MENU = 0x0001, 0x12
+    # processed input (Ctrl-C a signal), line input, echo, virtual terminal input: all off while a value is read
+    OFF = 0x0001 | 0x0002 | 0x0004 | 0x0200
+
+    waiting = []
+
+    def unit():
+        """The next UTF-16 unit a key gives ('\x00' for a key without a character; '' when the console ends)."""
+        while True:
+            if waiting:
+                return waiting.pop(0)
+            record = INPUT_RECORD()
+            read = wintypes.DWORD()
+            if not k32.ReadConsoleInputW(handle, ctypes.byref(record), 1, ctypes.byref(read)):
+                return ''
+            if read.value != 1 or record.EventType != KEY_EVENT:
+                continue                                   # the mouse, a resize, the focus: not keys
+            key = record.Event.KeyEvent
+            ch = key.UnicodeChar or '\x00'
+            if key.bKeyDown:
+                if ch != '\x00':
+                    waiting.extend([ch] * (max(1, key.wRepeatCount) - 1))
+                return ch
+            if key.wVirtualKeyCode == VK_MENU and ch != '\x00':
+                return ch                                  # Alt let go after a number on the pad: its character
+
+    def getch():
+        ch = unit()
+        if '\ud800' <= ch <= '\udbff':                     # the first half of a character outside the BMP
+            low = unit()
+            if '\udc00' <= low <= '\udfff':
+                return (ch + low).encode('utf-16-le', 'surrogatepass').decode('utf-16-le')
+            waiting.insert(0, low)
+            return '\x00'                                 # a half alone is no character
+        if '\udc00' <= ch <= '\udfff':
+            return '\x00'
+        return ch
+
+    @contextlib.contextmanager
+    def keys_not_lines():
+        old = mode.value
+        k32.SetConsoleMode(handle, old & ~OFF)
+        try:
+            yield
+        finally:
+            k32.SetConsoleMode(handle, old)
+
+    return getch, keys_not_lines()
+
+
+def hidden_as_before(value):
+    """
+        A value typed at read_hidden() as cMeta 0.43 until 2026-12-15 kept it on Windows: every letter à (U+00E0) left
+        out together with the character typed after it (msvcrt.getwch() gives à with the code of an arrow key's
+        first half). A passphrase made at that time with an à opens with this; the one typed today is whole.
+
+        Args:
+            value (str): What was typed, whole.
+        Returns:
+            str or None: The value as it was kept then, or None when it has no à (it was kept the same).
+    """
+    if not value or '\xe0' not in value:
+        return None
+    kept = []
+    skip = 0
+    for ch in value:
+        if skip:
+            skip -= 1
+            continue
+        if ch == '\xe0':
+            skip = 1
+            continue
+        kept.append(ch)
+    return ''.join(kept)
 
 ############################################################
 def no_window_flags():

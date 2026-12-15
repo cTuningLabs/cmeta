@@ -69,6 +69,10 @@ def test_the_browser_detached(cm, monkeypatch):
     r = cm.access({'category': 'utils', 'command': 'view_cref', 'arg1': 'log::my log', 'con': False})
     assert r['return'] == 0 and r['opened'] is True and calls[-1] == ('default', r['url'], 2)
     # a command of one's own, from the config: started with Popen, detached, nothing waited for; %s = the address
+    # (no display seen: on a machine with one - WSLg sets DISPLAY - Python's webbrowser, asked for the first time,
+    # asks xdg-settings for the default browser through Popen, which is the stand-in below)
+    monkeypatch.delenv('DISPLAY', raising=False)
+    monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
     popen = []
 
     class Fake:

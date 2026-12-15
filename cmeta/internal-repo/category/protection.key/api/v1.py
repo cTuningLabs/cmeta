@@ -13,6 +13,7 @@ protection.key - the keys of protected files, kept as artifacts (README.md). The
     cx protection.key open <key>                               does it open here? The key itself is never shown
     cx protection.key status [<key>]                           what a key is, who holds it, which person I am here
     cx protection.key identity [<person key>]                  say which person's key is mine on this machine
+    cx protection.key lock_for [<key>] [--unset]               the key a file is locked FOR when no key is named
     cx protection.key selftest                                 the checks, with throwaway keys in a throwaway cMeta home
 
     cx protection encode <file> --key=<team key>               a file sealed with a team's key
@@ -37,9 +38,16 @@ WHO I AM: a command that opens a team's key is told which person's key opens it:
 variable CMETA_PROTECTION_IDENTITY, else the key protection_identity of the default config. Nothing is guessed: with
 none of them the command stops and lists the person's keys whose private half is on this machine.
 
+THE KEY TO LOCK FOR (2026-12-14): a person's or a team's key that a file is sealed FOR when no key is named (cx
+protection encode <file>, the task lock-file of cMeta AOps), apart from who I am - say a team's key held by my own
+key and a recovery key. The key protection_lock_for of the default config, written as alias,UID by `cx
+protection.key lock_for <key>` and found again by its UID. Without it, such a file is sealed for who I am, as before.
+
 THE PASSPHRASE of a person's key: --passphrase_file=<file> (its first line), else the variable
 CMETA_PROTECTION_PASSPHRASE (--passphrase_env=<NAME> names another one), else asked at the console and not shown.
-Never a word of the command line.
+Never a word of the command line. Typed at the console it is asked again when it does not open the key: --repeat
+times in all, 3 by default (2026-12-15). A key whose passphrase was typed with the letter à on Windows before then
+(à and the key after it were left out) opens with what is typed today, with a warning.
 
 A KEY NEVER LEAVES IN AN ANSWER. `open` says that a key opens and gives its fingerprint. Code of the same process
 that needs the key hands over a dictionary (into = {}) and finds the key in it; what a command answers can be
@@ -63,8 +71,10 @@ CATEGORIES = 'category,dd9ea50e7f76467f'
 
 IDENTITY_ENV = 'CMETA_PROTECTION_IDENTITY'
 IDENTITY_KEY = 'protection_identity'             # of the default config
+LOCK_FOR_KEY = 'protection_lock_for'             # of the default config: the key a file is sealed FOR when no key is named
 PASSPHRASE_ENV = 'CMETA_PROTECTION_PASSPHRASE'
 PASSPHRASE_MIN = 8                               # characters of a new passphrase, at least
+REPEAT = 3                                       # tries of a passphrase typed at the console (--repeat)
 
 PERSON, TEAM = 'person', 'team'
 SEALED, PLAIN = 'passphrase', 'none'             # how the private half of a person's key is kept
@@ -81,6 +91,19 @@ def _err(text, code = 1):
 
 def _control(ctx):
     return (ctx or {}).get('control') or {}
+
+
+def _tries(repeat):
+    """How many times a passphrase typed at the console is asked (--repeat): (n, None) or (None, the error)."""
+    if repeat is None or repeat == '':
+        return REPEAT, None
+    try:
+        n = int(str(repeat).strip())
+    except ValueError:
+        n = 0
+    if n < 1:
+        return None, _err('--repeat takes how many times a passphrase typed at the console is asked: 1 or more (not %s)' % repeat)
+    return n, None
 
 
 def _read_yaml(path):
@@ -287,12 +310,32 @@ class Category(InitCategory):
         control = _control(ctx)
         return bool(ask) or bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
 
-    def _config_identity(self):
+    def _config_value(self, name):
+        """A key of the default config of this cMeta home, as a text ('' when it is not set)."""
         r = self.cm.access({'category': 'config,%s' % self.cm.cfg['category_config_uid'], 'command': 'read',
                             'arg1': self.cm.cfg['default_config_name'], 'con': False})
         if r['return'] > 0:
             return ''
-        return str((r.get('config_cmeta') or {}).get(IDENTITY_KEY) or '').strip()
+        return str((r.get('config_cmeta') or {}).get(name) or '').strip()
+
+    def _config_identity(self):
+        return self._config_value(IDENTITY_KEY)
+
+    def _lock_for_name(self):
+        """(the key a file is sealed FOR when no key is named, where that is said) - ('', '') when nothing says it.
+        Only the default config says it: --for on a command names a key, --identity says who I am."""
+        name = self._config_value(LOCK_FOR_KEY)
+        return (name, 'the key %s of the default config' % LOCK_FOR_KEY) if name else ('', '')
+
+    def _lock_for(self):
+        """The key to lock for, as it is said and as it is today: (what is said, where, the key or None, the error
+        or None). Found by its UID when it is said as alias,UID: a key renamed since is the same key, and another
+        key that took its old alias is not. ('', '', None, None) when nothing says it."""
+        said, where = self._lock_for_name()
+        if not said:
+            return '', '', None, None
+        key, e = self._find(said)
+        return said, where, key, e
 
     def _identity_name(self, identity = None):
         """(the person's key that says who I am, where that was said) - ('', '') when nothing says it."""
@@ -322,9 +365,10 @@ class Category(InitCategory):
         me['said_by'] = where
         return me, None
 
-    def _passphrase(self, ctx, passphrase_file, passphrase_env, ask, whose, new = False):
+    def _passphrase(self, ctx, passphrase_file, passphrase_env, ask, whose, new = False, said = None, tries = 1):
         """A passphrase: (text, None) or (None, the error). Its file, else the variable, else asked at the console
-        (twice for a new one). Never the command line."""
+        (twice for a new one; a new one refused there - the two differ, too short - is asked again, `tries` times
+        in all). Never the command line. `said` (a dict) gets console: True when it was typed at the console."""
         text, where = None, ''
 
         if passphrase_file:
@@ -342,14 +386,29 @@ class Category(InitCategory):
             if not self._asking(ctx, ask):
                 return None, _err('the passphrase of %s is needed: --passphrase_file=<file>, or the variable %s' % (whose, PASSPHRASE_ENV))
             hidden = self.cm.utils.sys.read_hidden
-            try:
-                text = hidden('%s of %s: ' % ('A new passphrase' if new else 'Passphrase', whose))
-                if new and hidden('Once more: ') != text:
-                    return None, _err('the two passphrases differ: nothing was made')
-            except (KeyboardInterrupt, EOFError):
-                return None, _err('no passphrase was typed')
             where = 'the console'
+            if isinstance(said, dict):
+                said['console'] = True
+            tries = max(1, int(tries or 1))
+            for n in range(1, tries + 1):
+                try:
+                    text = hidden('%s of %s: ' % ('A new passphrase' if new else 'Passphrase', whose))
+                    if new and hidden('Once more: ') != text:
+                        e = _err('the two passphrases differ: nothing was made')
+                    else:
+                        text, e = self._fits(text, where, new)
+                except (KeyboardInterrupt, EOFError):
+                    return None, _err('no passphrase was typed')
+                if not e:
+                    return text, None
+                if n == tries:
+                    return None, e
+                print('cMeta warning: %s - type it again (try %d of %d)' % (e['error'].replace(': nothing was made', ''), n + 1, tries))
 
+        return self._fits(text, where, new)
+
+    def _fits(self, text, where, new):
+        """A passphrase that may be used: (text, None) or (None, why not)."""
         if not text:
             return None, _err('the passphrase from %s is empty' % where)
         if new and not text.strip():
@@ -359,8 +418,26 @@ class Category(InitCategory):
             return None, _err('a new passphrase has %d characters at least (the one from %s has %d)' % (PASSPHRASE_MIN, where, len(text)))
         return text, None
 
-    def _private(self, ctx, P, sodium, person, passphrase_file = None, passphrase_env = None, ask = False):
-        """The private half of a person's key that is on this machine: (32 bytes, None) or (None, the error)."""
+    def _unseal(self, P, raw, phrase, sodium):
+        """The private half opened by a passphrase: (bytes, False), (bytes, True) when it opened only with the passphrase
+        as cMeta 0.43 until 2026-12-15 kept a typed à on Windows (left out with the key after it), or (None, False)."""
+        try:
+            return P.unseal(raw, phrase, sodium = sodium), False
+        except P.Refused:
+            pass
+        before = getattr(self.cm.utils.sys, 'hidden_as_before', None)
+        old = before(phrase) if before else None
+        if old:
+            try:
+                return P.unseal(raw, old, sodium = sodium), True
+            except P.Refused:
+                pass
+        return None, False
+
+    def _private(self, ctx, P, sodium, person, passphrase_file = None, passphrase_env = None, ask = False, repeat = None):
+        """The private half of a person's key that is on this machine: (32 bytes, None) or (None, the error). A
+        passphrase typed at the console is asked again when it does not open it (`repeat` times in all, 3 by
+        default); one from a file or a variable is tried once."""
         public, e = self._public(person)
         if e:
             return None, e
@@ -375,13 +452,27 @@ class Category(InitCategory):
         if person['desc'].get('private_sealed') == PLAIN:
             private = _unb64(raw.decode('ascii', 'replace'))
         else:
-            phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, ask, person['name'])
+            tries, e = _tries(repeat)
             if e:
                 return None, e
-            try:
-                private = P.unseal(raw, phrase, sodium = sodium)
-            except P.Refused:
-                return None, _err('the private half of %s does not open: a wrong passphrase, or its file was changed' % person['name'])
+            for n in range(1, tries + 1):
+                said = {}
+                phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, ask, person['name'], said = said)
+                if e:
+                    return None, e
+                private, old = self._unseal(P, raw, phrase, sodium)
+                if private is not None:
+                    if old and not _control(ctx).get('quiet'):
+                        print('cMeta warning: %s opened with its passphrase as cMeta kept it on Windows before 2026-12-15: '
+                              'every letter \u00e0 left out with the key typed after it. It goes on opening so, with what you '
+                              'type; a key made today keeps every letter.' % person['name'])
+                    break
+                if not said.get('console'):
+                    return None, _err('the private half of %s does not open: a wrong passphrase, or its file was changed' % person['name'])
+                if n == tries:
+                    return None, _err('the private half of %s does not open%s: a wrong passphrase, or its file was changed'
+                                      % (person['name'], ' (%d tries)' % tries if tries > 1 else ''))
+                print('cMeta warning: this passphrase does not open %s - try %d of %d' % (person['name'], n + 1, tries))
 
         try:
             fits = len(private) == 32 and sodium.box_public(private) == public
@@ -391,7 +482,8 @@ class Category(InitCategory):
             return None, _err('the private half of %s is not the other half of the public one in its _desc.yaml' % person['name'])
         return private, None
 
-    def _team_key(self, ctx, P, sodium, team, identity = None, passphrase_file = None, passphrase_env = None, ask = False, private = None):
+    def _team_key(self, ctx, P, sodium, team, identity = None, passphrase_file = None, passphrase_env = None, ask = False, private = None,
+                  repeat = None):
         """A team's key opened by the person I am: (the key, my person's key, None) or (None, None, the error)."""
         me, e = self._identity(identity)
         if e:
@@ -425,7 +517,7 @@ class Category(InitCategory):
             if private is None:
                 return None, None, _err('the private half handed over is not the one of %s' % me['name'])
         else:
-            private, e = self._private(ctx, P, sodium, me, passphrase_file, passphrase_env, ask)
+            private, e = self._private(ctx, P, sodium, me, passphrase_file, passphrase_env, ask, repeat)
             if e:
                 return None, None, e
 
@@ -441,7 +533,7 @@ class Category(InitCategory):
 
     ########################################################################################################
     def person_(self, ctx, arg1 = None, who = None, no_passphrase = False, public = None, passphrase_file = None, passphrase_env = None,
-                tags = None, default = False):
+                tags = None, default = False, repeat = None):
         """A person's key: a new pair of halves, kept as an artifact.
 
         The public half goes into the artifact's _desc.yaml and is no secret. The private half is sealed by a
@@ -461,6 +553,8 @@ class Category(InitCategory):
             passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
             tags (str): More tags for the artifact.
             default (bool): Also make it the key that says who I am on this machine (cx protection.key identity).
+            repeat (int): How many times a new passphrase typed at the console is asked when it is refused (the two
+                differ, too short): 3 by default.
         """
         con = _control(ctx).get('con', False)
         if not arg1:
@@ -487,7 +581,10 @@ class Category(InitCategory):
             if no_passphrase:
                 secret, secret_name, desc_sealed = (_b64(private) + '\n').encode(), PLAIN_FILE, PLAIN
             else:
-                phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, False, 'the new key %s' % arg1, new = True)
+                tries, e = _tries(repeat)
+                if e:
+                    return e
+                phrase, e = self._passphrase(ctx, passphrase_file, passphrase_env, False, 'the new key %s' % arg1, new = True, tries = tries)
                 if e:
                     return e
                 # no place here: the salt of a place is worked out from the key, and a passphrase must not be checkable by it
@@ -740,7 +837,8 @@ class Category(InitCategory):
                 'holders': [h['key'] for h in entries], 'out': os.path.abspath(out) if out else None}
 
     ########################################################################################################
-    def give_(self, ctx, arg1 = None, arg2 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None):
+    def give_(self, ctx, arg1 = None, arg2 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None,
+              repeat = None):
         """Give a team's key to one more person: a copy sealed for that person's public half.
 
         Only someone who holds the key can give it: the command opens it with the person's key that says who I
@@ -753,6 +851,7 @@ class Category(InitCategory):
             identity (str): The person's key of the one who gives.
             passphrase_file (str): A file whose first line is the giver's passphrase.
             passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
+            repeat (int): How many times the passphrase typed at the console is asked when it does not open: 3 by default.
         """
         con = _control(ctx).get('con', False)
         team, e = self._find(arg1, TEAM)
@@ -776,7 +875,7 @@ class Category(InitCategory):
             return e
 
         key, me, e = self._team_key(ctx, P, sodium, team, identity, passphrase_file, passphrase_env, ask,
-                                    into.get('private') if isinstance(into, dict) else None)
+                                    into.get('private') if isinstance(into, dict) else None, repeat)
         if e:
             return e
 
@@ -840,7 +939,8 @@ class Category(InitCategory):
         return {'return': 0, 'name': team['name'], 'holder': person['name'], 'holders_left': len(team['desc']['holders'])}
 
     ########################################################################################################
-    def open_(self, ctx, arg1 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None):
+    def open_(self, ctx, arg1 = None, identity = None, passphrase_file = None, passphrase_env = None, ask = False, into = None,
+              repeat = None):
         """Does a key open here? It says yes with the key's fingerprint, or why not. The key is never shown.
 
         A team's key is opened by the person's key that says who I am; a person's key by its passphrase. Code of
@@ -854,6 +954,7 @@ class Category(InitCategory):
             passphrase_file (str): A file whose first line is the passphrase of the person's key.
             passphrase_env (str): The environment variable that holds it, when it is not CMETA_PROTECTION_PASSPHRASE.
             ask (bool): The passphrase may be asked at the console (a command typed by a person asks by itself).
+            repeat (int): How many times the passphrase typed at the console is asked when it does not open: 3 by default.
         """
         con = _control(ctx).get('con', False)
         key, e = self._find(arg1)
@@ -865,7 +966,7 @@ class Category(InitCategory):
         handed = into if isinstance(into, dict) else None
 
         if key['kind'] == PERSON:
-            private, e = self._private(ctx, P, sodium, key, passphrase_file, passphrase_env, ask)
+            private, e = self._private(ctx, P, sodium, key, passphrase_file, passphrase_env, ask, repeat)
             if e:
                 return e
             if handed is not None:
@@ -875,7 +976,7 @@ class Category(InitCategory):
             return {'return': 0, 'name': key['name'], 'kind': PERSON, 'opens': True, 'public_fingerprint': key['desc'].get('public_fingerprint')}
 
         value, me, e = self._team_key(ctx, P, sodium, key, identity, passphrase_file, passphrase_env, ask,
-                                      handed.get('private') if handed is not None else None)
+                                      handed.get('private') if handed is not None else None, repeat)
         if e:
             return e
         if handed is not None:
@@ -924,8 +1025,90 @@ class Category(InitCategory):
         return {'return': 0, 'identity': person['name'], 'identity_from': 'the key %s of the default config' % IDENTITY_KEY}
 
     ########################################################################################################
+    def lock_for_(self, ctx, arg1 = None, unset = False):
+        """Say which key a file is locked FOR on this machine when no key is named, show it, or remove it.
+
+        A person's or a team's key - one whose private half or key is elsewhere too: a file is sealed for its
+        public half (a team's key without a public half yet: for its holders by the task lock-file; cx protection
+        encode refuses it until a holder records the half). It is written as alias,UID into the default config of
+        this cMeta home, as protection_lock_for (cx config set default --meta.protection_lock_for=<key>), and found
+        again by its UID: a key renamed since is the same key. `cx protection encode <file>` and the task lock-file
+        of cMeta AOps then seal for it when no key is named; --for, --key, a key file and --identity on a command
+        still come first. Without it they seal for who I am, as before. Who I am (cx protection.key identity) is not
+        changed by it: that key still opens files and teams' keys.
+
+        Args:
+            arg1 (str): The person's or team's key to lock for (default: only show).
+            unset (bool): Remove it: a file is sealed for who I am again when no key is named.
+        """
+        con = _control(ctx).get('con', False)
+        config = 'config,%s' % self.cm.cfg['category_config_uid']
+        said, where, key, e = self._lock_for()
+        answer = {'return': 0, 'lock_for': said or None, 'lock_for_from': where or None}
+        if key and key['name'] != said:
+            answer['lock_for_now'] = key['name']
+
+        if unset:
+            if arg1:
+                return _err('--unset removes the key to lock for: it takes no key (cx protection.key lock_for <key> says another one)')
+            if not said:
+                if con:
+                    print('cMeta info: no key to lock for is said on this machine: nothing to remove')
+                return dict(answer, removed = None)
+            r = self.cm.access({'category': config, 'command': 'unset', 'arg1': self.cm.cfg['default_config_name'],
+                                'meta': {LOCK_FOR_KEY: True}, 'con': False})
+            if r['return'] > 0:
+                return r
+            if con:
+                me = self._identity_name()[0]
+                print('cMeta info: the key to lock for, %s, is removed from the default config: with no key named, a file is sealed '
+                      'for who I am again (%s)' % ((key or {}).get('name') or said, me or 'nobody yet: cx protection.key identity <person key> says it'))
+            return {'return': 0, 'lock_for': None, 'lock_for_from': None, 'removed': said}
+
+        if not arg1:
+            if con:
+                if not said:
+                    me = self._identity_name()[0]
+                    print('cMeta info: no key to lock for is said on this machine: with no key named, a file is sealed for who I am (%s). '
+                          'cx protection.key lock_for <key> says another one' % (me or 'nobody yet'))
+                elif e:
+                    print('cMeta info: with no key named, a file is locked FOR %s (said by %s)' % (said, where))
+                    print('cMeta warning: %s: nothing is sealed by default until it is a key here, or "cx protection.key lock_for --unset" '
+                          'removes it' % e['error'])
+                else:
+                    print('cMeta info: with no key named, a file is locked FOR %s (said by %s%s)'
+                          % (key['name'], where, ('; recorded there as %s' % said) if key['name'] != said else ''))
+            return dict(answer, kind = key['kind'] if key else None, found = bool(key))
+
+        key, e = self._find(arg1)
+        if e:
+            return e
+        if key['kind'] == PERSON:
+            _, e = self._public(key)
+            if e:
+                return _err('%s: nothing can be sealed for it' % e['error'])
+        elif len(_unb64(key['desc'].get('public'))) != 32 and not key['desc'].get('holders'):
+            return _err('%s has neither a public half nor a holder here: nothing can be sealed for it' % key['name'])
+
+        r = self.cm.access({'category': config, 'command': 'set', 'arg1': self.cm.cfg['default_config_name'],
+                            'meta': {LOCK_FOR_KEY: key['name']}, 'con': False})
+        if r['return'] > 0:
+            return r
+
+        if con:
+            print('cMeta info: with no key named, a file is locked FOR %s on this machine (%s of the default config): cx protection encode '
+                  '<file>, cxt lock-file <file>' % (key['name'], LOCK_FOR_KEY))
+            if key['kind'] == TEAM and len(_unb64(key['desc'].get('public'))) != 32:
+                print('cMeta warning: %s has no public half recorded yet: cx protection encode seals nothing for it until a holder records '
+                      'it (cx protection.key team "%s" --public); the task lock-file locks for its holders' % (key['name'], key['name']))
+            elif key['kind'] == PERSON and not self._private_state(key)[1]:
+                print('cMeta info: its private half is not on this machine: what is sealed for it by default does not open here')
+        return {'return': 0, 'lock_for': key['name'], 'lock_for_from': 'the key %s of the default config' % LOCK_FOR_KEY, 'kind': key['kind']}
+
+    ########################################################################################################
     def status_(self, ctx, arg1 = None):
-        """What the keys of this machine are: their kind, who holds a team's key, which person I am here.
+        """What the keys of this machine are: their kind, who holds a team's key, which person I am here, and the
+        key a file is locked FOR when no key is named, when one is said (cx protection.key lock_for).
 
         Nothing secret is printed and no passphrase is asked. With a key, its details: for a person's key the
         public half to hand to whoever gives them a team's key; for a team's key its holders.
@@ -970,6 +1153,11 @@ class Category(InitCategory):
 
         said_now = today(said)
 
+        # the key to lock for: found by its UID, shown under its name of today ("lock_for_now" beside the recorded
+        # one when they differ); one that is no key here is shown as recorded, and said to be none
+        lock_said, lock_where, lock_key, _ = self._lock_for()
+        lock_now = lock_key['name'] if lock_key and lock_key['name'] != lock_said else None
+
         if con:
             # The listing is the command's own answer: plain lines under two headings, a holder per line (it was a
             # "cMeta info:" before every line, and the holders of a team's key on one long line).
@@ -977,6 +1165,19 @@ class Category(InitCategory):
             print('  I am %s' % (('%s (said by %s%s)' % (said_now or said, where, ('; recorded there as %s' % said) if said_now else '')) if said else
                                  'nobody yet: --identity=<person key>, the variable %s or the key %s of the default config says it' % (IDENTITY_ENV, IDENTITY_KEY)))
             print('')
+            if lock_said:
+                # only when one is said: without it the listing is the one of before
+                print('Lock for:')
+                if lock_key:
+                    print('  %s (said by %s%s): with no key named, a file is sealed FOR it' % (lock_key['name'], lock_where,
+                                                                                               ('; recorded there as %s' % lock_said) if lock_now else ''))
+                    if lock_key['kind'] == TEAM and len(_unb64(lock_key['desc'].get('public'))) != 32:
+                        print('  its public half is not recorded yet: cx protection encode refuses it until a holder records it '
+                              '(cx protection.key team "%s" --public); the task lock-file locks for its holders' % lock_key['name'])
+                else:
+                    print('  %s (said by %s): NOT a key of this machine - nothing is sealed by default until it is '
+                          '(cx protection.key lock_for --unset removes it)' % (lock_said, lock_where))
+                print('')
             print('Key:' if arg1 else 'All keys:')
             if not rows:
                 print('  no key is kept on this machine (cx protection.key person <alias> makes a person\'s key)')
@@ -1010,9 +1211,12 @@ class Category(InitCategory):
                     if arg1:
                         print('            in %s' % row['path'])
 
-        answer = {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows}
+        answer = {'return': 0, 'identity': said or None, 'identity_from': where or None, 'keys': rows,
+                  'lock_for': lock_said or None, 'lock_for_from': lock_where or None}
         if said_now:
             answer['identity_now'] = said_now
+        if lock_now:
+            answer['lock_for_now'] = lock_now
         return answer
 
     ########################################################################################################

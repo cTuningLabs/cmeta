@@ -1012,6 +1012,8 @@ class Repos:
                     # (a home this process cannot write: it goes on as before, "cx --reindex" heals it)
                     utils.common.console_line(f'could not index the internal repository of this engine: {r.get("error", "")}',
                                               'warning', logger=self.logger, con=con)
+                else:
+                    self._say_not_indexed(r, con)
 
             # The engine was upgraded in place: its internal repository is read again, alone (as "cx repo reindex
             # internal" would), so that what the new release brought - a category, an app - is found at once
@@ -1024,8 +1026,26 @@ class Repos:
                 if r['return']>0:
                     utils.common.console_line(f'could not index the internal repository of this engine: {r.get("error", "")}',
                                               'warning', logger=self.logger, con=con)
+                else:
+                    self._say_not_indexed(r, con)
 
         return {'return':0}
+
+    def _say_not_indexed(
+        self,
+        r,  # The answer of the quiet run of the index that init made.
+        con,  # Console mode flag of init.
+    ):
+        """
+            What a quiet run of the index at the start left out because a name in its meta file is not text (its
+            'not_indexed', see `index`): each line with its file and its cure, as a run at the console says it. The
+            run is quiet, but the artifact it left out is "not found" by the command that started it, and that
+            alone did not say why - a probe UID that YAML read as a number looked like a race of the index under
+            load (2026-12-14).
+        """
+        for d in r.get('not_indexed') or []:
+            # (logged by the run already)
+            utils.common.console_line(d['why'], 'warning', logger=None, con=con)
 
     ###################################################################################################
     def _this_internal_repo_path(self):

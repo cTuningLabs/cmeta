@@ -2,6 +2,52 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.48.1
+- **On Windows a passphrase, password or key typed at the console keeps every letter, `à` too.** The masked prompt
+  (`cmeta.utils.sys.read_hidden`, since 0.43) read the console with `msvcrt.getwch()`, which gives `à` (U+00E0, the
+  key "0" of a French keyboard) with the same code as the first half of an arrow key: `à` was dropped together with
+  the key typed after it, and an `à` at the end took the Enter. It reads the console's key events now
+  (`ReadConsoleInputW`, the standard library's ctypes): a key that gives a character is that character, a key that
+  gives none (an arrow, Shift) is dropped, a key held down repeats, Alt with the number pad gives its character, a
+  character outside the BMP comes whole; while the value is read the console gives keys, not lines (no echo, Ctrl-C a
+  key, no VT sequences) and its mode is put back after. A key of `protection.key` made then with an `à` in its
+  passphrase still opens with what is typed today: the passphrase is also tried as it was kept then
+  (`cmeta.utils.sys.hidden_as_before`), and a warning says so. Linux and macOS read UTF-8 and were not touched.
+  `utils/sys.py`; real Windows consoles fed with key events (`test_utils_sys_read_hidden_windows_console.py`, five
+  tests) and one more test of the old reading.
+- **A passphrase typed at the console gets three tries: `--repeat=<n>`.** A passphrase that did not open a person's
+  key ended the command at once - a backup to unlock, a file to open from a file manager, all asked again from the
+  start. Typed at the console it is asked again now, three times in all; `--repeat=<n>` says how many (`cx
+  protection.key open`, `give`, `person`; `cx protection decode` and `encode --key`; the task `lock-file` of cMeta
+  AOps passes its own `--repeat` on). A new passphrase refused at the console - the two differ, too short - is asked
+  again the same way. A passphrase from `--passphrase_file` or a variable is tried once: it would say the same again.
+  `category/protection.key/`, `category/protection/`; eight tests (`test_protection_repeat.py`).
+- **`cx --version` no longer fails when the site that says the latest version does not answer.** The command
+  printed the versions and then exited 1 with "Accessing latest version info failed" whenever cTuning.ai did not
+  answer (a restart of the site, a machine without a network): a script that asks the version stopped there. It is
+  a warning now ("the latest version of cMeta could not be asked for: ..."), the exit code is 0 and the answer says
+  why in `last_cmeta_version_error`. `core.py`; two tests (`test_version_when_the_site_is_down.py`).
+- **What a quiet run of the index at the start left out is said.** A run of the index that cMeta starts by itself
+  (a home without its index, an engine moved to another folder) is quiet; an artifact it left out because a name in
+  its meta file is not text - a UID of digits alone that YAML read as a number - was then only "not found" by the
+  command that started it. The line with the file and its cure is printed now, as a run at the console prints it.
+  The release test writes its probe UID in quotes (unquoted, it was a number about once in 2,000 runs).
+  `repos.py`; one test.
+- **A default key to lock for, apart from who I am: `cx protection.key lock_for <key>`.** `cx protection encode
+  <file>` with no key named sealed for who I am - a person's key - so a file meant for a team's key (one's own key
+  and a recovery key together) needed `--for` every time. The key `protection_lock_for` of the default config now
+  names a person's or a team's key that such a file is sealed for: `lock_for <key>` writes it as `alias,UID`,
+  `lock_for` shows it, `lock_for --unset` removes it, and `status` shows it under `Lock for:` (its answer gains
+  `lock_for`, `lock_for_from` and, for a key renamed since, `lock_for_now`). The order with no key named:
+  `--identity` on the command, then the key to lock for, then who I am (the variable `CMETA_PROTECTION_IDENTITY`,
+  `protection_identity`); `--for`, `--key`, a key file, the variable `CMETA_PROTECTION_KEY`, `--key_typed` and
+  `--place` come first as before. A team's key is sealed for its public half. The key is found by its UID: a key
+  renamed since is the same key, another one that took its old alias is not. A key to lock for that is no key of
+  this machine, or a team's key without a recorded public half, seals nothing and says so - never for who I am in
+  its place. The warning line says "the key to lock for on this machine", and `default_key_from` names
+  `protection_lock_for`. Without the config key everything is as before. The task `lock-file` of cMeta AOps reads
+  it too. `category/protection.key/`, `category/protection/`; eight tests (`test_protection_lock_for.py`).
+
 ## 0.48.0
 - **An artifact of a category renamed by hand is found where it was moved.** A category renamed by hand keeps its
   UID, and the `_cmeta` of each of its artifacts still says the old alias. Moved to another repository (Move to of

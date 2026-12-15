@@ -92,13 +92,14 @@ def test_an_incremental_index_moves_the_records_to_this_engine(engines):
     assert os.path.normcase(os.path.normpath(str(b))) in registered(home)
 
 
-def upgraded_in_place(internal_repo):
-    """The release after, in the same folder (pip or uv upgraded the engine in place): another version, a new app."""
+def upgraded_in_place(internal_repo, uid='0123456789abcdef'):
+    """The release after, in the same folder (pip or uv upgraded the engine in place): another version, a new app (its
+    UID as given, written without quotes)."""
     meta = internal_repo / '_cmr.yaml'
     meta.write_text(meta.read_text(encoding='utf-8').replace("version: '", "version: '9", 1), encoding='utf-8')
     (internal_repo / 'app' / 'cserver-next').mkdir()
     (internal_repo / 'app' / 'cserver-next' / '_cmeta.yaml').write_text(
-        'artifact: 0123456789abcdef\ncategory: app,554a9a2199104713\n', encoding='utf-8')
+        'artifact: %s\ncategory: app,554a9a2199104713\n' % uid, encoding='utf-8')
 
 
 def cx(*words, timeout=300):
@@ -142,6 +143,22 @@ def test_the_first_command_after_an_upgrade_in_place_keeps_its_output_usable(eng
     # --version too: the start-up heals the home before the version is printed, once
     code, out, err = cx('--version')
     assert code == 0 and 'cMeta version' in out and 'indexing it again' not in out
+
+
+def test_the_first_command_after_an_upgrade_in_place_says_what_it_left_out(engines):
+    """A new app whose UID stands without quotes and is all decimal digits is read by YAML as a number, and the engine
+    leaves its folder out of the index (test_integration_names_not_text.py). The reindex of the first command is quiet:
+    it said nothing of it, and the command answered a bare "not found" - the release test's random probe UID was all
+    digits once in about 2,000 runs, and that looked like a race of the index under load (2026-12-14). It says
+    the file and the cure now."""
+    home, a, b, monkeypatch = engines
+    upgraded_in_place(a, uid='4815162342108421')
+
+    code, out, err = cx('app', 'find', 'cserver-next')
+    assert 'indexing it again' in out, out + err
+    assert code != 0 and 'not found' in err, out + err             # left out, as before
+    meta = os.path.join(str(a), 'app', 'cserver-next', '_cmeta.yaml')
+    assert 'cMeta warning: ' in out and meta in out and "artifact: '4815162342108421'" in out, out + err   # before: not said
 
 
 def test_many_commands_starting_at_once_after_an_upgrade_in_place(engines):
