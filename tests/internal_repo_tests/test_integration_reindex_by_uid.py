@@ -266,4 +266,12 @@ def test_two_registered_repositories_with_one_uid_are_said(three, capsys):
 
     r = access(cm, category='repo', command='reindex', arg1='a', con=True)
     assert r['return'] == 0, r.get('error')
-    assert 'two registered repositories carry the UID a1b2c3d4e5f60202' in capsys.readouterr().out
+    out = capsys.readouterr().out
+
+    # one UID names one repository, as one UID names one artifact: the folder that was registered with it is the
+    # repository, the other one is left out of the index and said in the words of every other double (until
+    # 2026-12-15 the later folder of repos.json took the record of the first, with a line of its own)
+    assert f'repo artifact a1b2c3d4e5f60202 is in two folders: "{repos["c"]}" is in the index, "{twin}" is left out of it' in out, out
+    assert '1 registered folder left out of the index: one UID names one repository' in out, out
+    r = access(CMeta(home=home), category='repo', command='find', arg1='a1b2c3d4e5f60202')
+    assert [os.path.normcase(a['path']) for a in r['artifacts']] == [os.path.normcase(str(repos['c']))], r

@@ -955,7 +955,8 @@ affected.
 Registered repos live in **two places**:
 
 - `<CMETA_HOME>/repos.json` — the registry (an ordered map of
-  `path → {"meta": {"method": "...", "subdir": "...", ...}}`).
+  `path → {"meta": {"method": "...", "subdir": "...", "registered": "<alias>,<UID>", ...}}`;
+  `registered` is the name the folder was registered with, see §7.9).
 - `<CMETA_HOME>/repos/<alias>/` — the default drop location when cMeta itself
   clones or extracts a repo. You can put a repo anywhere else and register it
   via `--path=` (see §7.6, `plug`).
@@ -981,7 +982,7 @@ Fields worth knowing:
 
 | Field | Purpose |
 |-------|---------|
-| `artifact` | Repo identity — `<alias>,<UID>`. Generated for you if you omit it on `cx repo add`. |
+| `artifact` | Repo identity — `<alias>,<UID>`. Generated for you if you omit it on `cx repo add`. A machine that has registered the repository keeps the name it registered (§7.9). |
 | `category` | Always `repo,f4f792ab40c7498f` (repos are themselves artifacts of the `repo` category). |
 | `permanent: true` | Refuse `cx repo delete` (used for shipped/foundational repos). |
 | `subdir` | Optional — if set, only that subdirectory of the repo is scanned for artifacts. Handy when a git repo carries mixed content. |
@@ -1183,6 +1184,48 @@ repository, `cx repo reindex <path>`) finds it back and indexes it. `cx repo unp
 drive: it stores the descriptor, so the repository stays in the repository index
 while the drive is away.
 
+**A registered repository keeps its name.** A repository says its own name -
+`artifact: <alias>,<UID>` in its `_cmr.yaml` - and that file is content of the
+repository: whoever may push the repository writes it. The machine remembers the
+name each folder was registered with (`registered` in its line of `repos.json`,
+written by `plug`, `pull` and `get`; a home from before this rule gets it at its
+first index run, which says so in one `cMeta info:` line). Every index run compares:
+
+- **Another UID in the file** - the repository goes on under its registered name.
+  One `cMeta warning:` line per run names the folder, the name it is registered
+  with and the name the file says. Nothing is taken from a file that changed: not a
+  UID that another repository has, not the UID of the home's own repository (it is
+  the same in every home).
+- **Another alias, the same UID** (a rename) - the repository is found by the new
+  alias when no other repository has it, and one `cMeta info:` line says so. The
+  scope of a call (§ [sensitivity.md](sensitivity.md)) still means it by the alias
+  it was registered with: a `hide_repos` that names the old alias goes on hiding
+  it, and an `allow_repos` or `write_repos` that names the new one grants nothing
+  until the new name is registered.
+- **A name that another repository has** - an alias stands for one repository, a
+  UID names one repository. The repository that was registered with the name has
+  it; the home's own repository (`local`) and the engine's internal one are known
+  by their folders and come before every other one, whatever the order of
+  `repos.json`. A folder whose UID another registered folder has is left out of the
+  index; a repository whose alias another one has is called `repo-<its UID>` here.
+  Both are said, and listed by `cx repo duplicates` with the folders that carry one
+  artifact UID - never an error, whatever the setting `duplicate_uids`, and never
+  moved by `--fix` or `--remove_identical`.
+
+```bash
+cx repo list                                  # a repository whose file does not say its name here has a note beside it
+cx repo reindex <folder> --take_identity      # register the name its _cmr.yaml says now: says what changes, then asks
+cx repo reindex <folder> --take_identity -f   # ... without a question (-q takes the default answer, which is no)
+cx repo duplicates                            # the folders left out for their UID, the repositories under a stand-in alias
+```
+
+`--take_identity` is for one repository, refuses a name that another registered
+repository has, and is refused under a scope. In JSON (`cx repo find -j`) such a
+repository's record has `named`: `{"registered": ..., "file": ...}`. The label
+(`sensitivity`) is another matter: it is the repository's own word, read from its
+`_cmr.yaml` at every call - an index run that finds it LOWER than the index held
+says so in one `cMeta warning:` line, once.
+
 ### 7.10 Everyday repo commands
 
 ```bash
@@ -1198,6 +1241,8 @@ cx repo space <alias>            # disk usage for the repo
 cx repo zip <alias>              # dump repo to cmr-<alias>-YYYYMMDD-HHMMSS.zip
 cx repo unzip <path.zip>         # inverse of the above (see §6.3)
 cx repo delete <alias>           # unregister AND delete files (unless permanent)
+cx repo reindex <alias>          # read its _cmr.yaml and its artifacts again (--take_identity: §7.9)
+cx repo duplicates               # one UID in two folders - artifacts, categories, repositories (§7.9, §11)
 ```
 
 `cx repo move` is intentionally **not supported** (renaming a repo would break

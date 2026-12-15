@@ -253,6 +253,22 @@ LINKS_KEPT = 100
 KEY_INDEX_WALL = 'links_wall'
 INDEX_WALL = 1
 
+# The name of a repository on this machine. A repository says its own name - `artifact: <alias>,<UID>` in its
+# _cmr.yaml - and that file is content of the repository: whoever may push the repository writes it. The machine
+# remembers the name each folder was registered with, in the registration of the folder (repos.json, under its
+# `meta`, which every engine since the registration file exists writes back as it read it): a name that a file
+# gives itself later is said and is not taken by itself (Repos._settle_names). In a record of the index of the
+# repositories: the alias a repository was registered with, while it is found by a newer one (a rename that was
+# not registered yet; the scope of a call means both, see Repos._scope_aliases), and what differs between the
+# name it has here and the name its file says (for "cx repo list"). In the index of the repositories, under a
+# key of its own that no lookup reads: the registered folders left out of the index because another folder is
+# the repository of their UID, and the ones called "repo-<UID>" because another repository has their alias.
+KEY_REPO_REGISTERED = 'registered'
+KEY_REPO_REGISTERED_ALIAS = 'registered_alias'
+KEY_REPO_NAMED = 'named'
+KEY_INDEX_LEFT_OUT_REPOS = 'left_out_repos'
+NAME_SHOWN = 80                 # what a line shows of a name that a file gives (a file's words are data)
+
 LINK_DESCRIPTOR = 'the descriptor of the repository'
 LINK_SUBDIR = 'the folder of its content (the subdir of its descriptor: by its name or through a link)'
 LINK_CATEGORIES = 'the folder of its categories'
@@ -262,6 +278,15 @@ LINK_ARTIFACTS = 'the folder of the artifacts of a category'
 LINK_SHARD = 'a shard folder'
 LINK_ARTIFACT = 'the folder of an artifact'
 LINK_META = 'the meta file of an artifact'
+
+
+def _shown(
+    name,  # A name as a file gives it.
+):
+    """A name that a file gives, as a line may show it: printable characters only, and not without end."""
+    text = ''.join(c if c.isprintable() else '?' for c in str(name or ''))
+
+    return text if len(text) <= NAME_SHOWN else text[:NAME_SHOWN] + '...'
 
 
 class _IndexProgress:
@@ -497,6 +522,11 @@ class Repos:
         self._label_cache = None
         self._verdicts = {}
         self._cmr_seen = {}
+
+        # The aliases of the indexed repositories for the scope of a call (_scope_aliases): by UID, the alias a
+        # repository is found by and the one it was registered with - kept for the index of the repositories as
+        # it was last read
+        self._names_cache = None
 
     ###################################################################################################
     def push_hidden_repos(
@@ -755,13 +785,15 @@ class Repos:
                 label, secrets, permanent = self._repo_label(a.get('path'), a.get('cmeta') or {})
                 rank, source = self._rank_of(uid, label, secrets, permanent)
 
-                if _matches(al, ul, self._hidden_names, self._hidden_patterns):
+                denied, granted, ul = self._scope_aliases(al, ul)
+
+                if any(_matches(x, ul, self._hidden_names, self._hidden_patterns) for x in denied):
                     why = 'denied'
                 elif self.clearance is None:
                     why = 'open'
                 elif rank <= self.clearance:
                     why = 'clearance'
-                elif _matches(al, ul, self._allow_names, self._allow_patterns):
+                elif _matches(granted, ul, self._allow_names, self._allow_patterns):
                     why = 'granted'
                 else:
                     why = 'label'
@@ -887,12 +919,69 @@ class Repos:
 
         a, u = str(alias or '').lower(), str(uid or '').lower()
 
+        # (a write grant by an alias means the repository that was registered with it: see _scope_aliases)
+        denied, granted, u = self._scope_aliases(a, u)
+
         for names, patterns in self._write_scopes:
-            if not _matches(a, u, names, patterns):
+            if not _matches(granted, u, names, patterns):
                 return (f'this call may not write into the repository "{name}"' if (names or patterns)
                         else 'this call may write into no repository')
 
         return None
+
+    def _scope_aliases(
+        self,
+        alias,  # The alias a caller knows a repository by (lower-case), or ''.
+        uid,  # Its UID (lower-case), or ''.
+    ):
+        """
+            The aliases by which the scope of a call means a repository - what `hide_repos`, `allow_repos` and
+            `write_repos` are matched against when they name a repository by a bare alias (an item written
+            alias,UID names it by its UID alone, and a UID never changes here: _settle_names).
+
+            A repository says its own alias, and a file can say another one tomorrow. So a DENIAL means the
+            repository by every alias it has or had on this machine - the one it is found by, the one it was
+            registered with, the one a record still carries: no rename takes a repository out of a `hide_repos`. A
+            GRANT means it by the alias it was registered with alone: no rename brings a repository under an
+            `allow_repos` or a `write_repos` written for another name, and none loses the grant it had. A
+            repository that is not in the index is known by what the caller says.
+
+            Returns:
+                tuple: (the aliases a denial is matched against, the alias a grant is matched against, the UID).
+        """
+        index_file = os.path.join(str(self.index_path), 'repo' + self.index_extension)
+
+        r = utils.files.safe_read_file_via_cache(index_file, cache=self.file_cache, fail_on_error=False, logger=self.logger)
+        index = r.get('data') if r.get('return', 1) == 0 and isinstance(r.get('data'), dict) else None
+
+        if index is None:
+            return (alias,), alias, uid
+
+        if self._names_cache is None or self._names_cache[0] is not index:
+            by_uid, by_alias = {}, {}
+
+            for repo_uid, record in (index.get(self.KEY_INDEX_UIDS) or {}).items():
+                found_by = str((record.get('cmeta_ref_parts') or {}).get('artifact_alias') or '').lower()
+                registered = str(record.get(KEY_REPO_REGISTERED_ALIAS) or '').lower() or found_by
+
+                by_uid[str(repo_uid).lower()] = (found_by, registered)
+                if found_by:
+                    by_alias[found_by] = str(repo_uid).lower()
+
+            self._names_cache = (index, by_uid, by_alias)
+
+        by_uid, by_alias = self._names_cache[1], self._names_cache[2]
+
+        if not uid and alias:
+            uid = by_alias.get(alias, '')
+
+        known = by_uid.get(uid) if uid else None
+        if known is None:
+            return (alias,), alias, uid
+
+        found_by, registered = known
+
+        return tuple(x for x in dict.fromkeys((found_by, registered, alias)) if x) or ('',), registered, uid
 
     def managing_refused(self):
         """
@@ -936,9 +1025,13 @@ class Repos:
         a = str(alias or '').lower()
         u = str(uid or '').lower()
 
-        if _matches(a, u, self._hidden_names, self._hidden_patterns):
+        # (a denial means the repository by any alias it has or had here, a grant by the one it was registered
+        # with: see _scope_aliases)
+        denied, granted, u = self._scope_aliases(a, u)
+
+        if any(_matches(x, u, self._hidden_names, self._hidden_patterns) for x in denied):
             verdict = True
-        elif self.clearance is not None and not _matches(a, u, self._allow_names, self._allow_patterns) \
+        elif self.clearance is not None and not _matches(granted, u, self._allow_names, self._allow_patterns) \
                 and self.repo_rank(a, u) > self.clearance:
             # the clearance: a repository labelled above it is hidden, unless it is granted by name
             verdict = True
@@ -1108,6 +1201,10 @@ class Repos:
         for d in r.get('links_left_out') or []:
             if not d.get('unreachable'):
                 utils.common.console_line(self.links_left_out_line(d), 'warning', logger=None, con=con)
+
+        # ... and what it found about the names and the labels of the repositories (_settle_names)
+        for kind, text in r.get('names_said') or []:
+            utils.common.console_line(text, kind, logger=None, con=con)
 
     def _index_behind_the_wall(
         self,
@@ -1434,7 +1531,9 @@ class Repos:
             Every artifact UID that two or more folders carry, from the index files alone (no scan): the record
             in the index and the folders left out of it (one UID names one artifact, see `index`). A left-out
             folder is listed only while it still carries the UID; the categories in the order of their names.
-            A category that two repositories carry is one of them (`category`: 'category'), since 2026-12-08.
+            A category that two repositories carry is one of them (`category`: 'category'), since 2026-12-08, and
+            so is a registered folder whose UID - or whose alias: its record says `what` - another registered
+            repository has (`category`: 'repo', see `_settle_names`), since 2026-12-15.
 
             Returns:
                 dict: {'return': 0, 'duplicates': [{'category', 'uid', 'kept': <record>, 'left_out': [<record>, ...]}]}
@@ -1444,7 +1543,7 @@ class Repos:
         names = sorted(os.listdir(self.index_path)) if os.path.isdir(self.index_path) else []
 
         for name in names:
-            if not name.endswith(self.index_extension) or name == 'repo' + self.index_extension:
+            if not name.endswith(self.index_extension):
                 continue
 
             path = os.path.join(self.index_path, name)
@@ -1455,6 +1554,18 @@ class Repos:
             if r['return']>0: return r
 
             index = r['data'] if isinstance(r.get('data'), dict) else {}
+
+            if name == 'repo' + self.index_extension:
+                # A registered folder whose UID another registered folder has, and a repository called
+                # "repo-<UID>" because another one has its alias (_settle_names): as the last run of the index left them
+                for uid, records in sorted((index.get(KEY_INDEX_LEFT_OUT_REPOS) or {}).items()):
+                    kept = (index.get(self.KEY_INDEX_UIDS) or {}).get(uid)
+
+                    if len(records) > 0:
+                        out.append({'category': 'repo', 'uid': uid, 'left_out': list(records),
+                                    'kept': kept if kept is not None else {'path': records[0].get('kept', ''), 'cmeta_ref_parts': {'artifact_uid': uid}}})
+
+                continue
 
             # (the index of the categories keeps the copies it passed over under a key of its own: see __init__)
             for key in (self.KEY_INDEX_LEFT_OUT, self.KEY_INDEX_LEFT_OUT_CATEGORIES):
@@ -2792,6 +2903,235 @@ class Repos:
                     pass
 
 
+    def _settle_names(
+        self,
+        paths_to_repos,  # path -> the entry of repos.json of every repository this run reaches, in the order of repos.json.
+        repos_meta,  # path -> its descriptor as read (changed here: 'artifact' becomes the name it has on this machine).
+        this_internal_repo_path,  # The folder of this engine's internal repository.
+    ):
+        """
+            The name each registered repository has on this machine, settled before anything is indexed.
+
+            A repository says its own name - `artifact: <alias>,<UID>` in its _cmr.yaml - and that file is content of
+            the repository: whoever may push the repository writes it. Until 2026-12-15 every run of the index took
+            what each file said at that moment. A pull could then give one repository the UID of another one - the
+            other one's artifacts, which name their repository by its UID, were read under the label of the first -,
+            or its alias: the alias index keeps one repository per alias and the later one of repos.json won, so
+            `local:<name>` and every artifact created without a repository named went into the repository that had
+            called itself `local`. And a new alias or UID took a repository out of the `hide_repos` that named it.
+
+            The rules (KEY_REPO_REGISTERED and its neighbours):
+
+            1. A registered folder is the repository with the UID it was registered with. A file that names
+               another UID is said and is not taken: the repository goes on under its registered name until
+               `cx repo reindex <folder> --take_identity`.
+            2. A folder without a registered name - a home from before this rule, a folder written into repos.json
+               by hand - is seen first now: the name its file says is the one it is registered with from this run
+               on (said in one line per run).
+            3. One UID names one repository, as one UID names one artifact: of two folders with one UID the one
+               that comes first in repos.json is the repository, the other one is left out of the index and
+               listed (`left_out`), like a folder whose artifact UID another folder carries.
+            4. An alias stands for one repository: for the one that was registered with it, first; then for the
+               one that asks for it first - a folder seen first now, or a repository whose file calls it by
+               another alias than the registered one (a rename: found by the new alias when that is free, and
+               still meant by a scope of a call that names the registered one). A repository whose alias another
+               one has is called `repo-<its UID>` here (`aliases`).
+            5. The home's own repository and this engine's internal one are known by their FOLDERS and come before
+               every other one, whatever the order of repos.json: no registered repository stands for their
+               alias or their UID. They need no registered name.
+
+            Returns:
+                dict: 'registered': {path: name} to write into repos.json (rule 2); 'left_out': [{'path', 'uid',
+                      'alias', 'kept'}] (rule 3, not indexed); 'aliases': [{'path', 'uid', 'alias', 'kept'}] (rule
+                      4, called repo-<UID>); 'changed': [{'path', 'registered', 'file', 'taken'}] (rules 1
+                      and 4); 'extra': {path: the keys its record of the index gets}; 'lines': [(kind, text)].
+        """
+        same = self._same_path
+        split = utils.names.split_cmeta_name
+        cmr = self.cfg['repo_meta_desc']
+
+        own_path = os.path.join(self.home_path, 'local')
+
+        def place(path):
+            return 0 if same(path, own_path) else 1 if same(path, this_internal_repo_path) else 2
+
+        order = sorted(paths_to_repos, key=place)          # (stable: the order of repos.json among the others)
+
+        def whose(path):
+            return {0: 'the home\'s own repository', 1: 'the internal repository of this engine'}.get(place(path), 'it comes first in repos.json')
+
+        def name_of(alias, uid):
+            return f'{alias},{uid}' if alias else uid
+
+        result = {'registered': {}, 'left_out': [], 'aliases': [], 'changed': [], 'extra': {}, 'lines': []}
+
+        uid_of = {}        # UID -> the folder that is the repository of that UID
+        alias_of = {}      # alias, lower-case -> the folder that the alias stands for
+
+        # (the name of the home's own repository is the engine's, also in a run that cannot read its folder)
+        local_alias, local_uid = split(str((self.cfg.get('repo_local_meta') or {}).get('artifact') or ''))
+        if local_uid:
+            uid_of[local_uid] = own_path
+        if local_alias:
+            alias_of[local_alias.lower()] = own_path
+
+        # One UID, one repository: the engine's own two, then the folders by the UID each was registered with, then
+        # the folders seen first now - a folder that is registered is never left out for one that only arrives
+        known = {}
+
+        for path in order:
+            file_alias, file_uid = split(repos_meta[path].get('artifact'))
+            engine_s = place(path) < 2
+
+            registered = (paths_to_repos[path].get('meta') or {}).get(KEY_REPO_REGISTERED)
+            reg_alias, reg_uid = ('', '') if engine_s else split(registered)
+
+            first = not engine_s and reg_uid == ''
+
+            known[path] = {'file_alias': file_alias, 'file_uid': file_uid, 'reg_alias': reg_alias,
+                           'uid': file_uid if engine_s or first else reg_uid,
+                           'engine_s': engine_s, 'first': first, 'alias': '', 'held': ''}
+
+        state = {}
+
+        for turn in ('engine_s', 'registered', 'first'):
+            for path in order:
+                s = known[path]
+
+                if ('engine_s' if s['engine_s'] else 'first' if s['first'] else 'registered') != turn:
+                    continue
+
+                holder = uid_of.get(s['uid'])
+                if holder is not None and not same(holder, path):
+                    result['left_out'].append({'path': path, 'uid': s['uid'], 'kept': holder,
+                                               'alias': s['file_alias'] if s['first'] else s['reg_alias']})
+                    continue
+
+                uid_of[s['uid']] = path
+                state[path] = s
+
+        # An alias stands for the repository that was registered with it ...
+        for path in order:
+            s = state.get(path)
+            if s is None:
+                continue
+
+            alias = s['file_alias'] if s['engine_s'] else s['reg_alias']
+            if not alias:
+                continue
+
+            holder = alias_of.get(alias.lower())
+            if holder is None or same(holder, path):
+                alias_of[alias.lower()] = path
+                # (the same alias in other capitals is no other name: written as its file writes it)
+                s['alias'] = s['held'] = s['file_alias'] if s['file_alias'].lower() == alias.lower() else alias
+            else:
+                s['lost_registered'] = (alias, holder)
+
+        # ... then for the one that asks for it first: a folder seen first now, a repository that was renamed
+        for path in order:
+            s = state.get(path)
+            if s is None or s['engine_s']:
+                continue
+
+            renamed = not s['first'] and s['file_uid'] == s['uid'] and s['file_alias'].lower() != s['reg_alias'].lower()
+
+            if (s['first'] or renamed) and s['file_alias']:
+                holder = alias_of.get(s['file_alias'].lower())
+                if holder is None or same(holder, path):
+                    alias_of[s['file_alias'].lower()] = path
+                    s['alias'] = s['file_alias']
+                    if s['first']:
+                        s['held'] = s['file_alias']
+                else:
+                    s['lost_asked'] = (s['file_alias'], holder)
+
+        # What each repository is called from here on, and what is said
+        first_seen = []
+
+        for path in order:
+            s = state.get(path)
+            if s is None:
+                continue
+
+            uid = s['uid']
+
+            # (a repository whose alias another one has is called "repo-<its UID>" here: a record of the index has
+            # both parts of a name, as every reader of the index - the code of before too - expects, and the
+            # stand-in holds nothing of the alias that is another repository's)
+            alias = s['alias']
+
+            if not alias:
+                alias = f'repo-{uid}'
+                while alias_of.get(alias.lower()) is not None and not same(alias_of[alias.lower()], path):
+                    alias += '-'
+                alias_of[alias.lower()] = path
+
+            # (a copy: the descriptor that a kept repository left in repos.json is written back as it was)
+            repos_meta[path] = dict(repos_meta[path])
+            repos_meta[path]['artifact'] = name_of(alias, uid)
+
+            if s['engine_s']:
+                continue
+
+            file_name = name_of(s['file_alias'], s['file_uid'])
+            reg_name = file_name if s['first'] else name_of(s['reg_alias'], uid)
+            shown = alias
+            extra = {}
+
+            if s['first']:
+                result['registered'][path] = file_name
+                first_seen.append(shown)
+
+            if s['file_uid'] != uid:
+                other = uid_of.get(s['file_uid'])
+                result['changed'].append({'path': path, 'registered': reg_name, 'file': file_name, 'taken': False})
+                result['lines'].append(('warning',
+                    f'repository "{shown}" ({path}): its {cmr} names another repository now - "{_shown(file_name)}"'
+                    + (f', the UID of the repository in "{other}"' if other is not None and not same(other, path) else '')
+                    + f' - and this folder is registered as "{reg_name}": it stays that repository (a name is not taken from a '
+                      f'file that changed). If the change is yours, take it with: cx repo reindex "{path}" --take_identity'))
+                extra[KEY_REPO_NAMED] = {'registered': reg_name, 'file': file_name}
+
+            elif not s['first'] and s['file_alias'].lower() != s['reg_alias'].lower():
+                taken = s['alias'].lower() == s['file_alias'].lower()
+                result['changed'].append({'path': path, 'registered': reg_name, 'file': file_name, 'taken': taken})
+                extra[KEY_REPO_NAMED] = {'registered': reg_name, 'file': file_name}
+
+                if taken:
+                    if s['held'] and s['held'].lower() != alias.lower():
+                        extra[KEY_REPO_REGISTERED_ALIAS] = s['held']
+                    result['lines'].append(('info',
+                        f'repository "{_shown(alias)}" ({path}) was registered as "{s["reg_alias"] or uid}" and its {cmr} calls it '
+                        f'"{_shown(alias)}" now: it is found by the new name. A scope of a call that names "{s["reg_alias"] or uid}" '
+                        f'still means it, and one that names the new alias grants nothing until that name is registered: '
+                        f'cx repo reindex "{path}" --take_identity'))
+                else:
+                    result['lines'].append(('warning',
+                        f'repository "{shown}" ({path}): its {cmr} calls it "{_shown(s["file_alias"])}" now, the name of the repository '
+                        f'in "{s["lost_asked"][1]}" ({whose(s["lost_asked"][1])}): not taken - it stays "{shown}"'))
+
+            if not s['alias'] and ('lost_registered' in s or 'lost_asked' in s):
+                lost, holder = s.get('lost_registered') or s['lost_asked']
+                result['aliases'].append({'path': path, 'uid': uid, 'alias': lost, 'kept': holder})
+                extra.setdefault(KEY_REPO_NAMED, {'registered': reg_name, 'file': file_name})['alias_of'] = holder
+                result['lines'].append(('warning',
+                    f'two registered repositories are called "{_shown(lost)}": the name stands for the one in "{holder}" '
+                    f'({whose(holder)}); the one in "{path}" is called "{alias}" here - give it an alias of its own in its '
+                    f'{cmr}, then: cx repo reindex "{path}"'))
+
+            if extra:
+                result['extra'][path] = extra
+
+        if first_seen:
+            n = len(first_seen)
+            result['lines'].append(('info',
+                f'{n} repositor{"y is" if n == 1 else "ies are"} registered by {"its name" if n == 1 else "their names"} from now on '
+                f'({", ".join(_shown(x) for x in first_seen[:3])}{", ..." if n > 3 else ""}): a name that a {cmr} gives its '
+                f'repository later is said and is not taken by itself (cx repo reindex <repository> --take_identity)'))
+
+        return result
+
     def _index(
         self,
         index_path,  # Folder for the index files: the index itself, or an empty temporary folder for a full rebuild.
@@ -2932,6 +3272,10 @@ class Repos:
                     if len(extra_meta)>0:
                         repo_meta.update(extra_meta)
 
+                    # (the name the folder was registered with is this machine's word about it, kept with the
+                    # registration: no part of the descriptor as the index holds it - see _settle_names)
+                    repo_meta.pop(KEY_REPO_REGISTERED, None)
+
                     repos_meta[path] = repo_meta
 
                     paths_to_repos[path] = {}
@@ -2967,6 +3311,33 @@ class Repos:
                 to_update = True
                 newly_unreachable.append(path)
             repos_to_write[path] = entry
+
+        # The name each repository has on this machine (_settle_names), settled before repos.json is written - a
+        # folder seen first now is registered there by the name its file says - and before anything is indexed. A
+        # folder whose UID is the one of another registered folder is left out of this index and stays registered
+        names = self._settle_names(paths_to_repos, repos_meta, this_internal_repo_path)
+
+        for path, name in names['registered'].items():
+            paths_to_repos[path].setdefault('meta', {})[KEY_REPO_REGISTERED] = name
+            to_update = True
+
+        # (the index of the repositories as it is now: what it holds of a folder that is left out from this run on
+        # leaves with this run, as the records of a repository out of reach do; the labels it held are compared below)
+        live_repo_records = {}
+
+        live_index_repo_file = os.path.join(str(self.index_path), 'repo' + self.index_extension)
+        if os.path.isfile(live_index_repo_file):
+            r = utils.files.safe_read_file(live_index_repo_file, fail_on_error=False, logger=self.logger)
+            if r['return']==0 and isinstance(r.get('data'), dict):
+                live_repo_records = r['data'].get(self.KEY_INDEX_UIDS) or {}
+
+        for d in names['left_out']:
+            del paths_to_repos[d['path']]
+            del repos_meta[d['path']]
+
+            if not clean and d['path'] not in delete_repo_paths and \
+               any(self._same_path(record.get('path') or '', d['path']) for record in live_repo_records.values()):
+                delete_repo_paths = list(delete_repo_paths) + [d['path']]
 
         if to_update:
             # Do not sort keys - preserve order!
@@ -3035,6 +3406,7 @@ class Repos:
             if r['return']>0: return r
             cmeta_name_parts = r['name']
 
+            # (the name the repository has on this machine: _settle_names)
             uid = cmeta_name_parts.get('uid')
             alias = cmeta_name_parts.get('alias')
             lowercase_alias = alias.lower()
@@ -3065,6 +3437,10 @@ class Repos:
                 cmeta_ref_parts['artifact_alias_lowercase'] = alias.lower()
 
             entry['cmeta_ref_parts'] = cmeta_ref_parts
+
+            # (the alias it was registered with while it is found by a newer one; what its file says when that
+            # is not the name it has here)
+            entry.update(names['extra'].get(path, {}))
 
             method = ''
             path_git = os.path.join(path, '.git')
@@ -3129,6 +3505,37 @@ class Repos:
                     continue
 
                 touched_uids.add(uid.lower())
+
+                # (a folder that took another name - cx repo reindex --take_identity - leaves the records of the
+                # name it had too)
+                for record in old_repo_records.values():
+                    had = str(record.get('cmeta_ref_parts', {}).get('artifact_uid') or '').lower()
+                    if had and had != uid.lower() and self._same_path(record.get('path', ''), touched_path):
+                        touched_uids.add(had)
+
+        # A label that is LOWER than the one the index held for the same folder is said, once (the next run finds
+        # the new one in the index): the label is the repository's own word (sensitivity in its _cmr.yaml, read at
+        # every call), so whoever may push the repository can lower it - more callers read it than before, and
+        # the machine's owner should hear of it. A label that rises, or one given where there was none, is not said
+        lowered = []
+
+        def label_rank(meta):
+            rank = sensitivity_rank(meta.get('sensitivity'))
+            return SENSITIVITY_TOP if rank is None and meta.get('secrets') else rank
+
+        for uid, record in index_repos[self.KEY_INDEX_UIDS].items():
+            before = live_repo_records.get(uid)
+            if not isinstance(before, dict) or not self._same_path(before.get('path') or '', record['path']):
+                continue
+
+            was, now = label_rank(before.get('cmeta') or {}), label_rank(record.get('cmeta') or {})
+
+            if was is not None and (now is None or now < was):
+                lowered.append(('warning',
+                    f'repository "{record["cmeta_ref_parts"].get("artifact_alias") or uid}" ({record["path"]}) is labelled '
+                    f'"{sensitivity_label(now) if now is not None else "nothing (the default of a call)"}" now - the index held '
+                    f'"{sensitivity_label(was)}": more callers read it than before. A label is the repository\'s own word '
+                    f'(sensitivity in its {self.cfg["repo_meta_desc"]}); if this change is not yours, look at who pushed it'))
 
         # (the index of the repositories is written at the end of this run, after the files of the categories)
 
@@ -3406,6 +3813,30 @@ class Repos:
         for uid, records in sorted(index_categories.get(self.KEY_INDEX_LEFT_OUT_CATEGORIES, {}).items()):
             for record in records:
                 duplicates.append(self._duplicate_record('category', index_categories[self.KEY_INDEX_UIDS][uid], record))
+
+        # ... and so is a registered folder whose UID another registered folder has (one UID names one repository,
+        # _settle_names): the index of the repositories is built whole by every run too. It is kept there under a
+        # key of its own that no lookup reads (KEY_INDEX_LEFT_OUT_REPOS), with the repositories called
+        # "repo-<UID>" because another one has their alias - "cx repo duplicates" lists both
+        path_uids = {os.path.normcase(os.path.normpath(record['path'])): uid for uid, record in index_repos[self.KEY_INDEX_UIDS].items()}
+
+        for what, doubles in (('uid', names['left_out']), ('alias', names['aliases'])):
+            for d in doubles:
+                kept_uid = path_uids.get(os.path.normcase(os.path.normpath(d['kept'])))
+                kept = index_repos[self.KEY_INDEX_UIDS].get(kept_uid)
+
+                parts = {'category_alias':'repo', 'category_uid':self.cfg['category_repo_uid'], 'artifact_uid':d['uid']}
+                if d['alias']:
+                    parts['artifact_alias'] = d['alias']
+
+                record = {'path': d['path'], 'cmeta_ref_parts': parts, 'what': what, 'kept': d['kept']}
+
+                index_repos.setdefault(KEY_INDEX_LEFT_OUT_REPOS, {}).setdefault(kept_uid or d['uid'], []).append(record)
+
+                if what == 'uid':
+                    duplicates.append({'category': 'repo', 'uid': d['uid'],
+                                       'kept': d['kept'], 'kept_repo': ((kept or {}).get('cmeta_ref_parts') or {}).get('artifact_alias') or d['uid'],
+                                       'left_out': d['path'], 'left_out_repo': d['alias'] or d['uid']})
 
         artifact_num = 0          # the artifacts this run indexed (read from their folders)
         index_num = 0             # an incremental run: the records of the index after it (it rewrites every category file)
@@ -3787,11 +4218,21 @@ class Repos:
                                       f'"{d["left_out"]}" is left out of it', 'warning', logger=self.logger, con=con)
 
         # (a category that two repositories carry is said in its own words: it is used as it always was, and a
-        # repository may carry a copy of one on purpose)
-        of_categories = len([d for d in duplicates if d['category'] == 'category'])
+        # repository may carry a copy of one on purpose; a registered folder left out for its UID in its own too)
+        of_repos = len([d for d in duplicates if d['category'] == 'repo'])
 
-        if of_categories > 0:
-            utils.common.console_line(f'{of_categories} categor{"y is" if of_categories == 1 else "ies are"} carried by two repositories: the '
+        if of_repos > 0:
+            utils.common.console_line(f'{of_repos} registered folder{"" if of_repos == 1 else "s"} left out of the index: one UID names one '
+                                      f'repository. The folder that comes first in {repos_config_path} is the repository - the home\'s own '
+                                      f'and this engine\'s before every other - and nothing of the other folder is indexed. Give that one a '
+                                      f'UID of its own in its {self.cfg["repo_meta_desc"]}, then "cx repo reindex <its folder>", or unplug it. '
+                                      f'"cx repo duplicates" lists them',
+                                      'warning', logger=self.logger, con=con)
+
+        of_categories = of_repos + len([d for d in duplicates if d['category'] == 'category'])
+
+        if of_categories > of_repos:
+            utils.common.console_line(f'{of_categories - of_repos} categor{"y is" if of_categories - of_repos == 1 else "ies are"} carried by two repositories: the '
                                       f'commands of the copy in the repository that comes first in {repos_config_path} are the ones that run. '
                                       f'"cx repo duplicates" lists them and says whether the copies differ',
                                       'warning', logger=self.logger, con=con)
@@ -3821,7 +4262,16 @@ class Repos:
                                       f'"cx repo reindex <repository>" for the repository of the file you changed',
                                       'warning', logger=self.logger, con=con)
 
-        r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates, 'not_indexed':not_indexed, 'links_left_out':links_left_out}
+        # The names (_settle_names) and the labels: what this run found changed, once per run and never per call -
+        # a name that a file gives itself and that was not taken, a rename, the folders registered by their names
+        # from this run on, an alias that two repositories carry; a label that is lower than the one the index held
+        said = list(names['lines']) + lowered
+
+        for kind, text in said:
+            utils.common.console_line(text, kind, logger=self.logger, con=con)
+
+        r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates, 'not_indexed':not_indexed, 'links_left_out':links_left_out,
+             'names_changed':names['changed'], 'names_said':said}
         return r
 
 

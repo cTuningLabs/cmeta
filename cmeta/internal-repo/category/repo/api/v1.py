@@ -45,6 +45,17 @@ def _leaves(cm, repo_path, path, entry_only = False):
     return not stays(wall(repo_path), path, below = repo_path if entry_only else None)
 
 
+def _registered_key():
+    """
+        The key, in the `meta` of a folder's registration (repos.json), of the name the folder was registered with
+        (Repos._settle_names: a name that a _cmr.yaml gives itself later is said and not taken by itself). None on an
+        engine core from before it (a server that was not restarted after an upgrade loads this file again).
+    """
+    import cmeta.repos as engine_repos
+
+    return getattr(engine_repos, 'KEY_REPO_REGISTERED', None)
+
+
 def _files_of(folder):
     """The files of a folder: their paths relative to it (with "/") -> their full paths."""
     out = {}
@@ -924,6 +935,13 @@ class Category(InitCategory):
                 repos_paths_file_lock = r['file_lock']
                 
                 if path not in repos_paths:
+                    # The name this folder is registered with is the one its descriptor says now - the person who
+                    # plugs it sees it. A name that the file gives itself later (a pull) is said by the index and
+                    # is not taken by itself (Repos._settle_names; cx repo reindex <folder> --take_identity)
+                    registered_key = _registered_key()
+                    if registered_key and isinstance(repo_meta.get('artifact'), str) and repo_meta['artifact'].strip() != '':
+                        repo_meta_to_index[registered_key] = repo_meta['artifact'].strip()
+
                     # I decided not to add params to avoid exposing sensitite info such as PAT in URL, 'params':ctx['origin']['params']}}
                     # Unless "keep" is used for USB-like or network drives
                     repos_paths[path] = {'meta':repo_meta_to_index}
@@ -1655,9 +1673,45 @@ class Category(InitCategory):
 
         p['sort'] = False
 
+        con = (params.get('ctx') or {}).get('control', {}).get('con', False)
+        p['con'] = False
+
         result = self.cm.access(p)
+        if result['return']>0: return result
+
+        if con:
+            for a in result.get('artifacts', []):
+                parts = a['cmeta_ref_parts']
+                print (parts.get('artifact_alias', parts.get('artifact_uid')) + self._named_note(a))
 
         return result
+
+    def _named_note(
+        self,
+        repo,  # A record of a repository.
+    ):
+        """
+            What a list says beside a repository whose _cmr.yaml does not say the name the repository has on this
+            machine (the record's `named`, see Repos._settle_names): '' for every other one.
+        """
+        named = repo.get('named')
+        if not isinstance(named, dict):
+            return ''
+
+        cmr = self.cm.cfg['repo_meta_desc']
+        said = ''.join(c if c.isprintable() else '?' for c in str(named.get('file', '')))[:80]
+
+        if named.get('alias_of'):
+            return f'  (its {cmr} names "{said}": that alias is the name of the repository in "{named["alias_of"]}")'
+
+        parts = repo.get('cmeta_ref_parts', {})
+        here = f'{parts.get("artifact_alias", "")},{parts.get("artifact_uid", "")}'
+
+        if here.lower() == str(named.get('registered', '')).lower():
+            return f'  (its {cmr} names "{said}": not taken - cx repo reindex "{repo.get("path", "")}" --take_identity)'
+
+        return (f'  (registered as "{named.get("registered", "")}"; cx repo reindex "{repo.get("path", "")}" --take_identity '
+                f'registers the new name)')
 
     ###############################################################################################
     def create(
@@ -2453,6 +2507,9 @@ class Category(InitCategory):
         self,
         ctx: dict,  # cMeta context.
         arg1: str = None,  # The repository: alias, UID or alias,UID (wildcards allowed), the path of its folder, or "." for the repository of the current directory.
+        take_identity: bool = False,  # Register the name its _cmr.yaml says now as the name of this folder (one repository; said first, then asked).
+        force: bool = False,  # With take_identity: take the name without a question.
+        f: bool = False,  # Shorthand for force.
     ):
         """
             Reindex registered repositories: re-read their `_cmr.yaml` and index their artifacts again,
@@ -2468,10 +2525,21 @@ class Category(InitCategory):
             for the same files; the other folder is left out of the index, said in a warning and listed
             in `duplicates`.
 
+            A registered folder keeps the name it was registered with: a `_cmr.yaml` that names another UID
+            is said by the index and is not taken, and a new alias is found without being registered
+            (`Repos._settle_names`). `--take_identity` registers the name the file says now, for one
+            repository: it says what changes - the UID, the alias, what a scope of a call that names the old
+            ones means from then on - and asks (`-f` takes it without a question; `-q` takes the default
+            answer, which is no; a call without a console takes it). It refuses a name that another
+            registered repository has, and a call under a scope.
+
             Args:
                 ctx (dict): cMeta context.
                 arg1 (str): The repository: alias, UID or alias,UID (wildcards allowed), the path of its
                     folder, or "." for the repository of the current directory. Required.
+                take_identity (bool): Register the name its `_cmr.yaml` says now as the name of this folder.
+                force (bool): With take_identity: without a question.
+                f (bool): Shorthand for force.
 
             Returns:
                 dict: A cMeta dictionary with the following keys:
@@ -2481,6 +2549,8 @@ class Category(InitCategory):
                     - **paths** (list): Their registered paths.
                     - **duplicates** (list): The folders left out of the index because their UID is there at
                       another folder (`category`, `uid`, `kept`, `kept_repo`, `left_out`, `left_out_repo`).
+                    - **identity** (dict): With take_identity: `path`, `registered` (the name before), `file`
+                      (the name its file says) and `taken` (False: they were the same, or the answer was no).
 
             Raises:
                 Exception: Propagated runtime errors, if any.
@@ -2579,6 +2649,15 @@ class Category(InitCategory):
                 return {'return':1, 'error':f'the {self.cm.cfg["repo_meta_desc"]} of the repository in "{path}" is a link that leaves the repository - a link is not '
                                             f'followed out of the repository it is in: put the file itself there, then reindex. Nothing was reindexed'}
 
+        # The name its file says now, registered as the name of this folder - asked for, said, confirmed
+        identity = None
+
+        if take_identity:
+            r = self._take_identity(ctx, paths, force or f)
+            if r['return']>0: return r
+
+            identity = r['identity']
+
         if con:
             print ('')
 
@@ -2591,7 +2670,11 @@ class Category(InitCategory):
         # ... and the ones it left out because a name in their meta file is not text (said by the index too)
         not_indexed = r.get('not_indexed', [])
 
-        if con:
+        if con and identity is not None and identity['taken']:
+            # (the records of before name the repository as it was called)
+            print (f'Reindexed the repository in "{identity["path"]}" as "{identity["file"]}"')
+
+        elif con:
             for repo, path in zip(repo_artifacts, paths):
                 repo_cmeta_ref_parts = repo['cmeta_ref_parts']
                 repo_alias = repo_cmeta_ref_parts.get('artifact_alias', '')
@@ -2606,12 +2689,183 @@ class Category(InitCategory):
         # per repository; "cx repo links" lists them)
         links_left_out = r.get('links_left_out', [])
 
+        # ... and the repositories whose file does not say the name they have here (said by the index too)
+        names_changed = r.get('names_changed', [])
+
         # Duplicates met: the offer at a terminal, the error of the setting duplicate_uids "error" (see duplicates_)
         r = self._after_index(ctx, duplicates)
         if r['return']>0: return r
 
-        return {'return':0, 'artifacts': repo_artifacts, 'paths': paths, 'duplicates': duplicates, 'not_indexed': not_indexed,
-                'links_left_out': links_left_out}
+        result = {'return':0, 'artifacts': repo_artifacts, 'paths': paths, 'duplicates': duplicates, 'not_indexed': not_indexed,
+                  'links_left_out': links_left_out, 'names_changed': names_changed}
+
+        if identity is not None:
+            result['identity'] = identity
+
+        return result
+
+    def _take_identity(
+        self,
+        ctx: dict,  # cMeta context.
+        paths: list,  # The registered folders the command names.
+        force: bool = False,  # Without a question.
+    ):
+        """
+            `cx repo reindex <repository> --take_identity`: the name the _cmr.yaml of ONE registered folder says now
+            becomes the name the folder is registered with (repos.json; Repos._settle_names keeps a registered name
+            against a file that changed). Said before it is done - what changes, and what a scope of a call that
+            names the old UID or alias means afterwards - and asked at a console, as a deletion is: -f takes it
+            without a question, -q takes the default answer (no), a run without a terminal gets the error that
+            names -f, a call without a console takes it. Refused: under a scope, for the home's own repository and
+            the engine's (known by their folders), and for a name that another registered repository has.
+
+            Returns:
+                dict: {'return': 0, 'identity': {'path', 'registered', 'file', 'taken'}} - nothing is indexed here.
+        """
+        con = ctx.get('control', {}).get('con', False)
+        quiet = ctx.get('control', {}).get('quiet', False)
+
+        repos = self.cm.repos
+        cmr = self.cm.cfg['repo_meta_desc']
+        split = utils.names.split_cmeta_name
+
+        key = _registered_key()
+        if key is None:
+            return {'return':1, 'error':'this server runs an engine core older than this command: restart it'}
+
+        why = repos.managing_refused()
+        if why: return {'return':1, 'error':why}
+
+        if repos.scoped:
+            return {'return':1, 'error':'the name a folder is registered with is changed from a shell, or by a call without a scope'}
+
+        if len(paths) != 1:
+            return {'return':1, 'error':f'--take_identity is for one repository: name it ({len(paths)} match)'}
+
+        path = paths[0]
+
+        own_path = os.path.join(repos.home_path, 'local')
+        internal_path = repos._this_internal_repo_path()
+
+        if repos._same_path(path, own_path) or repos._same_path(path, internal_path):
+            return {'return':1, 'error':'the home\'s own repository and the engine\'s internal one are known by their folders: they have no registered name to change'}
+
+        # What the file says now: a name that is text and has both its parts, as the index asks
+        r = utils.files.safe_read_file(os.path.join(path, cmr), retry_if_not_found=3, fail_on_error=False, logger=self.logger)
+        if r['return']>0: return r
+
+        said = r['data'].get('artifact') if isinstance(r.get('data'), dict) else None
+        file_alias, file_uid = split(said)
+
+        if not isinstance(said, str) or not file_alias or not file_uid:
+            return {'return':1, 'error':f'the {cmr} of "{path}" does not name the repository (artifact: <alias>,<UID>): nothing was changed'}
+
+        file_name = f'{file_alias},{file_uid}'
+
+        r = utils.files.safe_read_file(self.cm.repos_config_path, lock=False, fail_on_error=self.fail_on_error, logger=self.logger)
+        if r['return']>0: return r
+
+        repos_paths = r['data']
+
+        if path not in repos_paths:
+            return {'return':1, 'error':f'"{path}" is not in {self.cm.repos_config_path}'}
+
+        registered = (repos_paths[path].get('meta') or {}).get(key)
+        reg_alias, reg_uid = split(registered)
+        reg_name = f'{reg_alias},{reg_uid}' if reg_alias else reg_uid
+
+        identity = {'path': path, 'registered': reg_name, 'file': file_name, 'taken': False}
+
+        if not reg_uid or (reg_uid == file_uid and reg_alias == file_alias):
+            # (no registered name yet: the index registers the folder by the name its file says, at this run)
+            if con:
+                print (f'Nothing to take: "{path}" is registered as its {cmr} names it ("{file_name}")')
+            return {'return':0, 'identity':identity}
+
+        # One name, one repository: the names of the other registered folders - the one each was registered with,
+        # the one it has in the index - and the engine's own
+        taken_uids, taken_aliases = {}, {}
+
+        local_alias, local_uid = split(str((self.cm.cfg.get('repo_local_meta') or {}).get('artifact') or ''))
+        taken_uids[local_uid] = own_path
+        taken_aliases[local_alias.lower()] = own_path
+
+        r = repos.find_in_index('repo', self.cm.cfg['category_repo_uid'], scope = False)
+        if r['return']>0 and r['return']!=16: return r
+
+        for a in r.get('artifacts') or []:
+            if repos._same_path(a.get('path') or '', path):
+                continue
+            parts = a.get('cmeta_ref_parts') or {}
+            if parts.get('artifact_uid'):
+                taken_uids.setdefault(str(parts['artifact_uid']).lower(), a.get('path', ''))
+            for alias in (parts.get('artifact_alias'), a.get('registered_alias')):
+                if alias:
+                    taken_aliases.setdefault(str(alias).lower(), a.get('path', ''))
+
+        for other, entry in repos_paths.items():
+            if repos._same_path(other, path) or not isinstance(entry, dict):
+                continue
+            alias, uid = split((entry.get('meta') or {}).get(key))
+            if uid:
+                taken_uids.setdefault(uid, other)
+            if alias:
+                taken_aliases.setdefault(alias.lower(), other)
+
+        if file_uid != reg_uid and file_uid in taken_uids:
+            return {'return':1, 'error':f'the UID {file_uid} that the {cmr} of "{path}" names is the UID of the repository in '
+                                        f'"{taken_uids[file_uid]}": one UID names one repository - nothing was changed'}
+
+        if file_alias.lower() != reg_alias.lower() and file_alias.lower() in taken_aliases:
+            return {'return':1, 'error':f'the alias "{file_alias}" that the {cmr} of "{path}" names is the name of the repository in '
+                                        f'"{taken_aliases[file_alias.lower()]}": an alias stands for one repository - nothing was changed'}
+
+        if con:
+            print (f'The repository in "{path}" is registered as "{reg_name}"; its {cmr} names "{file_name}".')
+            print ('Taking that name changes, on this machine:')
+
+            if file_uid != reg_uid:
+                print (f'  - its UID: {reg_uid} -> {file_uid}. Its artifacts are the records of {file_uid} from now on, and a scope '
+                       f'of a call or a person\'s record that names {reg_uid} (hide_repos, allow_repos, write_repos) no longer means it')
+
+            if file_alias.lower() != reg_alias.lower():
+                print (f'  - its alias: "{reg_alias}" -> "{file_alias}". A scope that names "{reg_alias}" no longer means it; '
+                       f'one that names "{file_alias}" does')
+
+            print (f'  - nothing of its content, and not its label: the label is read from its {cmr} at every call, taken or not')
+
+            if not force:
+                if quiet:
+                    print ('  Not taken: -q takes the default answer, which is no - add -f (--force) to take the name without a question')
+                    return {'return':0, 'identity':identity}
+
+                r = utils.common.ask('  Proceed (y/N)? ', how='-f (--force) to take the name without a question')
+                if r['return']>0: return r
+
+                if r['answer'].strip().lower() not in ['y', 'yes']:
+                    print ('    Skipped!')
+                    return {'return':0, 'identity':identity}
+
+        r = utils.files.safe_read_file(self.cm.repos_config_path, lock=True, keep_locked=True, fail_on_error=self.fail_on_error, logger=self.logger)
+        if r['return']>0: return r
+
+        repos_paths = r['data']
+        file_lock = r['file_lock']
+
+        entry = repos_paths.get(path)
+        if not isinstance(entry, dict):
+            utils.files.unlock_path(self.cm.repos_config_path, file_lock=file_lock, fail_on_error=False, logger=self.logger)
+            return {'return':1, 'error':f'"{path}" is not in {self.cm.repos_config_path} any more: nothing was changed'}
+
+        entry.setdefault('meta', {})[key] = file_name
+
+        r = utils.files.safe_write_file(self.cm.repos_config_path, repos_paths, file_lock=file_lock, atomic=True,
+                                        fail_on_error=self.fail_on_error, logger=self.logger, sort_keys=False)
+        if r['return']>0: return r
+
+        identity['taken'] = True
+
+        return {'return':0, 'identity':identity}
 
     ###############################################################################################
     def links_(
@@ -2776,8 +3030,8 @@ class Category(InitCategory):
 
         if remove_identical:
             for d in duplicates:
-                # (a copy of a category is never moved without a question: see the text above)
-                if not d['identical'] or d['category'] == 'category':
+                # (a copy of a category is never moved without a question: see the text above; a repository never)
+                if not d.get('identical') or d['category'] in ('category', 'repo'):
                     continue
 
                 rr = self._to_trash(d['left_out'], d, con)
@@ -2797,20 +3051,28 @@ class Category(InitCategory):
                 print (f'{len(settled)} identical left-out cop{"y" if len(settled) == 1 else "ies"} moved to the trash')
 
         if con:
+            by_alias = len([d for d in duplicates if d.get('what') == 'alias'])
+
             if len(duplicates) == 0:
                 print ('No artifact UID is in two folders')
             else:
-                print (f'{len(duplicates)} folder(s) carry an artifact UID that another folder carries (one UID names one artifact):')
+                if len(duplicates) > by_alias:
+                    print (f'{len(duplicates) - by_alias} folder(s) carry an artifact UID that another folder carries (one UID names one artifact)' +
+                           (':' if by_alias == 0 else ','))
+                if by_alias > 0:
+                    print (f'{by_alias} registered repositor{"y carries" if by_alias == 1 else "ies carry"} an alias that another one has '
+                           f'(an alias stands for one repository):')
                 for i, d in enumerate(duplicates):
                     print ('')
                     print ('\n'.join(self._describe(d, f'{i + 1}.')))
                 print ('')
-                if all(d['category'] == 'category' for d in duplicates):
-                    print ('Settle them with "cx repo duplicates --fix" (a question per UID), or leave them: a repository may carry '
-                           'a copy of a category on purpose')
-                else:
+                # (a repository is settled by hand, as its lines say: nothing here moves or renames one)
+                if any(d['category'] not in ('category', 'repo') for d in duplicates):
                     print ('Settle them with "cx repo duplicates --fix" (a question per UID), or "cx repo duplicates --remove_identical" '
                            '(the left-out copies identical to the one in the index go to the trash)')
+                elif any(d['category'] == 'category' for d in duplicates):
+                    print ('Settle them with "cx repo duplicates --fix" (a question per UID), or leave them: a repository may carry '
+                           'a copy of a category on purpose')
 
         return {'return':0, 'duplicates':duplicates, 'settled':settled}
 
@@ -2826,6 +3088,17 @@ class Category(InitCategory):
 
             for x in d['left_out']:
                 kept_parts, x_parts = kept.get('cmeta_ref_parts', {}), x.get('cmeta_ref_parts', {})
+
+                if d['category'] == 'repo':
+                    # A registered folder whose UID - or whose alias (`what`) - another registered repository has
+                    # (Repos._settle_names): listed with the others; two whole repositories are not compared
+                    out.append({'category': 'repo', 'uid': d['uid'], 'what': x.get('what', 'uid'),
+                                'alias': kept_parts.get('artifact_alias', ''), 'left_out_alias': x_parts.get('artifact_alias', ''),
+                                'kept': kept['path'], 'kept_repo': kept_parts.get('artifact_alias') or kept_parts.get('artifact_uid', ''),
+                                'kept_repo_uid': kept_parts.get('artifact_uid', ''),
+                                'left_out': x['path'], 'left_out_repo': x_parts.get('artifact_alias') or x_parts.get('artifact_uid', ''),
+                                'left_out_repo_uid': x_parts.get('artifact_uid', '')})
+                    continue
 
                 entry = {'category': d['category'], 'uid': d['uid'],
                          'alias': kept_parts.get('artifact_alias', ''), 'left_out_alias': x_parts.get('artifact_alias', ''),
@@ -2843,6 +3116,21 @@ class Category(InitCategory):
 
     def _describe(self, d, head):
         """The lines that show one entry (see `duplicates_`)."""
+        if d['category'] == 'repo':
+            cmr = self.cm.cfg['repo_meta_desc']
+
+            if d.get('what') == 'alias':
+                return [f'{head} repo alias "{d["left_out_alias"]}" (two registered repositories are called so)',
+                        f'   the name stands for: {d["kept"]}  (repository {d["kept_repo"]}, {d["kept_repo_uid"]})',
+                        f'   under a stand-in:    {d["left_out"]}  (repo-{d["left_out_repo_uid"]}, found by its UID too)',
+                        f'   a repository: give the second one an alias of its own in its {cmr}, then cx repo reindex "{d["left_out"]}"']
+
+            return [f'{head} repo artifact {d["uid"]}' + (f' ("{d["alias"]}")' if d['alias'] else ''),
+                    f'   in the index: {d["kept"]}',
+                    f'   left out:     {d["left_out"]}',
+                    f'   a repository: nothing of the folder left out is indexed (never an error, whatever the setting duplicate_uids). '
+                    f'Give it a UID of its own in its {cmr}, then cx repo reindex "{d["left_out"]}" - or unplug it']
+
         names = d['alias'] if d['alias'] == d['left_out_alias'] or not d['left_out_alias'] else f'{d["alias"]} / {d["left_out_alias"]}'
         lines = [f'{head} {d["category"]} artifact {d["uid"]}' + (f' ("{names}")' if names else ''),
                  f'   in the index: {d["kept"]}  (repository {d["kept_repo"]})',
@@ -2873,10 +3161,13 @@ class Category(InitCategory):
             r = self._duplicates(compare=False)
             if r['return']>0: return r
 
-            todo = [d for d in r['duplicates'] if (d['uid'], os.path.normcase(d['left_out'])) not in asked]
+            # (a repository is not settled here: nothing of this command moves or renames one - its lines in
+            # "cx repo duplicates" say what to do)
+            todo = [d for d in r['duplicates'] if d['category'] != 'repo' and (d['uid'], os.path.normcase(d['left_out'])) not in asked]
             if len(todo) == 0:
                 if len(asked) == 0:
-                    print ('No artifact UID is in two folders')
+                    print ('No artifact UID is in two folders' if len(r['duplicates']) == 0 else
+                           'Nothing to settle here: what remains are repositories ("cx repo duplicates" lists them and says what to do)')
                 break
 
             d = todo[0]
@@ -2952,6 +3243,12 @@ class Category(InitCategory):
             return {'return':0}
 
         con = ctx.get('control', {}).get('con', False)
+
+        # (a registered folder left out for its UID is said by the index and listed, never offered and never an
+        # error: a repository that somebody else pushes must not be able to stop the commands of this machine)
+        met = [d for d in met if d['category'] != 'repo']
+        if not met:
+            return {'return':0}
 
         if con and self._interactive(ctx):
             print ('')

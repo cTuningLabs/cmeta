@@ -3,6 +3,50 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.48.1.1)
+- **A registered repository keeps the name it was registered with.** A repository says its own name - `artifact:
+  <alias>,<UID>` in its `_cmr.yaml` - and that file is content of the repository: whoever may push the repository
+  writes it. `repos.json` kept the folder alone, and every run of the index - also one for another repository -
+  took what each file said at that moment. So a pull of ONE repository could change what the others are: with the
+  UID of another registered repository in its file (the home's own has the same UID in every home) the other
+  repository's record in the index of repositories was replaced, and its artifacts - which name their repository
+  by its UID - were read under the label of the repository that had taken the UID: a reader with the clearance
+  `public` found the artifacts of a confidential repository, and of the home's own. With the alias of another
+  repository - `local` - the name stood for the later folder of `repos.json` (the alias index keeps one repository
+  per alias): `local:<name>`, and every artifact created without a repository named, was made in the repository
+  that had called itself `local`; `cx repo plug` of a new folder with such a name did the same. And a new alias or
+  UID took a repository out of the `hide_repos` that named it. Now the machine remembers the name each folder was
+  registered with - `registered` in the `meta` of its line in `repos.json`, written by `plug`, `pull` and `get`; a
+  home from before gets it at its first index run, said in one `cMeta info:` line - and every index run settles
+  the names before it indexes anything (`Repos._settle_names`): **another UID in the file is said** in one `cMeta
+  warning:` line per run (the folder, the registered name, the name the file says, the command) **and not
+  taken**; **a new alias with the same UID is found** when no other repository has it, said in one `cMeta info:`
+  line, while the scope of a call still means the repository by the registered alias - a denial (`hide_repos`)
+  by either alias, a grant (`allow_repos`, `write_repos`) by the registered one alone, so that no rename takes a
+  repository out of a `hide_repos` or brings one under a grant written for another name (`alias,UID` in a scope
+  names a repository by its UID, as since 0.48.1: write that in a scope that is kept); **an alias stands for one
+  repository and a UID names one repository** - the one registered with it, then the first that asks, and the
+  home's own repository and the engine's internal one, known by their FOLDERS, before every other whatever the
+  order of `repos.json`. A folder whose UID another registered folder has is left out of the index (until now the
+  later folder took the record of the first), a repository whose alias another one has is called `repo-<its UID>`
+  here and its artifacts are found as before; both are said in the words of the other doubles (`repo artifact
+  <UID> is in two folders: ...`), listed by `cx repo duplicates` with the folders that carry one artifact UID
+  (`duplicates` of an index answer, `category: repo`), never an error whatever the setting `duplicate_uids` - a
+  repository that somebody else pushes must not stop the commands of a machine - and never moved or renamed by
+  `--fix` or `--remove_identical`. **`cx repo reindex <folder> --take_identity`** registers the name the file says
+  now, for one repository: it says what changes - the UID, the alias, what a scope that names the old ones means
+  afterwards - and asks, as a deletion does (`-f` takes it without a question, `-q` takes the default answer,
+  which is no, a run without a terminal gets the error that names `-f`, a call without a console takes it); it
+  refuses a name that another registered repository has, the engine's own two repositories, and a call under a
+  scope. `cx repo list` says beside a repository what its file names when that is not its name here, and its
+  record has `named` (`registered`, `file`) for `-j`. The label (`sensitivity`) stays the repository's own word,
+  read from the file at every call: an index run that finds it LOWER than the index held says so in one `cMeta
+  warning:` line, once. Nothing of a file is shown beyond the alias and the UID it names, and those as data
+  (printable characters, 80 at most). An older engine on the same home reads and writes `repos.json` and the index
+  as before: it keeps the `meta` of a line as it read it, the index of repositories has two keys of its own that
+  no lookup reads (`left_out_repos`; `registered_alias` and `named` in a record that needs them), and the index it
+  writes is built again by the next start of this one. `repos.py`, the category `repo`; 38 tests
+  (`test_integration_repo_names.py`); two existing tests say the new rule (a twin folder of one UID is left out
+  in the place of taking the record; the alias a repository was registered with still hides it after a rename).
 - **What a repository brings is data, and what a module keeps for itself is the home's own.** Three things let a
   repository whose content somebody else writes run code or change settings on the machine that plugged it. (1) The
   pages of the engine's server found their own artifacts by alias alone - `cache::cserver--browse`,

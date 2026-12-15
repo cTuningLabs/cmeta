@@ -69,6 +69,16 @@ What is above the clearance is not found, listed, searched, drawn or read - by a
 and not written into. The scope holds for every call the request makes; a nested call can narrow it, never widen
 it.
 
+**A scope that is kept writes `alias,UID`.** A list of repositories takes aliases, UIDs, `alias,UID` items and
+patterns. An item written `alias,UID` names its repository by the UID alone - the alias is there for the reader -,
+and a UID does not change on a machine: a registered folder keeps the UID it was registered with, whatever its
+`_cmr.yaml` says later ([using-cmeta.md §7.9](using-cmeta.md)). A bare alias is matched against the names the
+repository has on this machine: a denial (`hide_repos`) means it by the alias it is found by AND by the alias it
+was registered with, so no rename takes a repository out of a `hide_repos`; a grant (`allow_repos`,
+`write_repos`) means it by the alias it was registered with alone, so no rename brings a repository under a grant
+written for another name, and none loses the grant it had. Write `alias,UID` in a person's record and in a
+config; keep bare aliases and patterns for a command line.
+
 ---
 
 ## 3. A person's record
@@ -166,6 +176,13 @@ local        personal (this machine)  -     -      above the clearance
   with its own label and readers. The index says what it left out for that reason, and `cx repo links` lists it
   ([using-cmeta.md §11](using-cmeta.md)). The home's own repository (`local`) and the engine's internal one are
   this machine's own and are not walled: put nothing into `local` that somebody else wrote without looking at it.
+- **A repository does not rename itself on your machine.** Its `_cmr.yaml` says its name, and whoever may push
+  the repository writes that file. The machine keeps the name each folder was registered with: another UID in the
+  file is said and not taken, an alias or a UID that another repository has - the home's own `local` first - is
+  never taken, and a rename opens nothing a scope did not open before. `cx repo reindex <folder> --take_identity`
+  is the one way a registered name changes. The label is the repository's own word and can be lowered by the same
+  hands: an index run that finds it lower says so; give the repositories that several people push the label they
+  need, and keep what must not be lowered in a repository that only its owners push.
 - **What a repository brings is data, and the machine's settings are the home's own.** A file of an artifact is
   loaded as JSON, YAML or text and never unpickled; an archive is checked whole before anything of it is written;
   a module's cache is the home's own artifact, never one of the same name in another repository; and where several

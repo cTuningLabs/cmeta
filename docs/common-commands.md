@@ -212,6 +212,7 @@ cx <category> reindex <artifact>        # refresh ONE record from its folder: a 
                                         #   renamed or copied in; nothing is written, stale aliases are dropped
 cx <category> reindex                   # every artifact of the category (hand-made folders included)
 cx repo reindex <repo>                  # ONE repository: its _cmr.yaml and its artifacts; the others untouched
+cx repo reindex <folder> --take_identity   # register the name its _cmr.yaml says now (said, then asked; -f: no question)
 cx <category> update <repo>:<artifact>  # refresh after editing its meta (rewrites the file: a new timestamp)
 cx --reindex                            # rebuild everything (slow — last resort)
 
@@ -248,6 +249,16 @@ such an artifact cannot be used and the index commands end with an error until i
 is settled ([using-cmeta.md §11](using-cmeta.md)). A category that two repositories
 carry is listed and said in the same way, and never refused: the copy of the
 repository that comes first is the one whose commands run.
+
+A registered repository keeps the name it was registered with (`registered` in its
+line of `repos.json`): a `_cmr.yaml` that names another UID after a pull is said in a
+`cMeta warning:` line at every index run and is not taken; a new alias with the same
+UID is found, and the scope of a call still means the repository by the registered
+one; an alias or a UID that another registered repository has is not taken at all
+(the home's own repository and the engine's come before every other).
+`cx repo reindex <folder> --take_identity` registers what the file says now; `cx
+repo duplicates` lists a folder left out for its UID and a repository under a
+stand-in alias ([using-cmeta.md §7.9](using-cmeta.md)).
 
 A link is not followed out of the repository it is in: a folder of a category or of
 an artifact, or a meta file, that is a symbolic link (on Windows also a junction)
