@@ -654,20 +654,43 @@ def _own_call(request):
     A POST, or any method but GET and HEAD, as _same_origin says: no browser said it came from a page of another
     site (a request without a browser's headers - the CLI, curl, a script - did not come from a page at all).
 
-    A GET or a HEAD only when it is shown to be the page's own: the browser says so (Sec-Fetch-Site: same-origin),
-    or - where a browser sends no such header, on a plain-http server reached by a name of the network - the
-    Referer names this server. A link that was followed from a mail, a chat or a document, and a typed address,
-    are reads: until 0.46.0 such a link ran a page's changing action with the rights of whoever followed it (a
-    browser marks it "none", and marks nothing at all on such a plain-http server). The pages call their actions
-    by POST; a program that changes something through a page does too.
+    A GET or a HEAD only when it is a call that a SCRIPT of a page of this server made - what the page's own
+    fetch(), XMLHttpRequest or EventSource sends - and nothing else. Where the browser describes the request
+    (Sec-Fetch-Site, -Mode, -Dest: every current browser does, on https and on its own machine), each word must
+    fit: the site (same-origin), the mode (cors or same-origin: a link that was followed says navigate - with the
+    attribute download too -, a preload and a fetch with a mode of its own say no-cors), the destination (empty: a
+    picture, a frame, a style sheet, a script, a worker name theirs), and no purpose (a page fetched ahead of a
+    click: prefetch, prerender, a preview). One of the three words without the others is no browser's. Where a
+    browser sends none of them - a plain-http server reached by a name of the network - the Referer names this
+    server and the request asks neither for a page nor for a picture (Accept): a followed link asks for a page.
+    That cannot tell a script's call from the load of an element that asks for anything (Accept: */* - a script,
+    a media file, a preload); and in every browser one element sends what fetch() sends: <link rel="preload"
+    as="fetch" crossorigin>. No page of the engine writes such elements from a text it shows.
+
+    A link that was followed from a mail, a chat or a document, and a typed address, are reads: until 0.46.0 such
+    a link ran a page's changing action with the rights of whoever followed it (a browser marks it "none", and
+    marks nothing at all on such a plain-http server). Until 0.48.1 every GET that the browser called same-origin
+    was the page's own - a link of this server that somebody followed on one of its pages, and a picture: a text
+    that a page shows (the README of a repository that somebody else wrote) with a picture whose address is a
+    changing address of this server ran that change as whoever opened the text. The pages call their actions by
+    POST; a program that changes something through a page does too.
     """
     if request.method not in ('GET', 'HEAD'):
         return _same_origin(request)
 
-    said = request.headers.get('sec-fetch-site', '').strip().lower()
-    if said:
-        return said == 'same-origin'
+    ahead = ' '.join(request.headers.get(name, '') for name in ('sec-purpose', 'purpose', 'x-purpose', 'x-moz')).lower()
+    if 'prefetch' in ahead or 'prerender' in ahead or 'preview' in ahead:
+        return False
 
+    site = request.headers.get('sec-fetch-site', '').strip().lower()
+    mode = request.headers.get('sec-fetch-mode', '').strip().lower()
+    dest = request.headers.get('sec-fetch-dest', '').strip().lower()
+    if site or mode or dest:
+        return site == 'same-origin' and mode in ('cors', 'same-origin') and dest == 'empty'
+
+    accept = request.headers.get('accept', '').lower()
+    if 'text/html' in accept or 'image/' in accept:
+        return False
     host = request.headers.get('host', '').strip().lower()
     try:
         return bool(host) and urllib.parse.urlsplit(request.headers.get('referer', '').strip().lower()).netloc == host
