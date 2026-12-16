@@ -1,7 +1,7 @@
 """
 Integration tests of what `cx repo plug` / `init` may register. A bare `cx repo plug` plugs the current directory, and
 typed in ~/CMETA/repos it registered the folder of the repositories itself as the repository "repos" (a `_cmr.yaml`
-written there without a word, a P14s Gen 4, 2026-09-18): every other repository was nested in it. The folder of the
+written there without a word, a Linux laptop, 2026-09-18): every other repository was nested in it. The folder of the
 repositories of the home, and the home itself, are refused now - a folder further up is not: a project can hold its
 own home (<project>/.venv/CMETA); a folder without a descriptor still becomes a repository, and says so. And a
 descriptor with a category but no artifact gets its new name written (a typo kept it in memory only, and the next
@@ -47,7 +47,7 @@ def test_the_folder_of_the_repositories_is_refused(cm, monkeypatch):
     r = access(cm, category='repo', command='plug', arg1=repos)
     assert r['return'] > 0 and 'folder of the repositories' in r['error']
 
-    # the bare plug typed in that folder, as on the P14s Gen 4
+    # the bare plug typed in that folder, as on that Linux laptop
     monkeypatch.chdir(repos)
     r = access(cm, category='repo', command='plug')
     assert r['return'] > 0 and 'folder of the repositories' in r['error']

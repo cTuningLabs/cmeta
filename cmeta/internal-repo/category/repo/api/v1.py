@@ -687,7 +687,7 @@ class Category(InitCategory):
 
             # Never the folder of the repositories of this home, nor the home itself: a repository there holds every
             # other one. A bare "cx repo plug" typed in ~/CMETA/repos registered that folder as the repository "repos"
-            # (a P14s Gen 4, 2026-09-18), and every incremental index of it could take the records of the other
+            # (a Linux laptop, 2026-09-18), and every incremental index of it could take the records of the other
             # repositories out of the index. A folder further up can be a repository of its own that holds the home:
             # a project with its virtual environment inside it (the home <project>/.venv/CMETA)
             if path:
