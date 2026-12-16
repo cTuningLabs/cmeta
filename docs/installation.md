@@ -175,8 +175,8 @@ repositories) into these commands.
 **A specific version**, to pin or to go back:
 
 ```bash
-uv tool install --force --with pip "cmeta[server]==0.48.1"
-pip install "cmeta==0.48.1"
+uv tool install --force --with pip "cmeta[server]==0.49.0"
+pip install "cmeta==0.49.0"
 ```
 
 **Moving an install from git to PyPI** (or back) is a reinstall from the other

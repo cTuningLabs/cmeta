@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.48.1.1)
+## 0.49.0
 - **The index warnings of a worker reach its log at once, with their prefix.** The warnings that a run of the index
   says whatever the console - a category alias in two spellings, two categories of one UID, a repository alias
   already in the index, an artifact without its name or its category, two UIDs under one artifact alias - were
