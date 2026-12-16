@@ -41,7 +41,43 @@ Constants
 
 .. autodata:: cmeta.repos.INDEX_PROGRESS_AFTER_SECONDS
 
+.. autodata:: cmeta.repos.INDEX_WALL
+
+.. autodata:: cmeta.repos.KEY_INDEX_LEFT_OUT_REPOS
+
+.. autodata:: cmeta.repos.KEY_INDEX_WALL
+
+.. autodata:: cmeta.repos.KEY_LINKS_LEFT_OUT
+
+.. autodata:: cmeta.repos.KEY_REPO_NAMED
+
+.. autodata:: cmeta.repos.KEY_REPO_REGISTERED
+
+.. autodata:: cmeta.repos.KEY_REPO_REGISTERED_ALIAS
+
+.. autodata:: cmeta.repos.LINKS_KEPT
+
+.. autodata:: cmeta.repos.LINK_ARTIFACT
+
+.. autodata:: cmeta.repos.LINK_ARTIFACTS
+
+.. autodata:: cmeta.repos.LINK_CATEGORIES
+
+.. autodata:: cmeta.repos.LINK_CATEGORY
+
+.. autodata:: cmeta.repos.LINK_CATEGORY_META
+
+.. autodata:: cmeta.repos.LINK_DESCRIPTOR
+
+.. autodata:: cmeta.repos.LINK_META
+
+.. autodata:: cmeta.repos.LINK_SHARD
+
+.. autodata:: cmeta.repos.LINK_SUBDIR
+
 .. autodata:: cmeta.repos.MAX_MIGRATED_HOPS
+
+.. autodata:: cmeta.repos.NAME_SHOWN
 
 .. autodata:: cmeta.repos.SCOPE_KEYS
 

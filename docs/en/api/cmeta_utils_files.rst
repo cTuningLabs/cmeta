@@ -42,11 +42,21 @@ Functions
 
 .. autofunction:: cmeta.utils.files.get_latest_tree_modification_time
 
+.. autofunction:: cmeta.utils.files.ignore_links_out
+
 .. autofunction:: cmeta.utils.files.is_dir_empty
 
 .. autofunction:: cmeta.utils.files.is_dir_within_path
 
+.. autofunction:: cmeta.utils.files.is_link
+
 .. autofunction:: cmeta.utils.files.is_path_within
+
+.. autofunction:: cmeta.utils.files.kind_in_repo
+
+.. autofunction:: cmeta.utils.files.links_out
+
+.. autofunction:: cmeta.utils.files.listdir_in_repo
 
 .. autofunction:: cmeta.utils.files.load_files
 
@@ -96,9 +106,13 @@ Functions
 
 .. autofunction:: cmeta.utils.files.shard_name
 
+.. autofunction:: cmeta.utils.files.stays_in_repo
+
 .. autofunction:: cmeta.utils.files.unlock_path
 
 .. autofunction:: cmeta.utils.files.unzip
+
+.. autofunction:: cmeta.utils.files.unzip_max_bytes
 
 .. autofunction:: cmeta.utils.files.use_soft_lock_under
 
@@ -116,7 +130,11 @@ Exceptions
 Constants
 ---------
 
+.. autodata:: cmeta.utils.files.DATA_FORMATS
+
 .. autodata:: cmeta.utils.files.ERROR_CODE_FILE_NOT_FOUND
+
+.. autodata:: cmeta.utils.files.LINK_LEAVES
 
 .. autodata:: cmeta.utils.files.LOCK_IDENTITY_RETRIES
 
@@ -156,6 +174,8 @@ Constants
 
 .. autodata:: cmeta.utils.files.LOCK_TIMEOUT_ENV
 
+.. autodata:: cmeta.utils.files.NOT_DATA
+
 .. autodata:: cmeta.utils.files.PICKLE_PROTOCOL
 
 .. autodata:: cmeta.utils.files.READ_RETRY_SECONDS
@@ -171,6 +191,10 @@ Constants
 .. autodata:: cmeta.utils.files.RETRY_NOT_FOUND_INDEX_FILE
 
 .. autodata:: cmeta.utils.files.RETRY_TIMESTAMP_FILE
+
+.. autodata:: cmeta.utils.files.UNZIP_MAX_ENV
+
+.. autodata:: cmeta.utils.files.UNZIP_MAX_GB
 
 .. autodata:: cmeta.utils.files.YAML_DUMP_KEEP
 

@@ -42,6 +42,8 @@ Functions
 
 .. autofunction:: cmeta.utils.sys.get_min_raw_host_info
 
+.. autofunction:: cmeta.utils.sys.hidden_as_before
+
 .. autofunction:: cmeta.utils.sys.load_module
 
 .. autofunction:: cmeta.utils.sys.no_window_flags
