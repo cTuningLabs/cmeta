@@ -3115,10 +3115,27 @@ class Repos:
                 lost, holder = s.get('lost_registered') or s['lost_asked']
                 result['aliases'].append({'path': path, 'uid': uid, 'alias': lost, 'kept': holder})
                 extra.setdefault(KEY_REPO_NAMED, {'registered': reg_name, 'file': file_name})['alias_of'] = holder
-                result['lines'].append(('warning',
-                    f'two registered repositories are called "{_shown(lost)}": the name stands for the one in "{holder}" '
-                    f'({whose(holder)}); the one in "{path}" is called "{alias}" here - give it an alias of its own in its '
-                    f'{cmr}, then: cx repo reindex "{path}"'))
+
+                # (the one that has the name was renamed and the rename is not finished: its file calls it by another
+                # alias now, it is found by that one, and it holds this name only as the one it was registered with -
+                # taking the new name frees this one)
+                theirs = state.get(holder)
+                renamed = (theirs is not None and not theirs['engine_s'] and not theirs['first'] and theirs['file_uid'] == theirs['uid']
+                           and theirs['file_alias'] != '' and theirs['file_alias'].lower() != lost.lower()
+                           and theirs['alias'].lower() == theirs['file_alias'].lower())
+
+                if renamed:
+                    result['lines'].append(('warning',
+                        f'two registered repositories are called "{_shown(lost)}": the name stands for the one in "{holder}" '
+                        f'({whose(holder)}), which was registered with it and whose {cmr} calls it "{_shown(theirs["file_alias"])}" '
+                        f'now - a rename that is finished by: cx repo reindex "{holder}" --take_identity -f; the one in "{path}" '
+                        f'is called "{alias}" here until then (then: cx repo reindex "{path}"), or give it an alias of its own '
+                        f'in its {cmr}, then: cx repo reindex "{path}"'))
+                else:
+                    result['lines'].append(('warning',
+                        f'two registered repositories are called "{_shown(lost)}": the name stands for the one in "{holder}" '
+                        f'({whose(holder)}); the one in "{path}" is called "{alias}" here - give it an alias of its own in its '
+                        f'{cmr}, then: cx repo reindex "{path}"'))
 
             if extra:
                 result['extra'][path] = extra

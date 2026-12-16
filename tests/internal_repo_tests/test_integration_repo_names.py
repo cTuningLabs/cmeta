@@ -434,6 +434,8 @@ def test_a_folder_plugged_under_the_alias_of_another_repository_gets_a_stand_in(
     assert r['return'] == 0, r
     assert low(f'cMeta warning: two registered repositories are called "{whose}": the name stands for the one in "{their_folder}"') in low(out), out
     assert f'is called "repo-{uid}" here' in out, out
+    warned = [line for line in out.splitlines() if line.startswith('cMeta warning: two registered repositories')]
+    assert len(warned) == 1 and '--take_identity' not in warned[0], out
 
     names = repos_of(home)
     assert names[whose][1] == same(their_folder) and names['repo-' + uid] == (uid, same(other))
@@ -465,6 +467,44 @@ def test_a_folder_plugged_under_the_alias_of_another_repository_gets_a_stand_in(
     assert r['return'] == 0 and r['identity']['taken'], r
     assert repos_of(home)['other'] == (uid, same(other)) and 'repo-' + uid not in repos_of(home)
     assert access(fresh(home), category='repo', command='duplicates')['duplicates'] == []
+
+
+def test_a_folder_plugged_under_the_old_alias_of_a_renamed_repository_is_told_how_the_rename_is_finished(home, three, tmp_path, capsys):
+    rx = three['rx']
+
+    # rx is renamed in its file and found by the new alias; it is still registered as "rx"
+    descriptor(rx, 'rx-renamed,' + UID['rx'], 'sensitivity: confidential\n')
+    run(home, 'repo', rx, con=False)
+    assert repos_of(home)['rx-renamed'] == (UID['rx'], same(rx)) and 'rx' not in repos_of(home)
+
+    # a newcomer under the old alias gets a stand-in, and the warning names the line that finishes the rename
+    uid = 'e' * 16
+    other = make_repo(tmp_path, 'other', f'rx,{uid}', 'sensitivity: public\n', ('o-own', '9' * 16))
+    capsys.readouterr()
+    r = plug(home, other, con=True)
+    out = capsys.readouterr().out
+    assert r['return'] == 0, r
+
+    warned = [line for line in out.splitlines() if line.startswith('cMeta warning: two registered repositories are called "rx"')]
+    assert len(warned) == 1, out
+    assert low(f'the name stands for the one in "{rx}"') in low(warned[0]), warned
+    assert 'calls it "rx-renamed" now' in warned[0], warned
+    assert low(f'cx repo reindex "{rx}" --take_identity -f;') in low(warned[0]), warned
+    assert low(f'is called "repo-{uid}" here until then (then: cx repo reindex "{other}")') in low(warned[0]), warned
+    assert repos_of(home)['repo-' + uid] == (uid, same(other))
+
+    # the line it names, as a person runs it: the rename is finished, and the old alias is free
+    code, said, err = cx('repo', 'reindex', str(rx), '--take_identity', '-f')
+    assert code == 0 and f'Reindexed the repository in "{rx}" as "rx-renamed,{UID["rx"]}"' in said, said + err
+    assert registered(home)['rx'] == 'rx-renamed,' + UID['rx']
+
+    # ... then the newcomer's reindex gives it the name it asked for; nothing is said about two names any more
+    capsys.readouterr()
+    run(home, 'repo', other)
+    out = capsys.readouterr().out
+    assert 'two registered repositories' not in out, out
+    names = repos_of(home)
+    assert names['rx'] == (uid, same(other)) and names['rx-renamed'] == (UID['rx'], same(rx)) and 'repo-' + uid not in names
 
 
 def test_a_folder_that_names_a_registered_uid_is_not_plugged(home, three, tmp_path):

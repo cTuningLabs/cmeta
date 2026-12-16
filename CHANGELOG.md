@@ -40,16 +40,18 @@ All notable changes to cMeta are documented here, newest first.
   scope. To rename a repository of your own: change the alias in its `_cmr.yaml`, then `cx repo reindex <folder>
   --take_identity -f` - until then the old alias stays its registered name and is given to no other repository (an
   engine from before this rule refuses that word, and takes the new name at a plain reindex; the label, the `subdir`
-  and every other key of an edited `_cmr.yaml` are taken as ever). `cx repo list` says beside a repository what its
-  file names when that is not its name here, and its record has `named` (`registered`, `file`) for `-j`. The label
-  (`sensitivity`) stays the repository's own word, read from the file at every call: an index run that finds it LOWER
-  than the index held says so in one `cMeta warning:` line, once. Nothing of a file is shown beyond the alias and the
-  UID it names, and those as data (printable characters, 80 at most). An older engine on the same home reads and
-  writes `repos.json` and the index as before: it keeps the `meta` of a line as it read it, the index of repositories
-  has two keys of its own that no lookup reads (`left_out_repos`; `registered_alias` and `named` in a record that
-  needs them), and the index it writes is built again by the next start of this one. `repos.py`, the category `repo`;
-  38 tests (`test_integration_repo_names.py`); two existing tests say the new rule (a twin folder of one UID is left
-  out in the place of taking the record; the alias a repository was registered with still hides it after a rename).
+  and every other key of an edited `_cmr.yaml` are taken as ever); the warning for a repository plugged under the old
+  alias meanwhile names that line for the renamed one, and `cx repo reindex <newcomer>` after it. `cx repo list` says
+  beside a repository what its file names when that is not its name here, and its record has `named` (`registered`,
+  `file`) for `-j`. The label (`sensitivity`) stays the repository's own word, read from the file at every call: an
+  index run that finds it LOWER than the index held says so in one `cMeta warning:` line, once. Nothing of a file is
+  shown beyond the alias and the UID it names, and those as data (printable characters, 80 at most). An older engine
+  on the same home reads and writes `repos.json` and the index as before: it keeps the `meta` of a line as it read
+  it, the index of repositories has two keys of its own that no lookup reads (`left_out_repos`; `registered_alias`
+  and `named` in a record that needs them), and the index it writes is built again by the next start of this one.
+  `repos.py`, the category `repo`; 39 tests (`test_integration_repo_names.py`); two existing tests say the new rule
+  (a twin folder of one UID is left out in the place of taking the record; the alias a repository was registered with
+  still hides it after a rename).
 - **What a repository brings is data, and what a module keeps for itself is the home's own.** Three things let a
   repository whose content somebody else writes run code or change settings on the machine that plugged it. (1) The
   pages of the engine's server found their own artifacts by alias alone - `cache::cserver--browse`,

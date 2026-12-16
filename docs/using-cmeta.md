@@ -1238,7 +1238,9 @@ finds the repository by the new alias and no longer by the old one, while the ol
 alias stays the name the repository is registered with: a scope of a call that
 names it still means this repository, and another repository plugged under the old
 alias is called `repo-<its UID>` until the name is free (`cx repo list` shows a
-note beside each of the two). Everything else of an edited `_cmr.yaml` is taken as
+note beside each of the two, and the warning said at the newcomer's plug or index
+run names the line above for the renamed one; then `cx repo reindex <newcomer>`
+gives the newcomer the name). Everything else of an edited `_cmr.yaml` is taken as
 ever, with no word to say: the label (`sensitivity`, read at every call), `subdir`,
 a title, a description. An engine from before this rule does not know
 `--take_identity` and refuses the command (`unexpected keyword argument`); there a
