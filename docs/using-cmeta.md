@@ -1226,6 +1226,25 @@ repository's record has `named`: `{"registered": ..., "file": ...}`. The label
 `_cmr.yaml` at every call - an index run that finds it LOWER than the index held
 says so in one `cMeta warning:` line, once.
 
+**Renaming a repository of your own.** Change the alias in `artifact:` of its
+`_cmr.yaml` (the UID stays), then register the new name, in one step:
+
+```bash
+cx repo reindex <folder> --take_identity -f   # by its folder, or by an alias the index knows
+```
+
+Without that word a plain `cx repo reindex` - or any other run of the index -
+finds the repository by the new alias and no longer by the old one, while the old
+alias stays the name the repository is registered with: a scope of a call that
+names it still means this repository, and another repository plugged under the old
+alias is called `repo-<its UID>` until the name is free (`cx repo list` shows a
+note beside each of the two). Everything else of an edited `_cmr.yaml` is taken as
+ever, with no word to say: the label (`sensitivity`, read at every call), `subdir`,
+a title, a description. An engine from before this rule does not know
+`--take_identity` and refuses the command (`unexpected keyword argument`); there a
+plain `cx repo reindex` takes the new name by itself - a script for both tries the
+first line and, when it is refused, the plain one.
+
 ### 7.10 Everyday repo commands
 
 ```bash
