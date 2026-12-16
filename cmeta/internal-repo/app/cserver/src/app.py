@@ -659,7 +659,7 @@ def _own_connection(request):
 
 def _local_hosts():
     """The names this server is reached by from its own machine besides localhost: local_hosts of the cserver config
-    ("fgg-thinkpad-p14s-gen-7,laptop.tail1234.ts.net"), written by its owner - a page under another name (DNS
+    ("my-laptop,laptop.tail1234.ts.net"), written by its owner - a page under another name (DNS
     rebinding) never counts."""
     v = cfg.get('local_hosts')
     items = v if isinstance(v, (list, tuple)) else str(v or '').split(',')

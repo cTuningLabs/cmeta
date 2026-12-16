@@ -779,7 +779,7 @@ def test_smart_find_by_cid_a_missing_plain_path_is_not_found(cm, tmp_path):
 
 
 def test_smart_find_by_cid_names_a_missing_path_under_a_folder_with_a_space_whole(cm, tmp_path):
-    """A folder that exists may hold a space in its name (a Windows profile "Grigori Fursin"): a missing path
+    """A folder that exists may hold a space in its name (a Windows profile "Alicia Example"): a missing path
     under it was cut at the space in the error (2026-11-04) - the existing beginning decides where it goes on."""
     spaced = tmp_path / 'my folder'
     spaced.mkdir()
@@ -1212,7 +1212,7 @@ def test_parse_date_value_rejects_nonsense(text):
 
 @pytest.mark.parametrize('name,expected', [
     ('20251206.far manager - cmeta handling', (2025, 12, 6)),
-    ('202512.gfursin - various',              (2025, 12, 1)),
+    ('202512.someone - various',              (2025, 12, 1)),
     ('20250814 - cTuning Labs',               (2025, 8, 14)),
     ('2026-05-03 notes',                      (2026, 5, 3)),
     ('20260503-1430.meeting',                 (2026, 5, 3)),

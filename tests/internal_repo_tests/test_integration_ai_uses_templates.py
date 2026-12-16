@@ -50,7 +50,7 @@ def desc_of(path):
 
 def test_templates_are_declared_in_the_meta_and_written_as_full_crefs(cm):
     a = add(cm, 'config', 'ctx-cmeta', meta={'template': {'ai_uses': {'alias': 'cmeta', 'title': 'cMeta rules', 'sort': 10}}})
-    b = add(cm, 'config', 'ctx-fgg', meta={'template': {'ai_uses': {'alias': 'fgg', 'title': 'FGG context', 'sort': 30}}})
+    b = add(cm, 'config', 'ctx-mine', meta={'template': {'ai_uses': {'alias': 'mine', 'title': 'My context', 'sort': 30}}})
     add(cm, 'config', 'plain-one')
 
     # the list: sorted by sort, with the full cRefs
@@ -60,11 +60,11 @@ def test_templates_are_declared_in_the_meta_and_written_as_full_crefs(cm):
     assert cat['return'] == 0
 
     # a new artifact with two contexts by their template aliases
-    r = add(cm, 'config', 'my-work', ai='cmeta,fgg')
+    r = add(cm, 'config', 'my-work', ai='cmeta,mine')
     d = desc_of(r['path'])
     assert len(d['ai_uses']) == 2
     assert d['ai_uses'][0].endswith('::ctx-cmeta,' + a['meta']['artifact']) and d['ai_uses'][0].startswith('config,')
-    assert d['ai_uses'][1].endswith('::ctx-fgg,' + b['meta']['artifact'])
+    assert d['ai_uses'][1].endswith('::ctx-mine,' + b['meta']['artifact'])
 
     # update appends without duplicates: an artifact alias (no template), the same alias again, a cRef
     r = cm.access({'category': 'config', 'command': 'update', 'arg1': 'local:my-work', 'con': False, 'ai_uses': 'plain-one,cmeta'})

@@ -31,7 +31,7 @@ If the user just wants a *new artifact of an existing category* (e.g. a new
 `note` or `experiment`), skip step 2 and jump to step 4.
 
 If the plugin is a **web page** — a `cserver.*` category rendering HTML/JS served
-by the internal `cserver` app and/or cPlatform — scaffold it here, then follow
+by the internal `cserver` app and/or the cTuning.ai site — scaffold it here, then follow
 **`add-cserver-plugin`** for the `web_()` render contract, the `native_action`
 AJAX pattern, and the cross-host rules.
 

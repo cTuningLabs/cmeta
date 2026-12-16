@@ -492,8 +492,8 @@ def _extract_category_artifact(
     s = s.strip().strip('()')
     
     # 1) Specific case: ignore preceding words if a 16-hex token directly precedes ':'
-    # Example: "(in fursin website) Logos   f7458783a87400f1:79541da5b57f6591"
-    #          -> f7458783a87400f1::79541da5b57f6591
+    # Example: "(in alice website) Logos   0123456789abcdef:fedcba9876543210"
+    #          -> 0123456789abcdef::fedcba9876543210
     # 2) Already normalized with '::'
     # 3) Single ':' -> normalize to '::'
     patterns = [
@@ -568,9 +568,9 @@ def _missing_path(
     _missing_path function.
 
     A path that was written but is not there, as it was most likely meant: its longest beginning
-    that exists (a folder name may hold spaces - "C:\\Users\\Grigori Fursin\\cmeta-tests\\..."), then
+    that exists (a folder name may hold spaces - "C:\\Users\\Alicia Example\\cmeta-tests\\..."), then
     the part after it up to the next space or closing mark. Until 2026-11-04 the first space ended it,
-    so the error named "C:\\Users\\Grigori" for a missing folder under that profile. Without any
+    so the error named "C:\\Users\\Alicia" for a missing folder under that profile. Without any
     existing beginning the first word is the path, as before.
 
     Args:
@@ -691,8 +691,8 @@ def _split_exact_cref_path(
     """
     _split_exact_cref_path function.
 
-    Splits an exact cRef from the path written after it: "fgg.person::X,<UID>/EMails/a.md" and
-    "{{{fgg.person::X,<UID>}}}/EMails/a.md" both give the cRef and "EMails/a.md"; a cRef alone gives no
+    Splits an exact cRef from the path written after it: "example.person::X,<UID>/EMails/a.md" and
+    "{{{example.person::X,<UID>}}}/EMails/a.md" both give the cRef and "EMails/a.md"; a cRef alone gives no
     path; "<cRef>/" alone, the artifact's own folder.
 
     Args:

@@ -747,7 +747,7 @@ All notable changes to cMeta are documented here, newest first.
   what a field holds when it is left; the fields of the lists (connections, AI uses) read a typed `;` from the text
   itself (a phone's keyboard names no key for it).
 - **The home page reads tags written as one text.** A page category whose `_cmeta` holds its tags as one text with
-  commas (`tags: cserver,web,fgg`) had every letter taken for a tag on its card; the text is now split at its commas.
+  commas (`tags: cserver,web,demo`) had every letter taken for a tag on its card; the text is now split at its commas.
 - **The artifact page renames and deletes an artifact.** Beside "Move to ...", **Rename ...** gives an artifact a new
   name - its folder renamed in one step where it is: the same UID, files and repository, so a cRef that carries the UID
   keeps working; the dialog shows the new cRef as one types - and the page opens at its new cRef with Undo (the name it
@@ -859,7 +859,7 @@ All notable changes to cMeta are documented here, newest first.
   server). The keys are declared for /settings and /cmeta.configs.
 - **A page inside a host's shell keeps to its box in dark mode.** /browse painted its dark background out to the
   window's edges (a shadow clipped to its own height) - right on the bare engine cserver, but inside a shell (the
-  cPlatform, a site of one's own) that band covered the shell's menu. A host that says `hosted` (or
+  cTuning.ai site, a site of one's own) that band covered the shell's menu. A host that says `hosted` (or
   `ctuning_server`) in `misc` gets a page that leaves the window to the shell and never colours the body.
 
 ## 0.40.0
@@ -1111,7 +1111,7 @@ All notable changes to cMeta are documented here, newest first.
   says `dated_aliases: true` (the engine's five above) warns about a new alias without a date (`cMeta warning: ...`
   on stdout, `warnings` in the answer, nothing under `-q`) and keeps the alias as given; their own `create` is gone.
   `get <name> -dt` reads `20261105.<name>` or makes it, the same name whether it exists or not.
-  `<category>_create_repo` of the `default` config (`work_create_repo: fgg`) is read by every create, so `add` and
+  `<category>_create_repo` of the `default` config (`work_create_repo: my-repo`) is read by every create, so `add` and
   `get` make an artifact in the same repository; `<category>_create_cmd` is no longer read (it ran a command on the
   new folder). `utils create_artifact_with_date` stays for the categories of older repositories whose `create`
   calls it: the base `get` with `-dt`, the same answer as before. The "+ new" form of `/browse` has the tick
@@ -1153,39 +1153,40 @@ All notable changes to cMeta are documented here, newest first.
   the lines of their code), its value on this machine, and the `cx config set` / `unset` lines that change it; the
   keys set here that no plugged artifact reads (a typo, a leftover, a key of an artifact not plugged here) under each
   config; a search (`config:`, `key:`, `repo:`, `cat:`, `is:set|unset|unread|secret|declared|code|docs|dynamic|
-  undocumented`), a view by repository, the dark theme and the cPlatform's shell. Nothing is listed that no plugged
-  artifact knows - a machine with fewer repositories shows fewer configs. A key is known from a new `configs` block in
-  an artifact's `_desc.yaml` (the config, then its keys with `desc`, `type`, `default`, `example`, `secret`), from its
-  Python code (parsed: a call of the config category and what the code takes from the answer - through variables,
-  attributes, module globals, the file's helper functions, loops over keys it spells out and helper modules imported
-  from next to it; the task engine's `global.init` route of cmeta-aops through the page's `files/configs.yaml`), and
-  from its docs (`cx config set ... # what it does` lines, Markdown tables of keys). The values of secret-like keys are
-  never sent; the values set here only to a browser on the server's own machine or one past its password
-  (`configs_values` in the `cserver` config says otherwise), never through the cPlatform; `hide_repos` applies. The
-  scan is kept per file in `cache::cserver--cmeta-configs` (local repository): about 10 s for ~1,800 files once, then
-  0.1-0.3 s. In a terminal: `cx cserver.cmeta.configs list ["<query>"]` and `scan [--force]`. The engine's own keys
-  are declared in the `_desc.yaml` of `config`, `repo`, `utils`, `cserver.browse`, `cserver.projects` and the
-  `cserver` app. Tests: `test_cserver_configs.py` (10); the counts of the home page's tests follow the second page.
-  **Both ways:** a map on the left lists the artifacts that use configs (by category) beside the configs, a line from
-  each artifact to each config it uses (solid: its code reads it, dashed: it declares its keys, dotted: its docs show
-  them); pointing at an artifact or a config lights its lines and their ends with what goes between them (how many keys
-  read, declared, shown; every key) and fades the rest; a click keeps it and shows only that - the artifact with the
-  configs it uses on top of the cards, the config with who uses it, or one artifact's keys of one config (`?art=` and
-  `?cfg=` in the address; Esc or the card's x let go); every artifact named in a card picks it the same way, a long list
-  of users is folded; one list at a time on a narrower window. The JSON carries `uses` (each artifact, its configs and
-  keys), the search `art:`, and `cx cserver.cmeta.configs artifacts ["<query>"]` prints each artifact with the configs
-  it uses. A host may name the only repositories shown in its call (`only_repos`, never from the address): a
-  cPlatform project pointer with `"only_repos": "internal,ctuninglabs@cmeta-aops"` in `cmeta_params_for_html` shows
-  the engine's and cMeta AOps' keys on a public site.
+  undocumented`), a view by repository, the dark theme and the cTuning.ai site's shell. Nothing is listed that no
+  plugged artifact knows - a machine with fewer repositories shows fewer configs. A key is known from a new `configs`
+  block in an artifact's `_desc.yaml` (the config, then its keys with `desc`, `type`, `default`, `example`, `secret`),
+  from its Python code (parsed: a call of the config category and what the code takes from the answer - through
+  variables, attributes, module globals, the file's helper functions, loops over keys it spells out and helper modules
+  imported from next to it; the task engine's `global.init` route of cmeta-aops through the page's
+  `files/configs.yaml`), and from its docs (`cx config set ... # what it does` lines, Markdown tables of keys). The
+  values of secret-like keys are never sent; the values set here only to a browser on the server's own machine or one
+  past its password (`configs_values` in the `cserver` config says otherwise), never through the cTuning.ai site;
+  `hide_repos` applies. The scan is kept per file in `cache::cserver--cmeta-configs` (local repository): about 10 s
+  for ~1,800 files once, then 0.1-0.3 s. In a terminal: `cx cserver.cmeta.configs list ["<query>"]` and `scan
+  [--force]`. The engine's own keys are declared in the `_desc.yaml` of `config`, `repo`, `utils`, `cserver.browse`,
+  `cserver.projects` and the `cserver` app. Tests: `test_cserver_configs.py` (10); the counts of the home page's tests
+  follow the second page. **Both ways:** a map on the left lists the artifacts that use configs (by category) beside
+  the configs, a line from each artifact to each config it uses (solid: its code reads it, dashed: it declares its
+  keys, dotted: its docs show them); pointing at an artifact or a config lights its lines and their ends with what
+  goes between them (how many keys read, declared, shown; every key) and fades the rest; a click keeps it and shows
+  only that - the artifact with the configs it uses on top of the cards, the config with who uses it, or one
+  artifact's keys of one config (`?art=` and `?cfg=` in the address; Esc or the card's x let go); every artifact named
+  in a card picks it the same way, a long list of users is folded; one list at a time on a narrower window. The JSON
+  carries `uses` (each artifact, its configs and keys), the search `art:`, and `cx cserver.cmeta.configs artifacts
+  ["<query>"]` prints each artifact with the configs it uses. A host may name the only repositories shown in its call
+  (`only_repos`, never from the address): a project pointer of the cTuning.ai site with `"only_repos":
+  "internal,ctuninglabs@cmeta-aops"` in `cmeta_params_for_html` shows the engine's and cMeta AOps' keys on a public
+  site.
 - **`cx category index` of a category folder that comes with its API code exits 0.** A category folder brought by a
   sync or a copy (its `_cmeta.yaml` and its `api/v1.py`) was indexed under the UID of its meta, and then the call
   failed with `API file "..." already exists` (exit 1); `cx category add` of a folder whose `api/v1.py` was written
   first did the same after making the meta. The API code is now kept as it is; a missing one is still made from the
   template. Tests: three in `test_integration_index_existing.py`.
-- **The `add-cserver-plugin` skill** (`.claude/skills/`): a page inside the cPlatform's shell (§4.3) paints nothing
-  past its box (a full-bleed dark background covered the shell's menu), keeps its sticky bars under the shell's top
-  bar and follows the shell's theme as it switches, with a way to check it in a copy of the shell; a line in the
-  checklist; the reference implementations are the engine's own pages (`cserver.projects`, `cserver.browse`,
+- **The `add-cserver-plugin` skill** (`.claude/skills/`): a page inside the cTuning.ai site's shell (§4.3) paints
+  nothing past its box (a full-bleed dark background covered the shell's menu), keeps its sticky bars under the
+  shell's top bar and follows the shell's theme as it switches, with a way to check it in a copy of the shell; a line
+  in the checklist; the reference implementations are the engine's own pages (`cserver.projects`, `cserver.browse`,
   `cserver.cref`).
 
 ## 0.38.6
@@ -1266,13 +1267,13 @@ All notable changes to cMeta are documented here, newest first.
   chosen, it is removed - then what it may add, numbered on (chosen: added), as a plain table with a line that gives
   an example from the list; numbers, aliases and cRefs mix in one answer, Enter changes nothing.
 - **Fixed: `cx work add <name> -ai`** (and every category that makes dated aliases through `utils
-  create_artifact_with_date`: work, fgg.task, ...) failed with "get_() got an unexpected keyword argument 'ai'":
+  create_artifact_with_date`: work, example.task, ...) failed with "get_() got an unexpected keyword argument 'ai'":
   `get` takes the `_desc.yaml` options of `add` and `update` now, for an artifact it creates and one it finds.
 - **/browse: the pickers hold what is ticked, and a server leaves some out by default.** Every repository and
-  category is ticked unless left out: a name with "-" in front (`repos=-fgg-arc`), `-*` none, `*` all; unticking one
-  of all keeps the rest; the picker has **all**, **none** and **only the shown**. `browse_untick_repos` in the cserver
-  config (`fgg-arc`) unticks repositories whenever an address names none - also a link with other state, not a bare
-  page only - and the address leaves that default out ("all" goes in as `repos=*`).
+  category is ticked unless left out: a name with "-" in front (`repos=-my-archive`), `-*` none, `*` all; unticking
+  one of all keeps the rest; the picker has **all**, **none** and **only the shown**. `browse_untick_repos` in the
+  cserver config (`my-archive`) unticks repositories whenever an address names none - also a link with other state,
+  not a bare page only - and the address leaves that default out ("all" goes in as `repos=*`).
 - **/browse: a category declares the order of its artifacts.** `browse_sort` in a category's meta - the engine's
   `work` and `note`: `-alias`, their names start with the date, so the latest first - or the server's
   `browse_category_sort` ("work,note:-alias;report:created,updated"), which goes first; a sort may be several keys,
@@ -1283,7 +1284,7 @@ All notable changes to cMeta are documented here, newest first.
 - **The cserver knows a browser on its own machine under another name.** A page opened by the machine's LAN or
   Tailscale name was not "on this machine" (no files, no open buttons): a connection whose peer is the address it
   arrived on is this machine now, and `local_hosts` in the cserver config names the Host names that count
-  ("fgg-thinkpad-p14s-gen-7"; a page under another name - DNS rebinding - never does). The password gate keeps its
+  ("my-laptop"; a page under another name - DNS rebinding - never does). The password gate keeps its
   own loopback exemption.
 - **Neutral examples**: the search box of /browse and three examples of this changelog named private work.
 - **Fixed: `--desc.<key>=<value>` for a key that holds a list put the value in the place of the whole list**
@@ -1326,9 +1327,9 @@ All notable changes to cMeta are documented here, newest first.
 ## 0.38.0
 - **The AI context of an artifact, chosen from declared templates: `cx <category> add|update <artifact> -ai[=names]`
   and `--desc.<key>`.** An artifact declares itself a template for a purpose in its own meta -
-  `template: ai_uses: {alias: fgg, title: FGG personal projects context, sort: 30}` - and the index keeps every
+  `template: ai_uses: {alias: mine, title: My projects context, sort: 30}` - and the index keeps every
   meta, so the list is one query. `-ai` alone lists the templates (sorted by `sort`, then title) and asks which
-  (numbers or aliases, Enter for none; nothing asked with `-q`); `-ai=cmeta,fgg` takes them by their alias
+  (numbers or aliases, Enter for none; nothing asked with `-q`); `-ai=cmeta,mine` takes them by their alias
   without a question, else by an artifact alias in any category, else as a cRef (`cat::alias`,
   `cat,UID::alias,UID`; a list that holds cRefs is separated by `;`, as run-ai's `--context`); several artifacts
   for one name is an error that names them all, and an unknown name is an error too - both before anything
@@ -1710,9 +1711,9 @@ All notable changes to cMeta are documented here, newest first.
   `config.home_path(home=None)`, the home that `CMeta(home=home)` uses. Tests: `tests/core_tests/test_config_home.py`.
 - **`cx --version` names the folder of an editable or folder install as its system writes it.** The lines
   "Installed as" and "Update with" took the folder from the file URL the installer records and decoded only `%20`:
-  on Windows they showed `D:/%21FGG_Repos/...`, and the `git -C "..." pull` they suggested failed for any folder
+  on Windows they showed `D:/%21My_Repos/...`, and the `git -C "..." pull` they suggested failed for any folder
   with `!`, `#`, `+`, an accent and the like. Now every escape is decoded and a Windows folder keeps its drive
-  letter (or server) and backslashes: `git -C "D:\!FGG_Repos\...\cmeta" pull`. A cMeta installed from a folder
+  letter (or server) and backslashes: `git -C "D:\!My_Repos\...\cmeta" pull`. A cMeta installed from a folder
   without `-e` is reinstalled from the URL the installer recorded: pip takes only a URL after `@` (the path it was
   shown failed with pip, and with uv when the folder name had an escape). Tests: `tests/core_tests/test_install_info.py`.
 
@@ -2457,7 +2458,7 @@ All notable changes to cMeta are documented here, newest first.
   - Names are read as `YYYY`, `YYYYMM`, `YYYYMMDD`, `YYYYMMDD-HHMM` or
     `YYYY-MM-DD`, each followed by `.`, `-`, `_`, a space or the end of the
     name — matching how these artifacts are actually named
-    (`20251206.far manager…`, `202512.gfursin…`, `20250814 - cTuning Labs`).
+    (`20251206.far manager…`, `202512.someone…`, `20250814 - cTuning Labs`).
     Values are validated, so `20261301.something` is not read as a date.
   - The bounds accept the same forms plus a full ISO timestamp **with a
     timezone** (`2026-05-03T14:30:00+02:00`, trailing `Z` allowed), with `.`
@@ -2620,7 +2621,7 @@ All notable changes to cMeta are documented here, newest first.
   - Contributor License Agreement templates (dormant individual ICLA, corporate
     CCLA) are maintained separately in the `cTuningLabs/cla` repository.
 - README refreshed for the public release.
-- New docs: `docs/cplatform.md` (connecting to the cTuning.ai platform and
+- New docs: `docs/ctuning-ai.md` (connecting to the cTuning.ai platform and
   testing the API) and `docs/configuration.md` (working with `config`
   artifacts).
 - Documented the current-directory shortcut `cx .` — infers the repo and

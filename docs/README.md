@@ -20,7 +20,7 @@ Start here. These guides are the full documentation for the framework; the
 | [configuration.md](configuration.md) | The `config` category in depth — how categories and apps read their settings. |
 | [sensitivity.md](sensitivity.md) | **cMeta for organisations**: sensitivity labels on repositories, a record per person, the scope a server passes with every request (`clearance`, `allow_repos`, `write_repos`), `cx repo scope`, the rules of writes and of organising repositories. |
 | [protection.md](protection.md) | **Protected files and keys**: a file sealed with a key (`<file>.fpk`), your own key, a team's key kept once per holder, give and take, a file sealed for a person's or a team's key with its public half alone (`encode --for`), the recovery copy, the extra `cmeta[secure]` - what protects a copy of the files, where a label protects access through a server. |
-| [cplatform.md](cplatform.md) | Connecting cMeta to the cTuning.ai platform API and testing the connection. |
+| [ctuning-ai.md](ctuning-ai.md) | Connecting cMeta to the cTuning.ai platform API and testing the connection. |
 | [history.md](history.md) | Lineage (cTuning framework → CK → CM/CMX → cMeta), related publications, and how to cite. |
 | [project-status.md](project-status.md) | How the project is run: releases, compatibility by extension, where it runs, its scope, contributing. |
 | [known-issues.md](known-issues.md) | Tracked defects and planned improvements (`KI-nnn`), with reproductions and workarounds. |

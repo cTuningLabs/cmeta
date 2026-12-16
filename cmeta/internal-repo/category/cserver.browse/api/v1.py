@@ -143,16 +143,16 @@ These keys of the cserver config apply (cx config set cserver --meta.<key>=<valu
     browse_default_cats         (search, browse or graph) - a company's own view of a shared workspace
     browse_default_view
     browse_untick_repos       repositories unticked in the picker whenever an address names none (comma-separated
-                              aliases or patterns, "fgg-arc"): an archive left out of every view until ticked
+                              aliases or patterns, "my-archive"): an archive left out of every view until ticked
     browse_category_sort      the order of a category's artifacts when nothing else is asked: "work,note:-alias;
                               report:created,updated" (categories, a colon, the sort keys - "-" turns a key
                               around; ";" between such pairs) or a dict; it goes before the category's own meta
                               (browse_sort), the default is by name. The key "dated" lists the names without a
                               date in front first (A to Z: the routines one runs by hand), then the dated ones
-                              newest first - for a category that mixes both (fgg.automation)
+                              newest first - for a category that mixes both (my.routines)
 
 The pickers of repositories and categories hold what is ticked: names (none = all), a name with "-" in front left
-out ("-fgg-arc": all but fgg-arc, "-*": none at all), "*" = all. A sort may be several keys, "created,updated": by
+out ("-my-archive": all but my-archive, "-*": none at all), "*" = all. A sort may be several keys, "created,updated": by
 created, then by updated; "-alias": by name from the end (dated names: the latest first).
 """
 
@@ -491,7 +491,7 @@ def _ref_list(value):
 
 def _picked(alias, uid, wants):
     """What a picker holds (2026-11-03): the names ticked (none = all, "*" = all), a name with "-" in front left out
-    ("-fgg-arc": all but fgg-arc; "-*": none at all) - True when the repository or category passes."""
+    ("-my-archive": all but my-archive; "-*": none at all) - True when the repository or category passes."""
     keep = [w for w in wants if not w.startswith('-')]
     drop = [w[1:] for w in wants if w.startswith('-') and len(w) > 1]
     if keep and not any(_name_matches(alias, uid, w) for w in keep):
@@ -528,8 +528,8 @@ def _key_desc(key):
 
 def _category_sorts(value, prefix=''):
     """browse_category_sort of the cserver config -> {category alias (lower case): [sort keys]}: a text
-    "work,note,fgg.task: created,updated; other: alias" (categories, a colon, the keys; ";" between pairs) or a dict
-    (category: keys; a dotted alias set from the command line comes as nested dicts: fgg -> task -> keys)."""
+    "work,note,example.task: created,updated; other: alias" (categories, a colon, the keys; ";" between pairs) or a dict
+    (category: keys; a dotted alias set from the command line comes as nested dicts: example -> task -> keys)."""
     out = {}
     if isinstance(value, dict):
         for k, v in value.items():
@@ -3984,7 +3984,7 @@ class Category(InitCategory):
             open_on = self._open_on(misc, cfg)
             config = {'api_url': urls.get('url', '?'), 'url_server': urls.get('url_server') or '/',
                       'dark_mode': bool(dark), 'version': version, 'local': local, 'title': title,
-                      # inside a host's shell (the cPlatform, a site of one's own): the shell paints the window - the
+                      # inside a host's shell (the cTuning.ai site, a site of one's own): the shell paints the window - the
                       # page keeps to its box in dark mode (its band over the window painted over the shell's menu,
                       # 2026-11-12) and never colours the body
                       'hosted': bool((misc or {}).get('ctuning_server') or (misc or {}).get('hosted')),

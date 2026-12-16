@@ -1,6 +1,6 @@
 ---
 name: add-cserver-plugin
-description: Author a `cserver.*` cMeta category that renders an interactive web page (HTML + CSS + JS + AJAX) and runs unchanged on BOTH the engine's internal `cserver` app and the cTuning cPlatform (`ctuning.server`). Covers the `web_()` contract, the `urls`/`query`/`misc` inputs, the `native_action` AJAX pattern, forwarding page params into AJAX calls, asset cache-busting, dark-theme handling, the cPlatform project pointer, and how to run/verify on both hosts. Use when the user asks to "add a cserver plugin/project", "add a page/dashboard/visualization to the platform", or "make a cMeta category render a web UI".
+description: Author a `cserver.*` cMeta category that renders an interactive web page (HTML + CSS + JS + AJAX) and runs unchanged on BOTH the engine's internal `cserver` app and the cTuning.ai site (`ctuning.server`). Covers the `web_()` contract, the `urls`/`query`/`misc` inputs, the `native_action` AJAX pattern, forwarding page params into AJAX calls, asset cache-busting, dark-theme handling, the cTuning.ai site's project pointer, and how to run/verify on both hosts. Use when the user asks to "add a cserver plugin/project", "add a page/dashboard/visualization to the platform", or "make a cMeta category render a web UI".
 ---
 
 # add-cserver-plugin — one category, two web hosts
@@ -9,7 +9,7 @@ A **cserver plugin** is a cMeta category named `cserver.<name>` whose `api/v1.py
 renders an interactive HTML page. The same category is served by two different
 hosts, and a plugin is only "done" when it works on both:
 
-| | **internal cserver** (engine) | **cPlatform** (`ctuning.server`) |
+| | **internal cserver** (engine) | **the cTuning.ai site** (`ctuning.server`) |
 |---|---|---|
 | App | `cmeta/internal-repo/app/cserver/src/app.py` | `…-platform/repo/app/ctuning.server/dev/project_v1.py` |
 | Default port | `8004` | `8118` |
@@ -89,12 +89,12 @@ class Category(InitCategory):
   positional dict and you get a `TypeError`. Command `web` → method `web_`.
 - **`urls`** — `url` (this page's `?`-terminated endpoint), `url2`, `url_files`,
   `url_server`, `url_server_js_script` (`…/static/js/cmeta_server.js`).
-  **Never hardcode a path**; the prefixes differ per host and cPlatform may sit
+  **Never hardcode a path**; the prefixes differ per host and the cTuning.ai site may sit
   behind `CTUNING_SERVER_URL_PREFIX` / a reverse proxy.
 - **`query`** — merged GET params **and POST JSON body**, plus `username` on
-  cPlatform and `native_action` for AJAX calls. Both hosts merge the body:
+  the cTuning.ai site and `native_action` for AJAX calls. Both hosts merge the body:
   engine `cmeta/utils/net.py::unify_request`, platform `dev/utils.py::unify_request`.
-- **`misc`** — session bits. `theme` is `'dark'`/`'light'` on cPlatform and
+- **`misc`** — session bits. `theme` is `'dark'`/`'light'` on the cTuning.ai site and
   **absent** on the internal cserver.
 - **`ctx`** — `{'category','command','control':{'con':bool},…}`. Re-enter the
   framework with `self.cm.access(...)`; your own path is `self.path`.
@@ -114,7 +114,7 @@ render the message instead of the request failing. See
 `docs/error-handling.md`.
 
 `html_meta` keys the hosts consume: `html` (body, rendered safe), `page_title`,
-`page_extra_style` (inject `<script>`/`<link>`), `global_footer`. cPlatform also
+`page_extra_style` (inject `<script>`/`<link>`), `global_footer`. The cTuning.ai site also
 adds `project_home_url` / `projects_home_url` when the project sets `add_home` /
 `add_back_to_projects`.
 
@@ -236,7 +236,7 @@ typeof myFunctionAddedInTheLastEdit      // "undefined" => stale cache
 
 ### 4.2 Handle the dark theme
 
-cPlatform passes the user's theme; the internal cserver has none. A page styled
+The cTuning.ai site passes the user's theme; the internal cserver has none. A page styled
 only for light renders as a near-white panel with light-grey labels for every
 dark-theme platform user.
 
@@ -254,9 +254,9 @@ Then style `#<root-id>.dark …` in your CSS (panel background, borders, control
 inputs, legend text) and flip any colors your JS sets inline — SVG strokes,
 label fills, canvas colors — since CSS can't reach those.
 
-### 4.3 Live inside the cPlatform's shell
+### 4.3 Live inside the cTuning.ai site's shell
 
-Since its layout of 2026-10-31 the cPlatform wraps a page in a shell:
+Since its layout of 2026-10-31 the cTuning.ai site wraps a page in a shell:
 
 - a sticky top bar (`.ctp-bar`, z-index 40, `--ctp-bar-h` = 56px);
 - a sticky menu on the left (`.ctp-side`, no z-index, before the page in the DOM);
@@ -300,7 +300,7 @@ if (CONFIG.hosted) {                                // and hide the page's own t
 .bar { position: sticky; top: var(--top, 0px); }
 ```
 
-To check it without deploying, render the page's `web_` with the cPlatform's
+To check it without deploying, render the page's `web_` with the cTuning.ai site's
 `misc` (`{'ctuning_server': True, 'theme': 'dark'}`) into a copy of the shell:
 
 - the platform's `ctp-layout.css` and `<html data-ctp-theme="dark">`;
@@ -313,11 +313,11 @@ with one at the menu's top, before and after a scroll.
 
 ---
 
-## 5. Wire it into cPlatform
+## 5. Wire it into the cTuning.ai site
 
 The internal cserver needs nothing: `/<name>` already maps to `cserver.<name>`.
 
-cPlatform needs a **userspace pointer** at
+The cTuning.ai site needs a **userspace pointer** at
 `…-platform/repo/ctuning.user/___<xx>/___<username>/projects/project-<name>.json`:
 
 ```json
@@ -431,7 +431,7 @@ cx app run cserver --param.port=8010 --con
 # If the launcher can't find _run.bat, run uvicorn directly from the app artifact:
 #   cd <cmeta>/internal-repo/app/cserver && python -m uvicorn src.app:app --host 127.0.0.1 --port 8004
 
-# B) cPlatform (from repo/app/ctuning.server/)
+# B) the cTuning.ai site (from repo/app/ctuning.server/)
 ./6_run_uvicorn.sh                      # 6_run_uvicorn.bat on Windows -> :8118
 # -> http://localhost:8118/project/<username>/<name>/
 ```
@@ -452,8 +452,8 @@ Then in a browser, on **both** hosts:
 - [ ] `?<param>=N` in the URL changes the result **and** seeds the matching UI input.
 - [ ] Changing an input + Reload re-fetches and updates the URL.
 - [ ] The loaded asset URLs carry a `?v=` stamp matching your latest edit.
-- [ ] cPlatform in dark theme is legible (panel, labels, controls, node strokes).
-- [ ] cPlatform: the shell's menu stays whole once the page scrolls, sticky bars
+- [ ] The cTuning.ai site in dark theme is legible (panel, labels, controls, node strokes).
+- [ ] The cTuning.ai site: the shell's menu stays whole once the page scrolls, sticky bars
       stop under its top bar, and its theme switch turns the page too (§4.3).
 - [ ] All links/assets came from `urls` — nothing hardcoded.
 - [ ] Rename, reload, act: what the page keeps (storage, config keys, files it writes) is `alias,UID`, survives a
@@ -468,7 +468,7 @@ The pages the engine ships, in `cmeta/internal-repo/category/`:
 - `cserver.projects` — the home page `/`: every `cserver.*` category as a card,
   found in the index. The smallest complete page to copy: `web_` with one JSON
   action (`?native_action=projects`), `_asset()` cache-busting, the dark theme
-  (`?dark=1` here, `misc['theme']` on the cPlatform).
+  (`?dark=1` here, `misc['theme']` on the cTuning.ai site).
 - `cserver.browse` — search, browse and graph of every plugged repository: a
   dozen JSON actions in one `web_` (`search`, `graph`, `options`, `open`,
   `save`, `create`, ...), the state of the page kept in its address.

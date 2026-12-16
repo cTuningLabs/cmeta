@@ -88,5 +88,5 @@ config_descs:
     repository names, the addresses of the pages
   cserver: the engine's web server (cx app run cserver) - its address, its password or e-mail login, what its pages
     show
-  ctuning_server: the cTuning.ai platform (cPlatform) this machine talks to - its API address and a personal key
+  ctuning_server: the cTuning.ai platform this machine talks to - its API address and a personal key
   task: the task engine of cmeta-aops and its tasks - the caches, the file cache, the versions, the defaults of --use

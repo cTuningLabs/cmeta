@@ -80,5 +80,5 @@ server the reader came from - every page keeps its own in the browser as `cserve
 page opens a dark cRef page with nothing passed; else the choice kept by this page (`cserver.cref.theme`); else the
 server's (`misc.theme`, `?dark`). What is decided is kept, so the next cRef page opened from this one has it too. The
 switch at the top right (&#9680;) turns it and keeps it. In dark mode the page colours the window. Inside the
-cPlatform's shell (`misc.ctuning_server`) it follows the shell's theme (`html[data-ctp-theme]`, switched there without
+cTuning.ai site's shell (`misc.ctuning_server`) it follows the shell's theme (`html[data-ctp-theme]`, switched there without
 a reload) and shows no switch.

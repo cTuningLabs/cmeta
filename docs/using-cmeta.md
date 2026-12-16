@@ -332,9 +332,9 @@ cx <category> add <alias> -dt                  # today's date in front: 20261105
 cx <category> get <alias> -dt                  # read 20261105.<alias>, or make it: one name whether it exists or not
 cx <category> update <alias> --meta.description="..."   # merge metadata
 cx <category> add <alias> -ai                  # ask which AI contexts it uses (ai_uses in its _desc.yaml)
-cx <category> add <alias> -ai=cmeta,fgg        # by their aliases, no question; update appends the same way
+cx <category> add <alias> -ai=cmeta,mine       # by their aliases, no question; update appends the same way
 cx <category> update <alias> -ai               # what it uses first ("-1": chosen = removed), then what it may add
-cx <category> update <alias> -ai=-fgg          # "-" in front removes
+cx <category> update <alias> -ai=-mine         # "-" in front removes
 cx <category> update <alias> --connect=<name>  # connect both ways: each _desc.yaml names the other (full cRefs)
 cx <category> update <alias> --ct=<name>       # --connect-to: this artifact only
 cx <category> update <alias> --connect=-<name> # disconnect both ways (--ct=-<name>: this side only)
@@ -370,8 +370,8 @@ command names none is `<category>_create_repo` in the `default` config (the cate
 alias with `_` for its dots):
 
 ```bash
-cx config set default --meta.work_create_repo=fgg --meta.my_notes_create_repo=fgg
-cx work add "improve the dashboard" -dt        # fgg/work/20261105.improve the dashboard
+cx config set default --meta.work_create_repo=my-repo --meta.my_notes_create_repo=my-repo
+cx work add "improve the dashboard" -dt        # my-repo/work/20261105.improve the dashboard
 cx work add "improve the dashboard"            # the same name as typed, with a warning
 ```
 
@@ -835,8 +835,8 @@ by the relative path, not as one machine's absolute path:
 ```
 {{{<category>::<artifact alias>,<artifact UID>}}}/<relative path, forward slashes>
 
-{{{fgg.project::cMeta,5e1b787a2f2a4549}}}/cmeta/docs/using-cmeta.md
-{{{repo::fgg,ad5d4f15885b4bfb}}}/work               # a repository root, or a folder of it that is no artifact
+{{{example.project::cMeta,1a2b3c4d5e6f7a8b}}}/cmeta/docs/using-cmeta.md
+{{{repo::my-repo,2b3c4d5e6f7a8b9c}}}/work           # a repository root, or a folder of it that is no artifact
 ```
 
 The braces stand for the artifact's folder on whichever machine reads the
@@ -1676,12 +1676,12 @@ cx config set cserver --meta.browse_default_cats=report,person --meta.browse_def
 ```
 
 The repository and category pickers hold what is ticked: every one by default, a name
-with `-` in front left out (`repos=-fgg-arc` in the address), `-*` none, `*` all; the
+with `-` in front left out (`repos=-my-archive` in the address), `-*` none, `*` all; the
 picker has **all**, **none** and **only the shown**. Repositories you never want in a view
 until you tick them - an archive - are unticked whenever an address names none:
 
 ```bash
-cx config set cserver --meta.browse_untick_repos=fgg-arc
+cx config set cserver --meta.browse_untick_repos=my-archive
 ```
 
 A category lists its artifacts by name unless it declares another order: its own meta
@@ -2435,7 +2435,7 @@ Other guides ([documentation index](README.md)):
 - Async use and concurrency:
   [async-and-concurrency.md](async-and-concurrency.md)
 - The `config` category in depth: [configuration.md](configuration.md)
-- Connecting to the cTuning.ai platform: [cplatform.md](cplatform.md)
+- Connecting to the cTuning.ai platform: [ctuning-ai.md](ctuning-ai.md)
 - Lineage, publications and citation: [history.md](history.md)
 
 Source of truth in the code:

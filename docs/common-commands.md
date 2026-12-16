@@ -118,7 +118,7 @@ year, a day with a time, with dashes or not, the unknown part written with `x`
 given no alias. A category whose meta says `dated_aliases: true` (the engine's `work`,
 `note`, `journal`, `experiment` and `research`) warns about a new alias without a date
 and keeps the alias as typed; `<category>_create_repo` in the `default` config
-(`cx config set default --meta.work_create_repo=fgg`) names the repository a category's
+(`cx config set default --meta.work_create_repo=my-repo`) names the repository a category's
 new artifacts go to when the command names none.
 
 ### Searching *across* categories

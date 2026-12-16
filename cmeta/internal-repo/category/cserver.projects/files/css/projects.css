@@ -1,5 +1,5 @@
 /* Licensed under the Apache License, Version 2.0. See the COPYRIGHT and LICENSE files in the project root for details.
-   cserver.projects - scoped to #cpj so nothing leaks into the host page (engine cserver or cPlatform). The cards and
+   cserver.projects - scoped to #cpj so nothing leaks into the host page (engine cserver or the cTuning.ai site). The cards and
    the customized view take their size from --cpj-scale (A- / A+). The view's board (.cpj-board, its dialog, its
    dragged copy) takes its colours from --cpj-* alone: #cpj sets them (light and dark), a page that draws the board
    with CmetaProjects.board maps them to its own. */
@@ -27,7 +27,7 @@
 }
 
 /* The engine cserver has no theme of its own, so in dark mode this page paints its own background and bleeds it
-   to the edges of the viewport (box-shadow + clip-path) instead of touching the host's <body>. On cPlatform the
+   to the edges of the viewport (box-shadow + clip-path) instead of touching the host's <body>. On the cTuning.ai site the
    host already paints a dark body, and this simply matches it. */
 #cpj.dark {
   background: var(--cpj-bg);
@@ -50,7 +50,7 @@
 #cpj [hidden] { display: none !important; }
 #cpj code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
 
-/* The hosts style h1/h2/h3 and links themselves (engine task.html, cPlatform theme); pin ours so a card title
+/* The hosts style h1/h2/h3 and links themselves (engine task.html, the cTuning.ai site's theme); pin ours so a card title
    is legible in both themes instead of inheriting a dark-blue underlined link colour. */
 #cpj h1, #cpj h2, #cpj h3, #cpj p, #cpj summary, #cpj li, #cpj label { color: inherit; }
 #cpj a.cpj-link, #cpj a.cpj-link:link, #cpj a.cpj-link:visited, #cpj a.cpj-link:hover {

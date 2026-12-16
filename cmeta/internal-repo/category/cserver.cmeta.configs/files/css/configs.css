@@ -2,7 +2,7 @@
 
    cserver.cmeta.configs - the config artifacts and their keys: a query bar, the configs on the left, one card per
    config with the table of its keys; a click on a key opens what is known of it and the commands that change it.
-   Scoped to #ccf so that nothing leaks into the host page (the engine cserver or the cPlatform). */
+   Scoped to #ccf so that nothing leaks into the host page (the engine cserver or the cTuning.ai site). */
 
 #ccf {
   --ccf-bg: #ffffff;
@@ -51,7 +51,7 @@
 }
 
 /* The engine cserver has no theme of its own: in dark mode the page paints its own background up to the edges of the
-   window. Inside the cPlatform's shell (class "hosted") it paints nothing past its box, takes the shell's background
+   window. Inside the cTuning.ai site's shell (class "hosted") it paints nothing past its box, takes the shell's background
    and keeps its sticky parts under the shell's bar. */
 #ccf.dark:not(.hosted) {
   background: var(--ccf-bg);

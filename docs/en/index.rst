@@ -25,7 +25,7 @@ Welcome to cMeta v0.48.1 documentation!
    guides/configuration
    guides/sensitivity
    guides/protection
-   guides/cplatform
+   guides/ctuning-ai
    guides/history
    guides/project-status
    guides/known-issues

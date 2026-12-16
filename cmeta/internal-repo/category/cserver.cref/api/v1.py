@@ -533,7 +533,7 @@ class Category(InitCategory):
         persona = str(misc.get('persona') or query.get('persona') or '').strip().lower()
         tech = persona in TECH_PERSONAS
         dark = str(misc.get('theme') or '') == 'dark' or str(query.get('dark', '')).lower() in ('1', 'true', 'yes')
-        # inside the cPlatform's shell the page follows the shell's theme (THEME_JS); elsewhere it has its own switch
+        # inside the cTuning.ai site's shell the page follows the shell's theme (THEME_JS); elsewhere it has its own switch
         self._hosted = bool(misc.get('ctuning_server'))
 
         # the texts of an artifact for the browser's detail panel (2026-11-10): README.md, _info.md and the file its
@@ -929,7 +929,7 @@ CSS = """
 # cserver.projects.theme, a page of another repository the same way), with the engine's pages' keys after it as those
 # pages read them; else the choice kept here (cserver.cref.theme); else the server's (a platform theme,
 # ?dark). Whatever is decided is kept, so the next cRef page opened from this one has it too. In dark mode the page
-# colours the window; inside the cPlatform's shell it follows the shell's theme instead (html[data-ctp-theme]).
+# colours the window; inside the cTuning.ai site's shell it follows the shell's theme instead (html[data-ctp-theme]).
 THEME_JS = """<script>
 (function(){
   var r=document.getElementById('cxr'),html=document.documentElement,K='cserver.cref.theme';if(!r)return;
@@ -955,7 +955,7 @@ THEME_JS = """<script>
 JS = """<script>
 (function(){
   var C=window.CXR_CONFIG||{};
-  // the theme switch (THEME_JS decided the theme): kept here; inside the cPlatform the shell's theme, followed
+  // the theme switch (THEME_JS decided the theme): kept here; inside the cTuning.ai site the shell's theme, followed
   var tb=document.getElementById('cxr-theme'),root=document.getElementById('cxr');
   if(tb&&C.hosted){tb.hidden=true;var ht=document.documentElement;
     if(window.MutationObserver)new MutationObserver(function(){var t=ht.getAttribute('data-ctp-theme');if(t&&window.cxrTheme)cxrTheme(t==='dark');}).observe(ht,{attributes:true,attributeFilter:['data-ctp-theme']});}

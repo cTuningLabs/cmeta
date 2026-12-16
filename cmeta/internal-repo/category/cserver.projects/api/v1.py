@@ -21,7 +21,7 @@ hard-coded.
     cx cserver.projects pages --as_json         as JSON
     ?native_action=projects                     the JSON the page renders (GET or POST on the page URL)
     ?repo=<text>                                the page and its JSON: only the repositories whose alias contains it
-    ?dark=1                                     dark theme on the engine cserver (cPlatform passes misc['theme'])
+    ?dark=1                                     dark theme on the engine cserver (the cTuning.ai site passes misc['theme'])
 
 Two keys of the cserver config shape it:
 

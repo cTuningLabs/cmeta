@@ -4,7 +4,7 @@
 
 configs:
   ctuning_server:
-    desc: the cTuning.ai platform (cPlatform) this machine talks to - its API address and a personal key (both on the
+    desc: the cTuning.ai platform this machine talks to - its API address and a personal key (both on the
       settings page of cTuning.ai)
     keys:
       url:

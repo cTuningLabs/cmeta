@@ -41,7 +41,7 @@ GUIDE_FILES = [
     "configuration.md",
     "sensitivity.md",
     "protection.md",
-    "cplatform.md",
+    "ctuning-ai.md",
     "history.md",
     "project-status.md",
     "known-issues.md",

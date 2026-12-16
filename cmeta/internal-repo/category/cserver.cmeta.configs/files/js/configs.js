@@ -12,7 +12,7 @@
  * The search, the filters, the chosen artifact and config and the view live in the address, so that a reload or a
  * shared link shows the same; the theme and the pane shown on a narrow screen are kept by the browser.
  *
- * No third-party libraries: the page works offline, on the engine cserver and on the cPlatform alike.
+ * No third-party libraries: the page works offline, on the engine cserver and on the cTuning.ai site alike.
  */
 (function () {
   'use strict';
@@ -1068,7 +1068,7 @@
   /* ------------------------------------------------------------------ the theme */
   function setDark(on) { root.classList.toggle('dark', !!on); }
   if (CFG.hosted) {
-    // inside the cPlatform's shell: its theme, live; no switch of our own
+    // inside the cTuning.ai site's shell: its theme, live; no switch of our own
     root.classList.add('hosted');
     $('ccf-theme').hidden = true;
     var html = document.documentElement;

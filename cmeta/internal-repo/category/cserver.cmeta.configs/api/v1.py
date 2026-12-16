@@ -57,10 +57,10 @@ request looks at the files again at most every REFRESH_AFTER seconds.
 
 The keys, what they do and who reads them are for everyone the server lets in; the hide_repos of the server and of the
 request leave the artifacts and the config artifacts of those repositories out, and a host may name the only
-repositories shown in its call (only_repos - the cPlatform's project pointer: "only_repos": "internal,ctuninglabs@
+repositories shown in its call (only_repos - the project pointer of the cTuning.ai site: "only_repos": "internal,ctuninglabs@
 cmeta-aops" in cmeta_params_for_html shows the engine's and cMeta AOps' keys on a public site). The values set here are for a browser
 on the server's own machine, or one past the server's password - configs_values in the cserver config says otherwise
-(yes: everyone the server lets in; no: no one) -, never through the cPlatform.
+(yes: everyone the server lets in; no: no one) -, never through the cTuning.ai site.
 """
 
 import ast
@@ -1880,7 +1880,7 @@ class Category(InitCategory):
     # ------------------------------------------------------------ what a viewer sees
     def _values_on(self, misc, cfg):
         """Whether this viewer sees the values set here (configs_values: yes / no; else this machine's browser or one
-        past the password; never through the cPlatform)."""
+        past the password; never through the cTuning.ai site)."""
         if misc.get('ctuning_server'):
             return False
         v = cfg.get('configs_values')
@@ -2083,9 +2083,9 @@ class Category(InitCategory):
         ctx,  # Execution context dictionary with category, command, and control data.
         urls,  # The host's URLs: url (this page), url_files (files/ of this category), url_server.
         query = {},  # GET and POST parameters.
-        misc = {},  # Session bits (client_local, password_gate on the engine cserver; theme, ctuning_server on cPlatform).
+        misc = {},  # Session bits (client_local, password_gate on the engine cserver; theme, ctuning_server on the cTuning.ai site).
         only_repos = '',  # The repositories shown (aliases, UIDs or patterns): set by a host in the call - a project
-                          # pointer of the cPlatform -, never by the address; '' = every repository the viewer may see.
+                          # pointer of the cTuning.ai site -, never by the address; '' = every repository the viewer may see.
     ):
         """
         The configs page (command web), or ?native_action=configs as JSON.
@@ -2117,7 +2117,7 @@ class Category(InitCategory):
 
         state = {k: str(query.get(k) or '') for k in ('q', 'view', 'show', 'repo', 'open', 'art', 'cfg')}
         config = {'api_url': urls.get('url', '?'), 'url_server': url_server, 'dark_mode': bool(dark),
-                  # inside the cPlatform's shell (its top bar, its menu, its theme): the page paints nothing past its box
+                  # inside the cTuning.ai site's shell (its top bar, its menu, its theme): the page paints nothing past its box
                   'hosted': platform, 'version': version, 'title': settings['title'], 'state': state,
                   # the page of one artifact: a host's /cref/ (the engine cserver has one; a host may name its own)
                   'cref_url': str(misc.get('cref_url') or ('' if platform else url_server + 'cref/')),

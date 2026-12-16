@@ -485,5 +485,5 @@ Next steps:
 - Async use (FastAPI) and concurrency guards —
   [async-and-concurrency.md](async-and-concurrency.md)
 - Working with `config` artifacts — [configuration.md](configuration.md)
-- Connecting to the cTuning.ai platform — [cplatform.md](cplatform.md)
+- Connecting to the cTuning.ai platform — [ctuning-ai.md](ctuning-ai.md)
 - All guides — [documentation index](README.md)

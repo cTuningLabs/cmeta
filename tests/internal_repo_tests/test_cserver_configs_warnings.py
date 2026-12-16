@@ -1,6 +1,6 @@
 """
 The scan of cserver.cmeta.configs reads the Python files of the plugged artifacts with ast.parse: a file whose text
-holds a bad escape (a Windows path in a string, "D:\\!FGG...") makes Python warn (SyntaxWarning) at the parse, and the
+holds a bad escape (a Windows path in a string, "D:\\!Repos...") makes Python warn (SyntaxWarning) at the parse, and the
 warning went to the server's output on the first scan of such a file (2026-11-05). The scan must take such a file
 quietly: the warning is the file's author's, not the page's.
 

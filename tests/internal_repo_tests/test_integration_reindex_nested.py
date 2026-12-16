@@ -1,6 +1,6 @@
 """
 Integration tests of the incremental index with a registered repository nested inside another one - as the engine's
-internal repository sits inside the repository that holds the engine's source tree (fgg.project/cMeta/cmeta on the
+internal repository sits inside the repository that holds the engine's source tree (my.project/cMeta/cmeta on the
 author's PC). An incremental index (plug, pull, unplug, reindex of one repository, a repository out of reach) removed
 every record whose path lay inside the outer repository's folder, also the records of the nested repository, and the
 outer repository's scan does not descend into it to bring them back: the cserver app was gone from the index until a

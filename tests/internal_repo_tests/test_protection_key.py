@@ -492,7 +492,7 @@ def test_at_the_console_the_place_of_the_recovery_copy_is_asked(team, monkeypatc
     def make(name, **more):
         return team.cm.access(dict({'category': KEYS, 'command': 'team', 'arg1': name, 'holders': ['ana-key'], 'con': True}, **more))
 
-    # a place is typed (quotes and spaces around it are a person's habit): the key goes there
+    # a place is typed (quotes and spaces around it are what a person types): the key goes there
     place = os.path.join(team.files, 'asked.vault')
     monkeypatch.setattr(builtins, 'input', answer('  "%s"  ' % place))
     r = make('asked-team-key')

@@ -127,11 +127,11 @@ def apply_artifact_defaults(
 #
 #   template:
 #     ai_uses:
-#       alias: fgg                              # the short name typed after -ai
-#       title: FGG personal projects context
+#       alias: mine                             # the short name typed after -ai
+#       title: My projects context
 #       sort: 1000
 #
-# `cx <category> add <artifact> -ai` lists them (sorted by sort, then title) and asks which; `-ai=cmeta,fgg`
+# `cx <category> add <artifact> -ai` lists them (sorted by sort, then title) and asks which; `-ai=cmeta,mine`
 # takes them by that alias without a question, else by an artifact alias in any category, else as cat::alias
 # - several artifacts for one name is an error that names them. What is written is the full cRef
 # (<category alias>,<UID>::<alias>,<UID>), as run-ai reads it, so the context survives renames and machines.
@@ -193,8 +193,8 @@ def template_entries(artifacts, purpose = AI_USES_KEY):
 
 def split_context_names(text):
     """
-        The names of an ai_uses request: aliases separated by commas (cmeta,fgg); a cRef keeps its commas
-        (fgg.project,<UID>::cMeta,<UID>), so a list that holds cRefs is separated by ";" instead, as run-ai's
+        The names of an ai_uses request: aliases separated by commas (cmeta,mine); a cRef keeps its commas
+        (example.project,<UID>::cMeta,<UID>), so a list that holds cRefs is separated by ";" instead, as run-ai's
         --context is. A list already split is returned as it is.
     """
     if isinstance(text, (list, tuple)):
@@ -1041,7 +1041,7 @@ class Category(InitCategory):
         all_tags: str = None,  # Value for all tags.
         desc: dict = None,  # Keys merged into the artifact's _desc.yaml (--desc.<key>=<value>, or a whole @file.yaml holding desc:).
         ai_uses = None,  # AI context to add: template aliases, artifact aliases or cRefs ("-name" removes); True = ask.
-        ai = None,  # The short form of ai_uses (-ai, -ai=cmeta,fgg, -ai=-fgg).
+        ai = None,  # The short form of ai_uses (-ai, -ai=cmeta,mine, -ai=-mine).
         connect = None,  # Connect both ways: names or cRefs (";" between cRefs, "-name" disconnects); True = ask.
         connect_to = None,  # Connect this artifact to them (its own _desc only): the same forms.
         ct = None,  # The short form of connect_to (--ct=<cRef>).
@@ -1703,7 +1703,7 @@ class Category(InitCategory):
     ):
         """
             The repository the default config names for the category's new artifacts: the key
-            `<category alias, "_" for its dots>_create_repo` (work_create_repo: fgg), read by every create
+            `<category alias, "_" for its dots>_create_repo` (work_create_repo: my-repo), read by every create
             since 0.38.9 (the dated categories' own create read it before). No config, or no key: none.
 
             Args:
@@ -1755,7 +1755,7 @@ class Category(InitCategory):
                              # Useful when AI agents create cMeta entries while bypassing cMeta
         desc: dict = None,  # Keys merged into the artifact's _desc.yaml (--desc.<key>=<value>, or a whole @file.yaml holding desc:).
         ai_uses = None,  # AI context: template aliases, artifact aliases or cRefs (comma-separated); True = ask.
-        ai = None,  # The short form of ai_uses (-ai, -ai=cmeta,fgg).
+        ai = None,  # The short form of ai_uses (-ai, -ai=cmeta,mine).
         connect = None,  # Connect both ways: names or cRefs (";" between cRefs); True = ask.
         connect_to = None,  # Connect the new artifact to them (its own _desc only): the same forms.
         ct = None,  # The short form of connect_to (--ct=<cRef>).

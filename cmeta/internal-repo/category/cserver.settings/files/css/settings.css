@@ -1,7 +1,7 @@
 /* Licensed under the Apache License, Version 2.0. See the COPYRIGHT and LICENSE files in the project root for details.
    cserver.settings - scoped to #cst so nothing leaks into the host page. One card per config artifact, a row per key:
    its name, what it does, who reads it on the left; its field or switch on the right. The colours as variables, light
-   and dark; inside the cPlatform's shell the page paints nothing past its box. A- / A+ zoom the body. */
+   and dark; inside the cTuning.ai site's shell the page paints nothing past its box. A- / A+ zoom the body. */
 
 #cst {
   --cst-bg: #ffffff; --cst-fg: #14161a; --cst-muted: #6b7180; --cst-line: #e3e6ec; --cst-card: #ffffff; --cst-hover: #f4f6fa;
@@ -34,7 +34,7 @@
 #cst a.cst-tool, #cst a.cst-tool:hover { color: var(--cst-fg); text-decoration: none; }
 .cst-tool:hover { background: var(--cst-hover); border-color: var(--cst-accent); }
 
-/* the search and the chips: at the top while the page scrolls (under the cPlatform's bar there) */
+/* the search and the chips: at the top while the page scrolls (under the cTuning.ai site's bar there) */
 .cst-top { position: sticky; top: var(--cst-bar); z-index: 20; display: flex; align-items: center; gap: 10px; padding: 8px 0;
   background: var(--cst-page); border-bottom: 1px solid var(--cst-line); }
 #cst-q { flex: 1 1 auto; min-width: 0; padding: 9px 12px; font: inherit; font-size: 15px; color: var(--cst-fg); background: var(--cst-card);

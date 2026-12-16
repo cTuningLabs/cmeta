@@ -36,7 +36,7 @@ cx config set default --meta.default_git_repo=my-org --meta.default_git=git@gith
 # Move the large file / build cache off the system drive, and enable version checks:
 cx config set task --meta.file_cache=D:\cmeta-file-cache --meta.tool.check_versions
 
-# Configure access to the cTuning.ai platform (see cplatform.md):
+# Configure access to the cTuning.ai platform (see ctuning-ai.md):
 cx config set ctuning_server --meta.url={your API Access URL}
 cx config set ctuning_server --meta.api_key={your API Access Token}
 
@@ -191,7 +191,7 @@ cx config set cserver --meta.password_sha256=<the digest it printed>
 
 ## See also
 
-- [cplatform.md](cplatform.md) — connecting to the cTuning.ai platform.
+- [ctuning-ai.md](ctuning-ai.md) — connecting to the cTuning.ai platform.
 - [using-cmeta.md](using-cmeta.md#821-a-shared-password-in-front-of-cserver)
   §8.2.1 — every `cserver` password key, and what that protection is and is not.
 - [using-cmeta.md](using-cmeta.md#822-the-home-page-every-page-of-the-server)

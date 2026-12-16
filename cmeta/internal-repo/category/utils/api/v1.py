@@ -501,7 +501,7 @@ class Category(InitCategory):
 
             The cRef is read exactly (alias cref): <category>::<artifact> with wildcards, a bare name
             (any category), or {{{cRef}}} as `cx info` prints it - each optionally followed by "/<path>"
-            inside the artifact (a backslash works as well): fgg.person::X,<UID>/EMails/a.md,
+            inside the artifact (a backslash works as well): example.person::X,<UID>/EMails/a.md,
             {{{cRef}}}/!AI/memory.
             The path must exist as written in an artifact found; the answer is then that path. Nothing
             is guessed: text around the cRef is refused - smart_find_by_cid (smart_cref) reads a cRef
