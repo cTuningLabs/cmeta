@@ -118,6 +118,31 @@ A team's key made by cMeta 0.46 or 0.47 has no public half written down. `cx pro
 --public` records it once (a holder opens the key for that); until then `--for=<that key>` is refused with this
 line.
 
+**A machine that opens by itself** - a server that needs a password at night, with nobody to type a passphrase -
+has a key of its own: a person's key whose private half is kept there **without a passphrase**, in a repository
+that no backup or sync copies. A secret is sealed for that key and for a key of yours, and no plain file is kept:
+
+```bash
+cx repo create machine-keys                                   # on the machine: a repository that is copied nowhere
+cx protection.key person machine-keys:vm1-key --no_passphrase --who="this machine"
+cx protection encode password.txt mailbox.fpk --for=vm1-key --for+=example-team-key
+cx protection open mailbox.fpk --unattended                   # does it open here by itself? yes or why not; nothing is shown
+rm password.txt                                               # encode leaves the file it sealed: remove it once that says yes
+```
+
+- `cx protection open <sealed file>` says whether a file sealed for keys opens here. It makes no file and shows
+  nothing of the content. A program of the same process hands over a dictionary and finds the content in it
+  (the README of `protection`): the cserver app reads its SMTP password so (`login_smtp_password_file`,
+  [using-cmeta.md](using-cmeta.md) §8.2.1).
+- `--unattended` opens it with a key of this machine that is kept without a passphrase **and that the file
+  names**. Nothing is asked, at a console too, and no passphrase is taken from a file or a variable. A file that
+  names no such key is refused, with the keys it is sealed for. A team's key opens nothing by itself.
+- Whoever holds a copy of the sealed file **and** of the machine's key holds the secret: that is why the key
+  lives in a repository of its own. The other key is the way back, with your passphrase, on any machine: `cx
+  protection decode mailbox.fpk <a private file>`.
+- A second machine opens the same file once the file is sealed for its key too. Its **public half** is enough
+  for that (step 6: `cx protection.key person vm2-key --public=<its public half>`), then `--for+=vm2-key`.
+
 ## 6. A colleague joins, a colleague leaves
 
 A colleague makes their own key on their machine (step 2) and sends you its **public half**, the line `public:`
@@ -142,6 +167,8 @@ cx protection.key take example-team-key colleague-key          # their copy is d
   (`CMETA_PROTECTION_KEY`, `CMETA_PROTECTION_PASSPHRASE`) or from a hidden prompt.
 - **It never guesses who you are.** `--identity`, the variable `CMETA_PROTECTION_IDENTITY` or the default config
   says it; else the command stops and lists the keys to choose from.
+- **It never asks where it was told to open by itself.** `cx protection open --unattended` tries only keys kept
+  without a passphrase; with none it stops and names the keys the file is sealed for.
 
 ## 8. What protection does not do
 

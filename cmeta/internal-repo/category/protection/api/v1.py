@@ -11,6 +11,7 @@ protection - files sealed with a key (README.md). The first piece (2026-12-01): 
     cx protection encode <file> --for=<key>          <file> sealed FOR a person's or a team's key: no secret is needed
     cx protection encode <file>                      no key named: FOR the key to lock for, else FOR my own key
     cx protection decode <sealed file> [<file>]      opened again
+    cx protection open <sealed file> [--unattended]  does a file sealed FOR keys open here? Its content is never shown
     cx protection info <sealed file>                 what a sealed file says of itself; no key is needed
 
 THE FILE: 48 bytes that start with PF2 and name the cost of the key, the 24 bytes that start libsodium's
@@ -44,6 +45,13 @@ passphrase: an import at night, a machine that holds public halves alone. `decod
 I am - with my own key when the file was sealed for it, else with a team's key I hold a copy of - and for a team's
 key given in a file (its recovery copy). A team's pair of halves is worked out from its key (team_pair), so whoever
 holds the team's key opens what was sealed for the team, also a member who joined later.
+
+OPENED INTO MEMORY, AND BY ITSELF (`open`, 2026-12-15): `open` says whether a file sealed for keys opens here, and
+makes no file. Code of the same process hands over a dictionary (into = {}) and finds the content in it - a secret
+that a server or a task needs in its own memory and nowhere else; what the command answers can be printed, logged
+or sent anywhere. With --unattended the file is opened with a person's key of this cMeta home whose private half is
+kept WITHOUT a passphrase (a machine's own key) and that the file was sealed for, and nothing is ever asked: a
+server has no console. A file that names no such key is refused, with the keys it is sealed for.
 
 libsodium comes from PyNaCl when it is installed, else from a libsodium library through ctypes (the standard
 library): CMETA_LIBSODIUM names its file, else the system's own is looked for. CMETA_PROTECT_PROVIDER=pynacl|ctypes
@@ -89,6 +97,7 @@ GENERATED = re.compile(r'^[A-Za-z0-9_-]{43}$')   # a key as `newkey` makes it
 # one would make files that the other side cannot open.
 LOCK_MAGIC, LOCK_LIMIT = b'CMLOCK1\n', 4 * 1000 * 1000
 TEAM_BOX = b'cmeta-team-box-1'
+INTO_LIMIT = 64 * 1000 * 1000                    # the largest sealed file `open` reads into memory: a secret, settings
 
 
 class Refused(ValueError):
@@ -821,7 +830,21 @@ class Category(InitCategory):
                             'who': row.get('team') if row.get('kind') == 'team' else row.get('who')})
         return readers, None
 
-    def _reader_key(self, ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env, repeat = None):
+    def _copy_of(self, holders, uid, mark, kinds):
+        """The copy of a file's key kept for one key, among the readers of the file (`holders` of its description),
+        or None: found by the UID of the key, else by the fingerprint of its public half (the same key recorded on
+        another machine under another UID). A copy without a kind is a person's (as lock-file writes it)."""
+        split = self.cm.utils.names.split_cmeta_name
+
+        for h in holders:
+            if (h.get('kind') or 'person') in kinds and uid and split(h['key'])[1] == uid:
+                return h
+        for h in holders:
+            if (h.get('kind') or 'person') in kinds and mark and h.get('public_fingerprint') == mark:
+                return h
+        return None
+
+    def _reader_key(self, ctx, d, sodium, key, key_file, key_env, identity, passphrase_file, passphrase_env, repeat = None, ask = False):
         """The key of a file sealed for readers (its description `d`), from the copy kept for one of them:
         {'return': 0, 'key', 'with'} or the error. Who opens it, in this order and never guessed:
 
@@ -831,19 +854,15 @@ class Category(InitCategory):
                                      copy when the file was sealed for my key, else the copy of a team's key I hold
 
         A copy is found by the UID of its key, else by the fingerprint of the public half (the same key recorded on
-        another machine under another UID). What does not fit is said before any passphrase is asked."""
+        another machine under another UID). What does not fit is said before any passphrase is asked. `ask`: the
+        passphrase may be asked at the console also when the caller's own lines are off (code that calls `open`
+        for a person at a console); a command typed by a person asks by itself."""
         split = self.cm.utils.names.split_cmeta_name
         holders = d['holders']
         said = _words(', '.join(h['key'] for h in holders) or 'nobody', 600)
 
         def copy_of(uid, mark, kinds):
-            for h in holders:                                 # a copy without a kind is a person's (as lock-file writes it)
-                if (h.get('kind') or 'person') in kinds and uid and split(h['key'])[1] == uid:
-                    return h
-            for h in holders:
-                if (h.get('kind') or 'person') in kinds and mark and h.get('public_fingerprint') == mark:
-                    return h
-            return None
+            return self._copy_of(holders, uid, mark, kinds)
 
         if not key and (key_file or key_env):
             r = self._key(ctx, key_file, key_env)
@@ -906,7 +925,7 @@ class Category(InitCategory):
                             % (me['name'], me['name'], said))
 
         control = _control(ctx)
-        ask = bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
+        ask = bool(ask) or bool(control.get('con') and not control.get('quiet') and self.cm.utils.sys.console_input())
         got = {}                                              # a key is put here, never into an answer
         words = {'category': KEYS, 'command': 'open', 'identity': me['name'], 'ask': ask, 'passphrase_file': passphrase_file,
                  'passphrase_env': passphrase_env, 'into': got, 'con': False}
@@ -930,6 +949,61 @@ class Category(InitCategory):
             return _err('not opened: %s' % e)
         finally:
             got.clear()
+
+    def _unattended_key(self, d, sodium):
+        """The key of a file sealed for readers (its description `d`), from a copy that opens BY ITSELF: the copy
+        kept for a person's key of this cMeta home whose private half is kept without a passphrase (a machine's own
+        key: cx protection.key person <alias> --no_passphrase). {'return': 0, 'key', 'with'} or the error;
+        no_key_here in the error's answer says that no such key is among the readers (the file may be whole).
+
+        Nothing is asked, at a console too, and no passphrase is taken from a file or a variable: only keys kept
+        without one are tried. Who I am (protection_identity) plays no part - a machine's own key need not be the
+        person at its console - and neither does a team's key: a file opens by itself only where it names the
+        machine's own key. A copy is found as _reader_key finds it: by the UID of its key, else by the
+        fingerprint of the public half. Two such keys open the same content: they are tried in the order of their
+        names."""
+        split = self.cm.utils.names.split_cmeta_name
+        holders = d['holders']
+
+        s = self.cm.access({'category': KEYS, 'command': 'status', 'con': False})
+        if s['return'] > 0:
+            return s
+        people = [k for k in s.get('keys') or [] if k.get('kind') == 'person']
+        plain = [k for k in people if k.get('private_sealed') == 'none']
+
+        def copy_of(k):
+            return self._copy_of(holders, split(k['name'])[1], k.get('public_fingerprint'), ('person',))
+
+        ways = [(me, copy_of(me)) for me in plain if copy_of(me) is not None]
+        if not ways:
+            said = _words('; '.join('%s (%s, public fingerprint %s)' % (h['key'], h.get('kind') or 'person', h.get('public_fingerprint'))
+                                    for h in holders) or 'nobody', 900)
+            asked = [k['name'] for k in people if k.get('private_sealed') == 'passphrase' and copy_of(k) is not None]
+            here = ('kept here without a passphrase: %s' % '; '.join(k['name'] for k in plain)) if plain else \
+                'no person\'s key is kept here without a passphrase'
+            return dict(_err('no key of this machine opens this file by itself. It is sealed for: %s. None of them is a person\'s key '
+                             'of this cMeta home kept without a passphrase (%s%s), and nothing is asked here. "cx protection.key '
+                             'status" lists the keys of this machine; a machine\'s own key is made with "cx protection.key person '
+                             '<alias> --no_passphrase", and the file is then sealed again for it too (cx protection encode '
+                             '--for=<key> --for+=<key>)'
+                             % (said, here, ('; %s is here, with a passphrase' % '; '.join(asked)) if asked else '')),
+                        no_key_here = True)
+
+        failed = []
+        for me, h in ways:
+            got = {}                                          # the private half is put here, never into an answer
+            try:
+                r = self.cm.access({'category': KEYS, 'command': 'open', 'arg1': me['name'], 'ask': False, 'into': got, 'con': False})
+                if r['return'] > 0:
+                    failed.append('%s' % r.get('error'))
+                    continue
+                public = base64.b64decode(str(me.get('public') or '').encode('ascii', 'replace'))
+                return {'return': 0, 'key': reader_key(d, h, public, got.pop('private'), sodium), 'with': me['name']}
+            except (Refused, ValueError, KeyError) as e:
+                failed.append('%s: %s' % (me['name'], e))
+            finally:
+                got.clear()
+        return _err('not opened: %s' % '; '.join(failed))
 
     def _decode_for(self, ctx, src, dst, key, key_file, key_env, place, force, identity, passphrase_file, passphrase_env, repeat = None):
         """decode of a file sealed for readers (it starts with CMLOCK1)."""
@@ -1239,6 +1313,96 @@ class Category(InitCategory):
         if con:
             print('cMeta info: %s opened into %s (%d bytes)' % (src, dst, n))
         return {'return': 0, 'file': dst, 'plain_bytes': n}
+
+    ########################################################################################################
+    def open_(self, ctx, arg1 = None, unattended = False, identity = None, passphrase_file = None, passphrase_env = None, ask = False,
+              into = None, repeat = None):
+        """Does a file sealed FOR keys open here? It says yes - with which key, how many bytes - or why not. The
+        content is never shown, and no file is made.
+
+        Code of the same process hands over a dictionary (into) and finds the content there ("content", bytes): a
+        secret that a server or a task needs in its own memory and nowhere else. Nothing of it is in the answer.
+
+        With --unattended the file is opened BY ITSELF: with a person's key of this cMeta home whose private half
+        is kept without a passphrase (a machine's own key: cx protection.key person <alias> --no_passphrase) and
+        that the file was sealed for. Nothing is asked, at a console too, and no passphrase is taken from a file
+        or a variable: what a server or a job at night can do. A file that names no such key is refused, with the
+        keys it is sealed for - a team's key opens nothing by itself.
+
+        Without it the file opens as `decode` opens it for the person I am (--identity, else the variable
+        CMETA_PROTECTION_IDENTITY, else protection_identity of the default config): with my own key when the file
+        was sealed for it, else with a team's key I hold a copy of. The passphrase comes from its file, else its
+        variable, else the console.
+
+        Args:
+            arg1 (str): The sealed file: one sealed FOR keys (cx protection encode --for).
+            unattended (bool): Open it by itself, with a key of this machine that needs no passphrase; nothing is asked.
+            identity (str): Without --unattended: the person's key that opens it.
+            passphrase_file (str): Without --unattended: a file whose first line is the passphrase of that key.
+            passphrase_env (str): Without --unattended: the environment variable that holds that passphrase.
+            ask (bool): Without --unattended: the passphrase may be asked at the console (a command typed by a person asks by itself).
+            repeat (int): Without --unattended: how many times a passphrase typed at the console is asked when it does not open (3).
+        """
+        con = _control(ctx).get('con', False)
+        if not arg1:
+            return _err('which file? cx protection open <sealed file> [--unattended]')
+        src = os.path.abspath(arg1)
+        if not os.path.isfile(src):
+            return _err('no such file: %s' % src)
+        if unattended and (identity or passphrase_file or passphrase_env or ask or repeat is not None):
+            return _err('--unattended opens the file by itself, with a key of this machine that needs no passphrase: nothing says '
+                        'who I am with it, and no passphrase is given or asked (--identity, --passphrase_file, --passphrase_env, --repeat)')
+
+        # the whole file once, into memory: its description and its content are then of one moment
+        try:
+            with open(src, 'rb') as fh:
+                blob = fh.read(INTO_LIMIT + 1)
+        except OSError as e:
+            return _err('not opened: %s' % e)
+        if len(blob) > INTO_LIMIT:
+            return dict(_err('not opened: %s has more than %d bytes, and "open" reads a sealed file into memory (a secret, settings). '
+                             '"cx protection decode" opens a file of any size into a file' % (src, INTO_LIMIT)), opens = False)
+        if blob[:len(LOCK_MAGIC)] != LOCK_MAGIC:
+            return dict(_err('not opened: %s is not a file sealed for keys (it does not start with CMLOCK1). "open" is for a file that '
+                             '"cx protection encode --for" made; a file sealed with a key given directly opens with "cx protection decode"'
+                             % src), opens = False, sealed_for_keys = False)
+
+        stream = io.BytesIO(blob)
+        try:
+            d, _ = read_readers(stream.read)
+        except Refused as e:
+            return dict(_err('not opened: %s' % e), opens = False)
+        readers = [{'key': h['key'], 'kind': h.get('kind') or 'person', 'who': h.get('who'), 'public_fingerprint': h.get('public_fingerprint')}
+                   for h in d['holders']]
+        told = {'opens': False, 'unattended': bool(unattended), 'for': readers}
+
+        try:
+            sodium = provider()
+        except Refused as e:
+            return dict(_err('%s' % e), **told)
+        except ImportError:
+            return dict(self._no_libsodium(con), **told)
+
+        if unattended:
+            r = self._unattended_key(d, sodium)
+        else:
+            r = self._reader_key(ctx, d, sodium, None, None, None, identity, passphrase_file, passphrase_env, repeat, ask)
+        if r['return'] > 0:
+            return dict(r, **told)
+
+        # nothing is to be trusted before the whole content opened: only then is it handed over
+        out = io.BytesIO() if isinstance(into, dict) else None
+        try:
+            n = open_stream(stream.read, out.write if out is not None else (lambda piece: None), r.pop('key'), None, sodium)
+        except Refused as e:
+            return dict(_err('not opened: %s' % e), **told)
+        if out is not None:
+            into['content'] = out.getvalue()
+
+        if con:
+            print('cMeta info: %s opens here%s with %s (%d bytes of content: not shown, and no file was made)'
+                  % (src, ' by itself' if unattended else '', r['with'], n))
+        return dict(told, **{'return': 0, 'file': src, 'opens': True, 'plain_bytes': n, 'with': r['with']})
 
     ########################################################################################################
     def info_(self, ctx, arg1 = None):

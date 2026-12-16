@@ -119,6 +119,6 @@ The full rule is `AGENTS.md` §5.0; in short:
 - Releasing a version: `docs/releasing.md` (skill `release-cmeta`)
 - Skills in `.claude/skills/<name>/SKILL.md`: `add-plugin`, `add-cserver-plugin`
   (a `cserver.*` category that renders a page and runs on both the internal
-  `cserver` app and cPlatform), `add-repo`, `use-cmeta-cli`,
+  `cserver` app and the cTuning.ai site), `add-repo`, `use-cmeta-cli`,
   `use-cmeta-python`, `release-cmeta`, `sensitivity-and-access` (labels, the scope of a call,
   serving people through a door - `docs/sensitivity.md`)

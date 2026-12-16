@@ -782,7 +782,13 @@ def test_an_item_alias_uid_names_its_repository_by_the_uid_also_after_a_rename(c
         assert r['return'] == 0, r
     cm = CMeta(home=str(tmp_path))
     assert uid_of(cm, 'pub-repo-renamed', 'repo').lower() == pub
-    assert 'pub-note' in find(cm, hide_repos=['pub-repo'])                    # the old alias alone names nothing now
+    # the alias it was registered with still means it, and so does the one it is found by: no rename takes a
+    # repository out of a hide_repos (until 2026-12-15 the old alias alone named nothing after a rename)
+    assert 'pub-note' not in find(cm, hide_repos=['pub-repo'])
+    assert 'pub-note' not in find(cm, hide_repos=['pub-repo-renamed'])
+    # ... and a grant means it by the alias it was registered with alone: the new alias opens nothing
+    assert 'conf-note' in find(cm, clearance='general', allow_repos=['conf-repo'])
+    assert 'conf-note' not in find(cm, clearance='general', allow_repos=['conf-repo-renamed'])
     scoped('conf-repo', 'pub-repo', 'b')
     scoped('anything', 'else', 'c')                                                # the UID decides, whatever the alias
 

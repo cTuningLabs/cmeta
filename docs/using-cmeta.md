@@ -41,7 +41,9 @@ held by another process; 30, with a notice after 3),
 `CMETA_SOFT_LOCK_PATHS=<folder>[<os.pathsep><folder>...]` (the folders - a home,
 a repository - that several systems write at once through a shared drive, whose
 lock files use the soft lock; `*` for everywhere; a repository can ask for it in
-its own `_cmr.yaml` with `lock: soft` - see the concurrency guide).
+its own `_cmr.yaml` with `lock: soft` - see the concurrency guide),
+`CMETA_UNZIP_MAX_GB=<n>` (the most an archive may declare to unpack; 16, `0` for
+no bound).
 
 ---
 
@@ -330,9 +332,9 @@ cx <category> add <alias> -dt                  # today's date in front: 20261105
 cx <category> get <alias> -dt                  # read 20261105.<alias>, or make it: one name whether it exists or not
 cx <category> update <alias> --meta.description="..."   # merge metadata
 cx <category> add <alias> -ai                  # ask which AI contexts it uses (ai_uses in its _desc.yaml)
-cx <category> add <alias> -ai=cmeta,fgg        # by their aliases, no question; update appends the same way
+cx <category> add <alias> -ai=cmeta,mine       # by their aliases, no question; update appends the same way
 cx <category> update <alias> -ai               # what it uses first ("-1": chosen = removed), then what it may add
-cx <category> update <alias> -ai=-fgg          # "-" in front removes
+cx <category> update <alias> -ai=-mine         # "-" in front removes
 cx <category> update <alias> --connect=<name>  # connect both ways: each _desc.yaml names the other (full cRefs)
 cx <category> update <alias> --ct=<name>       # --connect-to: this artifact only
 cx <category> update <alias> --connect=-<name> # disconnect both ways (--ct=-<name>: this side only)
@@ -368,8 +370,8 @@ command names none is `<category>_create_repo` in the `default` config (the cate
 alias with `_` for its dots):
 
 ```bash
-cx config set default --meta.work_create_repo=fgg --meta.my_notes_create_repo=fgg
-cx work add "improve the dashboard" -dt        # fgg/work/20261105.improve the dashboard
+cx config set default --meta.work_create_repo=my-repo --meta.my_notes_create_repo=my-repo
+cx work add "improve the dashboard" -dt        # my-repo/work/20261105.improve the dashboard
 cx work add "improve the dashboard"            # the same name as typed, with a warning
 ```
 
@@ -833,8 +835,8 @@ by the relative path, not as one machine's absolute path:
 ```
 {{{<category>::<artifact alias>,<artifact UID>}}}/<relative path, forward slashes>
 
-{{{fgg.project::cMeta,5e1b787a2f2a4549}}}/cmeta/docs/using-cmeta.md
-{{{repo::fgg,ad5d4f15885b4bfb}}}/work               # a repository root, or a folder of it that is no artifact
+{{{example.project::cMeta,1a2b3c4d5e6f7a8b}}}/cmeta/docs/using-cmeta.md
+{{{repo::my-repo,2b3c4d5e6f7a8b9c}}}/work           # a repository root, or a folder of it that is no artifact
 ```
 
 The braces stand for the artifact's folder on whichever machine reads the
@@ -953,7 +955,8 @@ affected.
 Registered repos live in **two places**:
 
 - `<CMETA_HOME>/repos.json` — the registry (an ordered map of
-  `path → {"meta": {"method": "...", "subdir": "...", ...}}`).
+  `path → {"meta": {"method": "...", "subdir": "...", "registered": "<alias>,<UID>", ...}}`;
+  `registered` is the name the folder was registered with, see §7.9).
 - `<CMETA_HOME>/repos/<alias>/` — the default drop location when cMeta itself
   clones or extracts a repo. You can put a repo anywhere else and register it
   via `--path=` (see §7.6, `plug`).
@@ -979,7 +982,7 @@ Fields worth knowing:
 
 | Field | Purpose |
 |-------|---------|
-| `artifact` | Repo identity — `<alias>,<UID>`. Generated for you if you omit it on `cx repo add`. |
+| `artifact` | Repo identity — `<alias>,<UID>`. Generated for you if you omit it on `cx repo add`. A machine that has registered the repository keeps the name it registered (§7.9). |
 | `category` | Always `repo,f4f792ab40c7498f` (repos are themselves artifacts of the `repo` category). |
 | `permanent: true` | Refuse `cx repo delete` (used for shipped/foundational repos). |
 | `subdir` | Optional — if set, only that subdirectory of the repo is scanned for artifacts. Handy when a git repo carries mixed content. |
@@ -1041,6 +1044,14 @@ cx repo unzip <path-to-zip>            # method = "local_zip"
 cx repo get <name>                     # -> https://github.com/ctuninglabs/<name>
 cx repo get <org>@<name>               # -> https://github.com/<org>/<name>
 ```
+
+**An archive is checked whole before anything is written.** An archive somebody
+else made (`cx repo unzip`, `--zip_file`, a `.zip` by URL) is refused - nothing of
+it is unpacked - when a member would land outside the folder (`..`, a full path, a
+drive, on Windows a backslash or a colon inside a name), when two members go to
+one file or to names that differ in capitals alone, and when it declares more
+than 16 GB to unpack (`CMETA_UNZIP_MAX_GB=<n>` changes the bound, `0` lifts it). A
+member that is a link or a device is not made; the answer names it in `skipped`.
 
 **Shallow clones (`--depth`).** `--depth=N` clones only the last N commits, with no older
 history. Use it for large repositories, and for any repository whose old history should not
@@ -1173,6 +1184,69 @@ repository, `cx repo reindex <path>`) finds it back and indexes it. `cx repo unp
 drive: it stores the descriptor, so the repository stays in the repository index
 while the drive is away.
 
+**A registered repository keeps its name.** A repository says its own name -
+`artifact: <alias>,<UID>` in its `_cmr.yaml` - and that file is content of the
+repository: whoever may push the repository writes it. The machine remembers the
+name each folder was registered with (`registered` in its line of `repos.json`,
+written by `plug`, `pull` and `get`; a home from before this rule gets it at its
+first index run, which says so in one `cMeta info:` line). Every index run compares:
+
+- **Another UID in the file** - the repository goes on under its registered name.
+  One `cMeta warning:` line per run names the folder, the name it is registered
+  with and the name the file says. Nothing is taken from a file that changed: not a
+  UID that another repository has, not the UID of the home's own repository (it is
+  the same in every home).
+- **Another alias, the same UID** (a rename) - the repository is found by the new
+  alias when no other repository has it, and one `cMeta info:` line says so. The
+  scope of a call (§ [sensitivity.md](sensitivity.md)) still means it by the alias
+  it was registered with: a `hide_repos` that names the old alias goes on hiding
+  it, and an `allow_repos` or `write_repos` that names the new one grants nothing
+  until the new name is registered.
+- **A name that another repository has** - an alias stands for one repository, a
+  UID names one repository. The repository that was registered with the name has
+  it; the home's own repository (`local`) and the engine's internal one are known
+  by their folders and come before every other one, whatever the order of
+  `repos.json`. A folder whose UID another registered folder has is left out of the
+  index; a repository whose alias another one has is called `repo-<its UID>` here.
+  Both are said, and listed by `cx repo duplicates` with the folders that carry one
+  artifact UID - never an error, whatever the setting `duplicate_uids`, and never
+  moved by `--fix` or `--remove_identical`.
+
+```bash
+cx repo list                                  # a repository whose file does not say its name here has a note beside it
+cx repo reindex <folder> --take_identity      # register the name its _cmr.yaml says now: says what changes, then asks
+cx repo reindex <folder> --take_identity -f   # ... without a question (-q takes the default answer, which is no)
+cx repo duplicates                            # the folders left out for their UID, the repositories under a stand-in alias
+```
+
+`--take_identity` is for one repository, refuses a name that another registered
+repository has, and is refused under a scope. In JSON (`cx repo find -j`) such a
+repository's record has `named`: `{"registered": ..., "file": ...}`. The label
+(`sensitivity`) is another matter: it is the repository's own word, read from its
+`_cmr.yaml` at every call - an index run that finds it LOWER than the index held
+says so in one `cMeta warning:` line, once.
+
+**Renaming a repository of your own.** Change the alias in `artifact:` of its
+`_cmr.yaml` (the UID stays), then register the new name, in one step:
+
+```bash
+cx repo reindex <folder> --take_identity -f   # by its folder, or by an alias the index knows
+```
+
+Without that word a plain `cx repo reindex` - or any other run of the index -
+finds the repository by the new alias and no longer by the old one, while the old
+alias stays the name the repository is registered with: a scope of a call that
+names it still means this repository, and another repository plugged under the old
+alias is called `repo-<its UID>` until the name is free (`cx repo list` shows a
+note beside each of the two, and the warning said at the newcomer's plug or index
+run names the line above for the renamed one; then `cx repo reindex <newcomer>`
+gives the newcomer the name). Everything else of an edited `_cmr.yaml` is taken as
+ever, with no word to say: the label (`sensitivity`, read at every call), `subdir`,
+a title, a description. An engine from before this rule does not know
+`--take_identity` and refuses the command (`unexpected keyword argument`); there a
+plain `cx repo reindex` takes the new name by itself - a script for both tries the
+first line and, when it is refused, the plain one.
+
 ### 7.10 Everyday repo commands
 
 ```bash
@@ -1188,6 +1262,8 @@ cx repo space <alias>            # disk usage for the repo
 cx repo zip <alias>              # dump repo to cmr-<alias>-YYYYMMDD-HHMMSS.zip
 cx repo unzip <path.zip>         # inverse of the above (see §6.3)
 cx repo delete <alias>           # unregister AND delete files (unless permanent)
+cx repo reindex <alias>          # read its _cmr.yaml and its artifacts again (--take_identity: §7.9)
+cx repo duplicates               # one UID in two folders - artifacts, categories, repositories (§7.9, §11)
 ```
 
 `cx repo move` is intentionally **not supported** (renaming a repo would break
@@ -1242,6 +1318,17 @@ Notes:
   local FastAPI app), `ctuning_server` (external API creds), `task` (cache /
   version checks).
 - Values live in JSON, but you edit them from the CLI using dot-notation.
+- **The home's own config is the machine's setting.** A repository you pull can
+  carry a `config/<name>` of its own. When several repositories carry a config of
+  one name, the one of the home's own repository (`local`) is the one read, and
+  each other one is said once in a `cMeta warning:` line with its place. A name
+  that several other repositories carry and the home does not is an error that
+  names them: say which one (`cx config get <repo>:<name>`) or make the home's
+  own (`cx config set local:<name> --meta.<key>=<value>`). A config that one
+  other repository alone carries is read as before. The engine's server makes
+  `config::cserver` in the home's own repository before it reads one and does not
+  start on a home that has none while another repository holds one (`cx config
+  copy "<repo>:cserver" local:cserver` takes that one over).
 
 ### 8.2 Everyday examples
 
@@ -1328,10 +1415,39 @@ or a private overlay network carries them.
 |---|---|---|
 | `login_email` | — | Who receives the codes. Any value here turns the e-mail way on. |
 | `login_smtp_host`, `login_smtp_port` | —, `587` | The SMTP server. Port 465 means TLS from the start, any other port STARTTLS (`login_smtp_starttls=no` turns it off). |
-| `login_smtp_user`, `login_smtp_password` | — | The SMTP login; `login_smtp_password_file` reads the password from a file instead. |
+| `login_smtp_user`, `login_smtp_password` | — | The SMTP login; `login_smtp_password_file` reads the password from a file instead, at each mail - a plain file, or one sealed for keys (below). |
 | `login_smtp_from` | the user | The sender address. |
 | `login_days` | `30` | How long a code keeps a browser in. |
 | `login_code_minutes` | `10` | How long a code is good for. One code per address per minute, five tries. |
+
+**The SMTP password sealed for keys.** A plain password file is readable in
+every copy of it: a backup, a synced repository of secrets. Seal it instead for
+this machine's own key and for a key of your own, and keep no plain file
+([protection.md](protection.md) §5):
+
+```bash
+cx repo create machine-keys                 # a repository that no backup or sync copies
+cx protection.key person machine-keys:vm1-key --no_passphrase --who="this machine"
+cx protection encode password.txt mailbox.fpk --for=vm1-key --for+=site-admins
+cx protection open mailbox.fpk --unattended   # does it open here by itself, as the server will open it?
+cx config set cserver --meta.login_smtp_password_file=<folder>/mailbox.fpk
+```
+
+`encode` leaves `password.txt` as it is: remove it once the sealed file opens. With cMeta AOps, `cx secret store
+<alias> --for=vm1-key --for+=site-admins` does all of it for a secret artifact - the value typed at a hidden prompt
+or taken from the plain file of before, sealed in `files/token.fpk`, proven to open, and no plain file left.
+
+The server knows a sealed file by what it starts with, whatever its name. It
+opens it by itself, in its own process, at each mail - with the person's key of
+this cMeta home that is kept without a passphrase and that the file names - and
+asks nothing: the password is in the memory of that one mail, never in the
+server's environment, a log, a page or a file. The file is read at each mail, so
+a renewed one is used by the next code without a restart. What does not open is
+said on the login page after "The code could not be sent": the file, the keys
+it is sealed for, that no key of this machine opens it. The second key
+(`site-admins` above, a team's key opened with your own key and its passphrase)
+is the way back on any machine: `cx protection decode mailbox.fpk <a private
+file>`. A plain file is read as before.
 
 **Behind a reverse proxy.** A proxy adds `X-Forwarded-For`, and any caller can
 send that header too, so it is never taken as proof of where a request came
@@ -1513,7 +1629,8 @@ The meta comes from the index (every artifact's `_cmeta` with its repository and
 category), so a search over ten thousand artifacts takes milliseconds. The `_desc` files -
 their connections and their text - are read in the background as the page opens. What each
 one declared is kept in the cache artifact `cache::cserver--browse` of the `local`
-repository, by file, modification time and size, so a new server process, a restart or
+repository - the home's own, whatever another repository carries under that name -
+as plain data (`desc_index.json`), by file, modification time and size, so a new server process, a restart or
 the terminal command read again only the `_desc` files that changed (on ten thousand
 artifacts: about 0.3 s instead of 1-3 s). The artifact is made on first use; `cx cache rm
 cserver--browse` removes it, and it comes back with one full read. After an index change,
@@ -1559,12 +1676,12 @@ cx config set cserver --meta.browse_default_cats=report,person --meta.browse_def
 ```
 
 The repository and category pickers hold what is ticked: every one by default, a name
-with `-` in front left out (`repos=-fgg-arc` in the address), `-*` none, `*` all; the
+with `-` in front left out (`repos=-my-archive` in the address), `-*` none, `*` all; the
 picker has **all**, **none** and **only the shown**. Repositories you never want in a view
 until you tick them - an archive - are unticked whenever an address names none:
 
 ```bash
-cx config set cserver --meta.browse_untick_repos=fgg-arc
+cx config set cserver --meta.browse_untick_repos=my-archive
 ```
 
 A category lists its artifacts by name unless it declares another order: its own meta
@@ -2089,6 +2206,58 @@ stop every command of that category. `--fix` asks about it, and Enter skips it;
 `--remove_identical` leaves it where it is. When the two copies differ, the list
 says so - then the commands that run may not be the ones you are editing.
 
+**A link is not followed out of its repository.** A repository whose content
+somebody else writes - a clone that is pulled, a repository people push into - can
+hold links. A folder of a category or of an artifact, a folder on the way to them,
+or a meta file (`_cmeta.*`, `_desc.*`, the `_cmr.yaml` of the repository) that is a
+symbolic link - on Windows also a junction - whose real place lies outside the
+repository's own folder is not read: followed, it made another repository's
+artifacts records of this one, with this one's label and readers, and gave any
+file of the machine that parses as YAML or JSON back as a description. The
+`subdir` of a `_cmr.yaml` is held to the same rule: a folder inside the repository.
+The index leaves such an entry out, says so in one `cMeta warning:` line per
+repository in the run that meets it, and lists it in `links_left_out` of its
+answer:
+
+```bash
+cx repo links                # every repository that holds such links: each link, what it is, where it leads
+cx repo links <repo>         # one repository
+```
+
+An artifact whose folder or `_cmeta` is such a link is no artifact of the
+repository; one whose `_desc` is such a link stays, without its description
+(`load_files` answers `left_out` in the place of `data`). Nothing is written or
+removed through such a link either: `update`, a `_desc` change, `add`, `rm`,
+`mv`, `cp` and `cx repo plug` refuse, and say the path. A link that stays inside
+its repository is followed as ever, and so is a repository whose own folder is
+reached through a link (real places are compared). Two repositories are not
+walled, the two that are this machine's own: the engine's internal repository (an
+installer may link its files into a store of its own) and the home's own
+repository, `local` - nobody pulls it or pushes into it, and a state or a cache of
+it may be kept on another disk through a link. (`mv` does not carry a link that
+leaves its repository into the home's own: it refuses and names the link; `cp`
+leaves such links out.) To have what a link names in any other repository, put
+the files themselves there, or plug the place it leads to as a repository of its
+own, then `cx repo reindex <repo>`. Not covered: a
+hard link (it has no other place), a file system mounted inside a repository, and
+an entry replaced by a link between the look and the read. An index that an engine
+from before this rule wrote is built again, whole, by the first start of an engine
+that has it (one `cMeta info:` line says so), once.
+
+**What a repository brings is data.** A file of an artifact that is loaded by
+name (`--load_files`, `load_files` of `read` and `find`) is loaded as data - JSON,
+YAML, text - whatever its ending: a `.pkl` or `.pickle` is not unpickled (loading
+one runs what it holds) and answers `left_out` with the reason. What a module of
+the engine keeps for itself - the cache of the browse page, its file index, its
+trash - is an artifact of the home's own repository (`local`), found there by the
+repository's folder and UID and made there when it is missing: an artifact of the
+same name in another repository is never taken, and is said once in a `cMeta
+warning:` line. Code of your own asks the same way:
+`cm.own_artifact('cache', '<name>')` answers `path`, `created` and `look_alikes`.
+The engine's index (`<CMETA_HOME>/index/*.pkl`) is the home's own and is no file
+of a repository. A repository that brings a category brings code, by design: plug
+only the repositories whose categories you would run.
+
 `cx --reindex` rebuilds every index file from scratch — after a `CMETA_HOME`
 wipe, a bulk change across repositories, or when in doubt. It's safe, idempotent
 and typically fast. Categories that set `no_index: true` in their `_cmeta.yaml`
@@ -2266,7 +2435,7 @@ Other guides ([documentation index](README.md)):
 - Async use and concurrency:
   [async-and-concurrency.md](async-and-concurrency.md)
 - The `config` category in depth: [configuration.md](configuration.md)
-- Connecting to the cTuning.ai platform: [cplatform.md](cplatform.md)
+- Connecting to the cTuning.ai platform: [ctuning-ai.md](ctuning-ai.md)
 - Lineage, publications and citation: [history.md](history.md)
 
 Source of truth in the code:

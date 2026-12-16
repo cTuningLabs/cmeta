@@ -11,6 +11,8 @@ import os
 from cmeta import utils
 from cmeta.category import InitCategory
 
+_look_alikes_said = set()   # the folders of configs named like one of the home's own, in other repositories: said once per process
+
 class Category(InitCategory):
     """
     """
@@ -35,6 +37,76 @@ class Category(InitCategory):
         """
         super().__init__(*args, module_file_path = __file__, **kwargs)
 
+
+    ############################################################
+    def _the_home_s_own(
+        self,
+        p,  # The request of the base command that answered `r`.
+        r,  # Its answer.
+    ):
+        """
+            A setting of this machine asked by its name alone, when several repositories carry a config of that
+            name: the one of the home's own repository (`Repos.own_repo`) is the machine's, and the base command
+            is asked again for that one, by its repository and its UID. The others are said once per process: a
+            repository whose content somebody else writes can bring a config of the name of the machine's own -
+            `cserver`, `default` - and a lookup by the name alone then answered "more than 1 artifact found", for
+            the server that reads its config too (2026-12-15).
+
+            Nothing changes when one repository alone carries the name or when the name says its repository
+            (`<repository>:<name>`). When several carry it and none is the home's own, the error stands as before
+            and lists them in `several`.
+
+            Returns:
+                dict: the answer for the home's own config, or `r` as it came (with `several` in that last case).
+        """
+        arg1 = p.get('arg1')
+
+        if r.get('return', 0) == 0 or r.get('return') == 16 or not isinstance(arg1, str) or arg1 == '' or ':' in arg1:
+            return r
+
+        # (this file is loaded again by a server that was not restarted since an upgrade, and keeps its core)
+        own_repo = getattr(self.cm.repos, 'own_repo', None)
+        if own_repo is None:
+            return r
+
+        rr = self.cm.access({'category': p['category'], 'command': 'find', 'arg1': arg1, 'base': True, 'con': False})
+        found = rr.get('artifacts') or [] if rr.get('return', 1) == 0 else []
+        if len(found) < 2:
+            return r
+
+        own = own_repo()
+        mine = [a for a in found if self.cm.repos.in_own_repo(a, own)]
+        if len(mine) != 1:
+            # Several repositories carry the name and none of them is the home's own: nobody can say which one
+            # is meant. The error stands, and names them (`several`) for a reader that must not go on with its
+            # defaults when its settings cannot be read (a server: its pages refuse, see their _cserver_config)
+            r = dict(r)
+            r['several'] = [{'repo': (a.get('cmeta_ref_parts') or {}).get('repo_alias') or (a.get('cmeta_ref_parts') or {}).get('repo_uid', ''),
+                             'path': a.get('path', '')} for a in found]
+            r['error'] = (f'the config "{arg1}" is in {len(found)} repositories and none of them is the home\'s own: '
+                          + '; '.join(f'"{d["repo"]}" ({d["path"]})' for d in r['several'])
+                          + f' - ask for one with its repository in front ("<repository>:{arg1}"), or keep the machine\'s setting in the '
+                            f'home\'s own repository ("cx config set {own["alias"] if own else "local"}:{arg1} ...")')
+            return r
+
+        for a in found:
+            if a is not mine[0] and a.get('path') not in _look_alikes_said:
+                _look_alikes_said.add(a.get('path'))
+
+                parts = a.get('cmeta_ref_parts') or {}
+                utils.common.console_line(f'the config "{arg1}" is also in the repository "{parts.get("repo_alias") or parts.get("repo_uid", "")}" '
+                                          f'({a.get("path", "")}): the one of the home\'s own repository is this machine\'s setting and is '
+                                          f'the one read. A config of that name elsewhere is an accident or an attack: look at it, then '
+                                          f'remove it - or ask for it with its repository in front',
+                                          'warning', logger=self.logger, con=True)
+
+        parts = mine[0]['cmeta_ref_parts']
+        name = f'{parts["artifact_alias"]},{parts["artifact_uid"]}' if parts.get('artifact_alias') else parts['artifact_uid']
+
+        p2 = dict(p)
+        p2['arg1'] = f'{own["alias"]},{own["uid"]}:{name}'
+
+        return self.cm.access(p2)
 
     ############################################################
     def test_(
@@ -115,7 +187,7 @@ class Category(InitCategory):
         if 'load_files' not in p:
             p['load_files'] = ['data.json']
 
-        r = self.cm.access(p)
+        r = self._the_home_s_own(p, self.cm.access(p))
 
         r['config_cmeta'] = r.get('loaded_files',{}).get('data.json',{}).get('data', {})
 
@@ -146,7 +218,7 @@ class Category(InitCategory):
         if 'load_files' not in p:
             p['load_files'] = ['data.json']
 
-        r = self.cm.access(p)
+        r = self._the_home_s_own(p, self.cm.access(p))
 
         r['config_cmeta'] = r.get('loaded_files',{}).get('data.json',{}).get('data', {})
 
@@ -266,6 +338,10 @@ class Category(InitCategory):
             loaded_files = r['loaded_files']
 
             config_file_dict = loaded_files.get('data.json',{})
+
+            # A data.json that is a link leaving its repository was not read - and is not written through
+            if config_file_dict.get('left_out'):
+                return {'return':1, 'error':f'changing a config refused: "{config_file_dict.get("path", "")}" is {config_file_dict["left_out"]}'}
 
             path = config_file_dict['path']
 

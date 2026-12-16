@@ -302,7 +302,7 @@ class Category(InitCategory):
         ctx,  # Execution context dictionary with category, command, and control data.
         urls,  # The host's URLs: url (this page), url_files (files/ of this category), url_server.
         query = {},  # GET and POST parameters.
-        misc = {},  # Session bits (client_local, same_origin, password_gate on the engine cserver; theme, ctuning_server on cPlatform).
+        misc = {},  # Session bits (client_local, same_origin, password_gate on the engine cserver; theme, ctuning_server on the cTuning.ai site).
     ):
         """
         The settings page (command web), or ?native_action=settings | set | unset as JSON.

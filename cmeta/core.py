@@ -408,6 +408,95 @@ class CMeta:
         return {'return':0}
 
     ###################################################################################################
+    def own_artifact(
+        self,
+        category,  # The category of the artifact: alias,UID.
+        alias,  # Its alias.
+        tags = None,  # The tags it gets when it is made.
+        meta = None,  # The meta it gets when it is made.
+        create = True,  # Make it when the home's own repository has none.
+    ):
+        """
+            An artifact a module keeps for this machine alone - its cache, its state, its trash - in the home's
+            own repository (`Repos.own_repo`): found there by its alias, made there when it is missing. The scope
+            of the call that asks is set aside: a reader's scope hides the machine's own repository, and the
+            module reads and writes its own files there, never what the reader asked for.
+
+            An artifact of that alias in ANY other repository is never taken, whatever the scope shows. A
+            repository whose content somebody else writes can bring one, and a lookup by the alias alone took it
+            where the home had none yet, or where the scope of the call showed that repository and not the
+            home's own - the module then read another's files as its own cache (2026-12-15). They are listed in
+            `look_alikes` for the module to say: such an artifact is an accident or an attack.
+
+            Args:
+                category (str): The category, alias,UID.
+                alias (str): The alias of the artifact.
+                tags (list | None): Its tags, when it is made.
+                meta (dict | None): Its meta, when it is made.
+                create (bool): Make it when it is missing.
+
+            Returns:
+                dict: {'return': 0, 'artifact': its record, 'path': its folder, 'created': bool,
+                       'look_alikes': [{'repo', 'repo_uid', 'path'}]} - or 'return' > 0 and 'error' (16: the
+                       home's own repository has none and `create` is off; `look_alikes` is there too).
+        """
+        repos = self.repos
+        saved = repos.suspend_scope()
+
+        try:
+            own = {}
+
+            def look():
+                r = self.access({'category': category, 'command': 'find', 'arg1': alias, 'con': False})
+                if r['return']>0 and r['return']!=16: return r, [], []
+
+                # (after the first call: a home that was never used has its index now)
+                own.update(repos.own_repo() or {})
+                if not own:
+                    return {'return':1, 'error':'the home\'s own repository (its folder "local") is not in the index'}, [], []
+
+                named = [a for a in r.get('artifacts') or []
+                         if str((a.get('cmeta_ref_parts') or {}).get('artifact_alias') or '').lower() == str(alias).lower()]
+
+                return None, [a for a in named if repos.in_own_repo(a, own)], [a for a in named if not repos.in_own_repo(a, own)]
+
+            error, mine, others = look()
+            if error is not None: return error
+
+            created = False
+
+            def alikes():
+                return [{'repo': (a.get('cmeta_ref_parts') or {}).get('repo_alias') or (a.get('cmeta_ref_parts') or {}).get('repo_uid', ''),
+                         'repo_uid': (a.get('cmeta_ref_parts') or {}).get('repo_uid', ''), 'path': a.get('path', '')} for a in others]
+
+            if len(mine) == 0:
+                if not create:
+                    return {'return':16, 'error':f'the home\'s own repository holds no "{alias}" of the category {category}',
+                            'look_alikes': alikes()}
+
+                request = {'category': category, 'command': 'create', 'arg1': f'{own["alias"]},{own["uid"]}:{alias}', 'con': False}
+                if tags: request['tags'] = list(tags)
+                if meta: request['meta'] = dict(meta)
+
+                rc = self.access(request)
+
+                # (made by another process at the same moment: it is there now)
+                error, mine, others = look()
+                if error is not None: return error
+
+                if len(mine) == 0:
+                    return rc if rc['return']>0 else {'return':1, 'error':f'"{alias}" was not made in the home\'s own repository'}
+
+                created = rc['return'] == 0
+
+            artifact = mine[0]
+
+            return {'return':0, 'artifact': artifact, 'path': artifact.get('path', ''), 'created': created, 'look_alikes': alikes()}
+
+        finally:
+            repos.pop_scope(saved)
+
+    ###################################################################################################
     def _config_call(
         self,
         request,  # The request of a call.
@@ -729,6 +818,11 @@ class CMeta:
                 # with each file and its cure): listed in the answer - no error, everything else is indexed
                 if r.get('not_indexed'):
                     result['not_indexed'] = r['not_indexed']
+
+                # What the index left out because it is a link that leaves its repository (said by the index, one
+                # line per repository; "cx repo links" lists them): listed in the answer - no error
+                if r.get('links_left_out'):
+                    result['links_left_out'] = r['links_left_out']
 
                 # The folders the index left out because their UID is there at another folder (said by the index):
                 # what an index command does after it met them - at a terminal the offer to settle them now, with the

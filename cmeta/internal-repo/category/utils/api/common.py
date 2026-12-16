@@ -94,6 +94,39 @@ DEFAULT_SEARCH_FILES = '*info*.md'
 
 
 ###################################################################################################
+def stays_in_repo(
+    cm,  # The CMeta object.
+    path: str,  # A file or a folder of an artifact.
+    parts: dict = None,  # The cmeta_ref_parts of the artifact (its repository), or None: found by the path.
+    below: str = None,  # A folder on the way that was asked about already.
+) -> bool:
+    """
+    stays_in_repo function.
+
+    Does this path stay in its repository (Repos.stays_in_repo)? A link is not followed out of the
+    repository it is in: a file or a folder of an artifact reached through such a link is not the
+    artifact's, and is neither named nor read. On an engine core from before that check (a server that
+    was not restarted after an upgrade loads this file again and keeps its core) the answer is True,
+    as it was.
+
+    Args:
+        cm: The CMeta object.
+        path (str): A file or a folder of an artifact.
+        parts (dict): The cmeta_ref_parts of the artifact, or None.
+        below (str): A folder on the way that was asked about already.
+
+    Returns:
+        bool: False when the path leaves its repository through a link.
+
+    Raises:
+        Exception: Propagated runtime errors, if any.
+    """
+    ask = getattr(cm.repos, 'stays_in_repo', None)
+
+    return True if ask is None else ask(path, parts, below)
+
+
+###################################################################################################
 def _files_matching_patterns(
     path: str,  # Artifact directory.
     patterns,  # List of glob patterns, relative to the artifact directory.
@@ -459,8 +492,8 @@ def _extract_category_artifact(
     s = s.strip().strip('()')
     
     # 1) Specific case: ignore preceding words if a 16-hex token directly precedes ':'
-    # Example: "(in fursin website) Logos   f7458783a87400f1:79541da5b57f6591"
-    #          -> f7458783a87400f1::79541da5b57f6591
+    # Example: "(in alice website) Logos   0123456789abcdef:fedcba9876543210"
+    #          -> 0123456789abcdef::fedcba9876543210
     # 2) Already normalized with '::'
     # 3) Single ':' -> normalize to '::'
     patterns = [
@@ -535,9 +568,9 @@ def _missing_path(
     _missing_path function.
 
     A path that was written but is not there, as it was most likely meant: its longest beginning
-    that exists (a folder name may hold spaces - "C:\\Users\\Grigori Fursin\\cmeta-tests\\..."), then
+    that exists (a folder name may hold spaces - "C:\\Users\\Alicia Example\\cmeta-tests\\..."), then
     the part after it up to the next space or closing mark. Until 2026-11-04 the first space ended it,
-    so the error named "C:\\Users\\Grigori" for a missing folder under that profile. Without any
+    so the error named "C:\\Users\\Alicia" for a missing folder under that profile. Without any
     existing beginning the first word is the path, as before.
 
     Args:
@@ -658,8 +691,8 @@ def _split_exact_cref_path(
     """
     _split_exact_cref_path function.
 
-    Splits an exact cRef from the path written after it: "fgg.person::X,<UID>/EMails/a.md" and
-    "{{{fgg.person::X,<UID>}}}/EMails/a.md" both give the cRef and "EMails/a.md"; a cRef alone gives no
+    Splits an exact cRef from the path written after it: "example.person::X,<UID>/EMails/a.md" and
+    "{{{example.person::X,<UID>}}}/EMails/a.md" both give the cRef and "EMails/a.md"; a cRef alone gives no
     path; "<cRef>/" alone, the artifact's own folder.
 
     Args:
@@ -713,6 +746,7 @@ def _split_exact_cref_path(
 def _exact_path_in_artifact(
     root: str,  # The folder of the artifact.
     sub_path: str,  # The path after the cRef, as _split_exact_cref_path gives it.
+    stays = None,  # path -> whether it stays in the artifact's repository (stays_in_repo), or None: not asked.
 ):
     """
     _exact_path_in_artifact function.
@@ -724,6 +758,8 @@ def _exact_path_in_artifact(
     Args:
         root (str): The folder of the artifact.
         sub_path (str): The path after the cRef, as _split_exact_cref_path gives it.
+        stays: path -> whether it stays in the artifact's repository; a path reached through a link that
+               leaves the repository is not found ('left_out': True says why).
 
     Returns:
         dict: {'path': the full path, or None when it does not exist, 'shown': the path with "/"}, or {'error'}.
@@ -755,6 +791,10 @@ def _exact_path_in_artifact(
 
     if not inside:
         return {'error': 'the path after the cRef may not leave its artifact: "' + sub_path + '"'}
+
+    # A link is not followed out of the artifact's repository: what lies behind one is not there for this artifact
+    if stays is not None and not stays(path):
+        return {'path': None, 'shown': shown, 'left_out': True}
 
     return {'path': path if os.path.exists(path) else None, 'shown': shown}
 
@@ -1036,7 +1076,12 @@ def select_artifact_(
 
         # Check if need to load files
         if len(load_files) > 0:
-            r = self.cm.utils.files.load_files(artifact['path'], load_files, self.cm.fail_on_error, logger = self.logger)
+            # (a file reached through a link that leaves the artifact's repository is not read: Repos.wall_of; an
+            # engine core from before that check loads as before)
+            wall_of = getattr(self.cm.repos, 'wall_of', None)
+            extra = {'repo_path': wall_of(artifact.get('cmeta_ref_parts'), artifact['path'])} if wall_of is not None else {}
+
+            r = self.cm.utils.files.load_files(artifact['path'], load_files, self.cm.fail_on_error, logger = self.logger, **extra)
             if r['return']>0: return r
 
             result['loaded_files'] = r['loaded_files']

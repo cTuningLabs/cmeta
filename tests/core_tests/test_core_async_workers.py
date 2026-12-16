@@ -351,3 +351,62 @@ def test_warm_counts_and_warm_async(home):
         assert len(ticks) == 5 and ticks[-1] - ticks[0] < HOLD + 1   # the loop ran while the workers started
     finally:
         cm.shutdown()
+
+
+# ------------------------------------------------------------------------------------ what a worker says, on a pipe
+# A server's worker runs the index too - a plug, a pull, a page that finds an index to build - and its standard output
+# is a pipe or a log, never a terminal. Its index warnings were plain prints: they stayed in the worker's buffer until
+# the worker ended, so a log got them late and a reader of the last line of an answer on that pipe got them there.
+WORKER_SAYS = textwrap.dedent("""
+    import asyncio, json, os, sys
+    from cmeta.core_async import CMetaAsync
+
+    if __name__ == '__main__':
+        cm = CMetaAsync(max_workers=1)
+        try:
+            r = asyncio.run(cm.access({'category': 'repo', 'command': 'plug', 'arg1': sys.argv[1], 'con': False}))
+            # (past this process's own buffer, while the worker still runs: what the worker wrote stands above it)
+            os.write(1, ('ANSWER ' + json.dumps({'return': r['return'], 'error': r.get('error', '')}) + '\\n').encode())
+        finally:
+            cm.shutdown()
+""")
+
+
+def test_a_worker_writes_its_index_warnings_at_once_and_with_the_prefix(home, tmp_path):
+    """Two look-alike categories and an artifact without its name, plugged by a worker whose standard output is a
+    pipe: every warning of the index is on the pipe before the answer, while the worker still runs, and begins with
+    "cMeta warning: "."""
+    repo = tmp_path / 'looks'
+    for folder, text in (('', 'artifact: looks,%s\ncategory: repo,f4f792ab40c7498f\n' % ('a' * 16)),
+                         ('category/look-a', 'artifact: example.look,%s\ncategory: category,dd9ea50e7f76467f\n' % ('b' * 16)),
+                         ('category/look-b', 'artifact: Example.Look,%s\ncategory: category,dd9ea50e7f76467f\n' % ('c' * 16)),
+                         ('log/nameless', 'category: log,487a7639093a4685\n')):
+        (repo / folder).mkdir(parents=True, exist_ok=True)
+        (repo / folder / ('_cmr.yaml' if folder == '' else '_cmeta.yaml')).write_text(text, encoding='utf-8')
+
+    script = tmp_path / 'worker_says.py'
+    script.write_text(WORKER_SAYS, encoding='utf-8')
+
+    env = dict(os.environ, PYTHONIOENCODING='utf-8')
+    env.pop('PYTHONUNBUFFERED', None)             # a server's pipe: the worker's output is buffered, as in a service
+    p = subprocess.run([sys.executable, str(script), str(repo)], stdin=subprocess.DEVNULL, capture_output=True,
+                       env=env, cwd=str(tmp_path), timeout=300)
+    out = p.stdout.decode('utf-8', 'replace')
+    assert p.returncode == 0, out + p.stderr.decode('utf-8', 'replace')
+
+    lines = out.splitlines()
+    answer = [n for n, line in enumerate(lines) if line.startswith('ANSWER ')]
+    assert len(answer) == 1 and json.loads(lines[answer[0]][7:])['return'] == 0, out
+    before, after = lines[:answer[0]], lines[answer[0] + 1:]
+
+    said = ['category "Example.Look" already exists in the index!',
+            'AMBIGUITY for category "Example.Look": more than 1 UID found in paths:',
+            "nameless doesn't have 'artifact' key in "]
+    for words in said:
+        assert any(line.startswith('cMeta warning: ' + words) for line in before), (words, out)
+        assert not any(words in line for line in after), (words, out)
+
+    # the paths of the ambiguity follow its first line, and no warning of the index is without its prefix
+    first = next(n for n, line in enumerate(before) if 'AMBIGUITY' in line)
+    assert [os.path.basename(line.strip()[2:]) for line in before[first + 1:first + 3]] == ['look-a', 'look-b'], out
+    assert not any(line.lstrip().startswith('Warning:') for line in lines), out

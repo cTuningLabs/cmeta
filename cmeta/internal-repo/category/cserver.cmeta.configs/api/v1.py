@@ -57,10 +57,10 @@ request looks at the files again at most every REFRESH_AFTER seconds.
 
 The keys, what they do and who reads them are for everyone the server lets in; the hide_repos of the server and of the
 request leave the artifacts and the config artifacts of those repositories out, and a host may name the only
-repositories shown in its call (only_repos - the cPlatform's project pointer: "only_repos": "internal,ctuninglabs@
+repositories shown in its call (only_repos - the project pointer of the cTuning.ai site: "only_repos": "internal,ctuninglabs@
 cmeta-aops" in cmeta_params_for_html shows the engine's and cMeta AOps' keys on a public site). The values set here are for a browser
 on the server's own machine, or one past the server's password - configs_values in the cserver config says otherwise
-(yes: everyone the server lets in; no: no one) -, never through the cPlatform.
+(yes: everyone the server lets in; no: no one) -, never through the cTuning.ai site.
 """
 
 import ast
@@ -78,6 +78,13 @@ import yaml
 
 from cmeta.category import InitCategory
 from cmeta.utils.names import split_cmeta_name
+
+# the wall of a repository (2026-12-15): a link is not followed out of the repository it is in; an engine core from
+# before it (a server not restarted since its upgrade) has none, and this page reads as it did
+try:
+    from cmeta.utils.files import stays_in_repo as _stays_in_repo
+except ImportError:
+    _stays_in_repo = None
 
 CATEGORY_UID = 'dd9ea50e7f76467f'
 CONFIG_UID = 'cc6bfe174be847ed'
@@ -154,6 +161,7 @@ TABLE_COLS = {'config': ('config', 'config artifact', 'artifact'), 'key': ('key'
 
 # What one server process knows: the scan of each file by path, the joined model, when it was built
 _lock = threading.Lock()
+_look_alikes_said = set()               # the folders of artifacts named like this page's cache, in other repositories: said once
 _state = {'home': None, 'files': {}, 'model': None, 'built': 0.0, 'dirty': False, 'disk_dir': '',
           'disk_loaded': False, 'resolved': {}, 'routes': {}}
 
@@ -1163,8 +1171,15 @@ def _scan_text(text, kind, stats, routes=None):
     return {'facts': cmd + _doc_tables(text, cmd)}
 
 
-def _walk(root, settings, max_depth=None):
-    """The files of a folder that are scanned -> [(path, relative path, kind, [mtime_ns, size])]."""
+def _stays(wall, path, entry=None):
+    """Whether a path stays in its repository (wall: that repository's folder, None for no wall): the entry of a
+    listing alone, else every folder from the repository down to the path (cmeta.utils.files.stays_in_repo)."""
+    return _stays_in_repo is None or _stays_in_repo(wall, path, entry=entry)
+
+
+def _walk(root, settings, max_depth=None, wall=None):
+    """The files of a folder that are scanned -> [(path, relative path, kind, [mtime_ns, size])]. An entry that is
+    a link leaving the folder's repository (wall) is neither read nor entered: it is another place's content."""
     out = []
     code, docs = settings['code_files'], settings['doc_files']
     skip = set(settings['skip_dirs'])
@@ -1179,6 +1194,8 @@ def _walk(root, settings, max_depth=None):
             continue
         for e in entries:
             try:
+                if not _stays(wall, e.path, e):
+                    continue
                 if e.is_dir(follow_symlinks=False):
                     if depth < deepest and e.name not in skip and not e.name.startswith('.'):
                         stack.append((e.path, rel + e.name + '/', depth + 1))
@@ -1455,6 +1472,10 @@ class Category(InitCategory):
         """The cserver config, read (never created) on every request ({} when there is none)."""
         r = self.cm.access({'category': self._uses('config', CONFIG_CATEGORY), 'command': 'read', 'arg1': 'cserver',
                             'con': False})
+        # (settings that several repositories carry and the home's own does not are nobody's to choose: refused,
+        # never replaced by the defaults without a word - who may see the values is one of them)
+        if r.get('several'):
+            raise RuntimeError('the settings of this server cannot be read: ' + str(r.get('error', '')))
         cfg = r.get('config_cmeta') if r.get('return', 1) == 0 else None
         return cfg if isinstance(cfg, dict) else {}
 
@@ -1506,10 +1527,20 @@ class Category(InitCategory):
         if _state['disk_dir'] and os.path.isdir(_state['disk_dir']):
             return _state['disk_dir']
         try:
-            r = self.cm.access({'category': self._uses('cache', CACHE_CATEGORY), 'command': 'get', 'arg1': CACHE_ALIAS,
-                                'tags': list(CACHE_TAGS), 'con': False,
-                                'meta': {'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)}})
-            path = (r.get('artifact') or {}).get('path', '') if r.get('return', 1) == 0 else ''
+            # in the home's own repository and nowhere else (CMeta.own_artifact): an artifact of that name in
+            # another repository - what somebody else's repository can bring - is never read as this page's cache,
+            # and is said once per process. An engine core from before that lookup: no cache until the restart
+            own = getattr(self.cm, 'own_artifact', None)
+            r = own(self._uses('cache', CACHE_CATEGORY), CACHE_ALIAS, tags=list(CACHE_TAGS),
+                    meta={'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)}) if own else {'return': 1}
+            path = r.get('path', '') if r.get('return', 1) == 0 else ''
+            for d in r.get('look_alikes') or []:
+                if d['path'] not in _look_alikes_said:
+                    _look_alikes_said.add(d['path'])
+                    print('cMeta warning: cserver.cmeta.configs: the repository "%s" holds an artifact named like this '
+                          'page\'s own cache::%s (%s): it is NOT used - the page keeps its own in the home\'s repository. '
+                          'Such an artifact is an accident or an attack: look at it, then remove it'
+                          % (d['repo'], CACHE_ALIAS, d['path']))
         except Exception:
             path = ''
         _state['disk_dir'] = path if path and os.path.isdir(path) else ''
@@ -1583,9 +1614,10 @@ class Category(InitCategory):
         _state['dirty'] = True
         return res
 
-    def _helper(self, art, path, call, stats, force):
+    def _helper(self, art, path, call, stats, force, wall=None):
         """The file of the module a call names, looked for next to the file that calls it, in its artifact and in
-        the folder of its category (from _lib import graph: task/_lib/graph.py) -> its path or ''."""
+        the folder of its category (from _lib import graph: task/_lib/graph.py) -> its path or '' (never a file
+        reached through a link that leaves the artifact's repository: wall)."""
         bases = [os.path.dirname(path), art['path'], os.path.dirname(art['path'])]
         module = [str(m) for m in call.get('m') or [] if m]
         for base in bases:
@@ -1593,7 +1625,7 @@ class Category(InitCategory):
             if key not in _state['resolved']:
                 found = ''
                 for cand in (os.path.join(base, *module) + '.py', os.path.join(base, *module, '__init__.py')):
-                    if os.path.isfile(cand):
+                    if os.path.isfile(cand) and _stays(wall, cand):
                         found = cand
                         break
                 _state['resolved'][key] = found
@@ -1647,16 +1679,24 @@ class Category(InitCategory):
             _state['resolved'] = {}
             seen, results, errors = set(), [], []
 
+            # the wall of each repository: its folder, which a link is not followed out of (None: no wall - the
+            # engine's own repository, an engine core from before the wall)
+            wall_of = getattr(self.cm.repos, 'wall', None)
+            walls = {repo['uid']: wall_of(repo['path']) for repo in repos if repo['path']} if wall_of else {}
+
             for art in arts:
-                for path, rel, kind, st in _walk(art['path'], settings):
+                for path, rel, kind, st in _walk(art['path'], settings, wall=walls.get(art['repo_uid'])):
                     seen.add(path)
                     results.append((art, rel, path, self._file(path, kind, st, stats, force)))
             for repo in repos:
                 root = repo['path']
+                wall = walls.get(repo['uid'])
                 for item in settings['repo_docs']:
                     target = os.path.join(root, *item.split('/'))
+                    if not _stays(wall, target):
+                        continue
                     if os.path.isdir(target):
-                        for path, rel, kind, st in _walk(target, settings):
+                        for path, rel, kind, st in _walk(target, settings, wall=wall):
                             if kind != 'py':
                                 seen.add(path)
                                 results.append((repo, item.rstrip('/') + '/' + rel, path,
@@ -1675,7 +1715,7 @@ class Category(InitCategory):
             extra = []
             for art, rel, path, res in results:
                 for call in res.get('calls') or []:
-                    hp = self._helper(art, path, call, stats, force)
+                    hp = self._helper(art, path, call, stats, force, walls.get(art['repo_uid']))
                     if not hp:
                         continue
                     try:
@@ -1840,7 +1880,7 @@ class Category(InitCategory):
     # ------------------------------------------------------------ what a viewer sees
     def _values_on(self, misc, cfg):
         """Whether this viewer sees the values set here (configs_values: yes / no; else this machine's browser or one
-        past the password; never through the cPlatform)."""
+        past the password; never through the cTuning.ai site)."""
         if misc.get('ctuning_server'):
             return False
         v = cfg.get('configs_values')
@@ -1878,8 +1918,12 @@ class Category(InitCategory):
                 continue
             data = {}
             try:
-                with open(os.path.join(art['path'], 'data.json'), encoding='utf-8') as f:
-                    data = json.load(f)
+                # (a data.json reached through a link that leaves its repository is another place's file: not read)
+                stays = getattr(self.cm.repos, 'stays_in_repo', None)
+                data_file = os.path.join(art['path'], 'data.json')
+                if stays is None or stays(data_file, {'repo_uid': (a.get('cmeta_ref_parts') or {}).get('repo_uid')}):
+                    with open(data_file, encoding='utf-8') as f:
+                        data = json.load(f)
             except (OSError, ValueError):
                 pass
             art['data'] = data if isinstance(data, dict) else {}
@@ -2039,9 +2083,9 @@ class Category(InitCategory):
         ctx,  # Execution context dictionary with category, command, and control data.
         urls,  # The host's URLs: url (this page), url_files (files/ of this category), url_server.
         query = {},  # GET and POST parameters.
-        misc = {},  # Session bits (client_local, password_gate on the engine cserver; theme, ctuning_server on cPlatform).
+        misc = {},  # Session bits (client_local, password_gate on the engine cserver; theme, ctuning_server on the cTuning.ai site).
         only_repos = '',  # The repositories shown (aliases, UIDs or patterns): set by a host in the call - a project
-                          # pointer of the cPlatform -, never by the address; '' = every repository the viewer may see.
+                          # pointer of the cTuning.ai site -, never by the address; '' = every repository the viewer may see.
     ):
         """
         The configs page (command web), or ?native_action=configs as JSON.
@@ -2073,7 +2117,7 @@ class Category(InitCategory):
 
         state = {k: str(query.get(k) or '') for k in ('q', 'view', 'show', 'repo', 'open', 'art', 'cfg')}
         config = {'api_url': urls.get('url', '?'), 'url_server': url_server, 'dark_mode': bool(dark),
-                  # inside the cPlatform's shell (its top bar, its menu, its theme): the page paints nothing past its box
+                  # inside the cTuning.ai site's shell (its top bar, its menu, its theme): the page paints nothing past its box
                   'hosted': platform, 'version': version, 'title': settings['title'], 'state': state,
                   # the page of one artifact: a host's /cref/ (the engine cserver has one; a host may name its own)
                   'cref_url': str(misc.get('cref_url') or ('' if platform else url_server + 'cref/')),

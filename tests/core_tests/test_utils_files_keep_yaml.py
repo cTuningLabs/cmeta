@@ -24,7 +24,7 @@ LONG_NOTE = 'a very long note that PyYAML would fold at eighty columns whenever 
 
 TEXT = ('# the header of a hand-written meta\n'
         f'artifact: {UID}\n'
-        'authors: Grigori Fursin\n'
+        'authors: Alicia Example\n'
         '\n'
         '# what it is for\n'
         'tags:\n'
@@ -66,7 +66,7 @@ def test_a_new_key_is_appended_and_nothing_else_moves():
 def test_a_changed_scalar_replaces_only_its_line():
     data = dict(loaded(TEXT), authors='Someone Else')
     out = edit(TEXT, data)
-    assert out == TEXT.replace('authors: Grigori Fursin\n', 'authors: Someone Else\n')
+    assert out == TEXT.replace('authors: Alicia Example\n', 'authors: Someone Else\n')
 
 
 def test_a_changed_list_keeps_the_comments_around_it_and_the_indentation_style():
@@ -86,7 +86,7 @@ def test_a_removed_key_disappears_with_its_lines_only():
     data = loaded(TEXT)
     del data['authors']
     out = edit(TEXT, data)
-    assert out == TEXT.replace('authors: Grigori Fursin\n', '')
+    assert out == TEXT.replace('authors: Alicia Example\n', '')
 
 
 def test_a_changed_nested_mapping_is_rewritten_in_place_and_the_rest_stays():
@@ -217,7 +217,7 @@ def test_an_edit_that_does_not_load_as_intended_is_dropped_for_the_dump(tmp_path
     assert loaded(read_text(path)) == data
 
     write_text(path, TEXT)
-    monkeypatch.setattr(files, 'edit_yaml_text', lambda text, d: TEXT.replace('Grigori Fursin', 'Y'))   # valid, wrong
+    monkeypatch.setattr(files, 'edit_yaml_text', lambda text, d: TEXT.replace('Alicia Example', 'Y'))   # valid, wrong
     r = safe_write_file(path, data, preserve=True)
     assert r['return'] == 0 and r['method'] == 'dump' and r['validated'] is True
     assert loaded(read_text(path)) == data
@@ -275,7 +275,7 @@ def test_order_meta_keys_puts_the_known_keys_first_and_the_rest_as_given():
 def test_write_file_keep_writes_a_new_meta_in_the_keep_style(tmp_path):
     path = str(tmp_path / '_cmeta.yaml')
     data = {'note': LONG_NOTE, 'tags': ['b', 'a'], 'artifact': UID, 'text': 'line 1\nline 2', 'desc': 'café — ü',
-            'zeta': {'k': 'v', 'list': [1, 2]}, 'category': 'task,c36be4b9314a45e0', 'authors': 'Grigori Fursin'}
+            'zeta': {'k': 'v', 'list': [1, 2]}, 'category': 'task,c36be4b9314a45e0', 'authors': 'Alicia Example'}
     r = write_file(path, data, keep=True)
     assert r['return'] == 0, r.get('error')
     text = read_text(path)
@@ -284,7 +284,7 @@ def test_write_file_keep_writes_a_new_meta_in_the_keep_style(tmp_path):
                     'tags:\n  - b\n  - a\n'
                     'desc: café — ü\n'
                     'note: ' + LONG_NOTE + '\n'
-                    'authors: Grigori Fursin\n'
+                    'authors: Alicia Example\n'
                     'text: |-\n  line 1\n  line 2\n'
                     'zeta:\n  k: v\n  list:\n    - 1\n    - 2\n')
     assert loaded(text) == data
@@ -381,7 +381,7 @@ def test_update_edits_a_hand_made_yaml_in_place(cm, tmp_path):
                  "unicode: 'caf\u00e9 \u2014 \u00fc'\n", 'flow_tags: [x, y]\n', f'note: {LONG_NOTE}\n',
                  '# a trailing comment\n'):
         assert kept in new, kept
-    assert 'authors: Someone Else\n' in new and 'Grigori Fursin' not in new
+    assert 'authors: Someone Else\n' in new and 'Alicia Example' not in new
     assert 'tags:\n  - a\n  - b\n  - c\n' in new                      # the list changed: rewritten, indented as before
     assert 'uses_categories:\n  - tool,c393ba5c6fa14f66\n' in new    # appended at the end
     meta = loaded(new)

@@ -153,7 +153,7 @@ The guides are listed in the sidebar under **Guides**, and individually here:
 * :doc:`guides/error-handling` — return-dict contract, soft errors, debugging
 * :doc:`guides/async-and-concurrency` — async use (FastAPI) and concurrency guards
 * :doc:`guides/configuration` — working with ``config`` artifacts
-* :doc:`guides/cplatform` — connecting to the cTuning.ai platform
+* :doc:`guides/ctuning-ai` — connecting to the cTuning.ai platform
 * :doc:`guides/history` — lineage, related publications, how to cite
 * :doc:`guides/known-issues` — tracked defects and planned improvements
 

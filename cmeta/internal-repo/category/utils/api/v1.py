@@ -501,7 +501,7 @@ class Category(InitCategory):
 
             The cRef is read exactly (alias cref): <category>::<artifact> with wildcards, a bare name
             (any category), or {{{cRef}}} as `cx info` prints it - each optionally followed by "/<path>"
-            inside the artifact (a backslash works as well): fgg.person::X,<UID>/EMails/a.md,
+            inside the artifact (a backslash works as well): example.person::X,<UID>/EMails/a.md,
             {{{cRef}}}/!AI/memory.
             The path must exist as written in an artifact found; the answer is then that path. Nothing
             is guessed: text around the cRef is refused - smart_find_by_cid (smart_cref) reads a cRef
@@ -706,7 +706,15 @@ class Category(InitCategory):
             matched_artifacts = []
 
             for a in artifacts:
-                a_files = _candidates(a['path'])
+                # A link is not followed out of the artifact's repository: its folder first (a record of the index
+                # may be older than the folder), then each file found - one behind such a link is not the
+                # artifact's, and is neither named nor read
+                parts = a.get('cmeta_ref_parts')
+
+                if not common.stays_in_repo(self.cm, a['path'], parts):
+                    continue
+
+                a_files = [f for f in _candidates(a['path']) if common.stays_in_repo(self.cm, f, parts, a['path'])]
 
                 # The text filter narrows whatever the name filter selected
                 if len(search_text_values) > 0:
@@ -739,7 +747,9 @@ class Category(InitCategory):
             shown = sub_path
 
             for a in artifacts:
-                inside = common._exact_path_in_artifact(a['path'], sub_path)
+                # (never through a link that leaves the artifact's repository: such a path is not found)
+                inside = common._exact_path_in_artifact(a['path'], sub_path,
+                                                        lambda p, a=a: common.stays_in_repo(self.cm, p, a.get('cmeta_ref_parts')))
                 if 'error' in inside:
                     return {'return':1, 'error':inside['error']}
 
@@ -922,7 +932,8 @@ class Category(InitCategory):
             if len(paths) == 0:
                 for a in artifacts:
                     p = common._longest_existing_path(sub_path, a['path'])
-                    if p is not None:
+                    # (never through a link that leaves the artifact's repository: such a path is not found)
+                    if p is not None and common.stays_in_repo(self.cm, p, a.get('cmeta_ref_parts')):
                         paths.append(p)
 
             if len(paths) == 0:

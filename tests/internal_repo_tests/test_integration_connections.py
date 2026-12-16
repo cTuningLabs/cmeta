@@ -135,7 +135,7 @@ def test_get_takes_the_options_too(cm):
     # 'ai'"; since 0.38.9 add is the base create with -dt, and get keeps the options for the artifact it makes
     add(cm, 'ctx', meta={'template': {'ai_uses': {'alias': 'ctx', 'title': 'C'}}})
     other = add(cm, 'other')
-    r = cm.access({'category': 'work', 'command': 'add', 'arg1': 'improve fgg dashboard', 'con': False,
+    r = cm.access({'category': 'work', 'command': 'add', 'arg1': 'improve the dashboard', 'con': False,
                    'ai': 'ctx', 'connect': 'other', 'dt': True})
     assert r['return'] == 0, r
     path = r['path']

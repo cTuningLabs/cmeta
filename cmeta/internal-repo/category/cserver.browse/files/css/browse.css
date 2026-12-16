@@ -1,5 +1,5 @@
 /* Licensed under the Apache License, Version 2.0. See the COPYRIGHT and LICENSE files in the project root for details.
-   cserver.browse - scoped to #cbr so nothing leaks into the host page (engine cserver or cPlatform). */
+   cserver.browse - scoped to #cbr so nothing leaks into the host page (engine cserver or the cTuning.ai site). */
 
 #cbr {
   --cbr-bg: #ffffff;
@@ -28,7 +28,7 @@
 
 /* The engine cserver has no theme of its own: in dark mode the page paints its own background up to the edges of
    the viewport (box-shadow + clip-path) instead of touching the host's <body>. Inside a host's shell (.hosted: the
-   cPlatform, a site of one's own) that band painted over the shell's menu (2026-11-12): there the shell paints the
+   cTuning.ai site, a site of one's own) that band painted over the shell's menu (2026-11-12): there the shell paints the
    window and the page keeps to its box. */
 #cbr.dark:not(.hosted) {
   box-shadow: 0 0 0 100vmax var(--cbr-bg);
@@ -461,7 +461,7 @@
   overflow-wrap: anywhere; }
 
 /* this footer says "Powered by cMeta v<version>": the line the engine's cserver puts under every page
-   (templates/base.html) would say it twice; a host without that line (the cPlatform) has nothing to hide */
+   (templates/base.html) would say it twice; a host without that line (the cTuning.ai site) has nothing to hide */
 .cmeta-footer { display: none; }
 
 @media (max-width: 860px) {

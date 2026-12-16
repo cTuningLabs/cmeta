@@ -262,7 +262,7 @@ def test_plugging_it_again_is_not_needed_but_works(cm, tmp_path):
     reindex_all(cm)
     away.rename(repo)
 
-    plug(cm, repo)                       # the old habit after a drive came back
+    plug(cm, repo)                       # the old way after a drive came back
     assert marked(tmp_path, repo) is False
     assert len([p for p in repos_json(tmp_path) if same(p) == same(repo)]) == 1
     assert uids(find(cm, 'on-the-drive')) == [uid]

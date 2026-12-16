@@ -95,13 +95,13 @@ def test_a_duplicate_category_uid_is_a_warning_that_keeps_the_first_copy(cm, tmp
     r = plug(cm, repo_b)
     assert r['return'] == 0, r.get('error')
     out = capsys.readouterr().out
-    assert 'Warning' in out and 'same UID' in out and str(kept) in out and str(skipped) in out
+    assert 'cMeta warning: category "dupcat" with the same UID' in out and str(kept) in out and str(skipped) in out
 
     # The full reindex: no abort, a warning naming the kept and the skipped path, nothing left behind
     r = access(cm, reindex=True)
     assert r['return'] == 0, r.get('error')
     out = capsys.readouterr().out
-    assert 'Warning' in out and 'same UID' in out and str(kept) in out and str(skipped) in out
+    assert 'cMeta warning: category "dupcat" with the same UID' in out and str(kept) in out and str(skipped) in out
     assert index_folders(tmp_path) == ['index']
 
     # The category resolves once, to the first repository: by alias, alias,UID and UID

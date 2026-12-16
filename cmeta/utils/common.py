@@ -1230,7 +1230,7 @@ def expand_string(
 
         out.append(v)
 
-#   FGG: on 20260325 I changed expansion of None to ""
+#   20260325: None expands to "" (it was "None")
     result = {'return': 0, 'string': "".join("" if x is None else str(x) for x in out)}
 
 #    result = {'return':0, 'string': "".join(map(str, out))}

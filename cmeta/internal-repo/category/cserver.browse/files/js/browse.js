@@ -6,7 +6,7 @@
  * and Graph (the results joined by their connections). The state lives in the URL, so a view can be shared and
  * a reload reproduces it; the footer shows the same query as a cx command.
  *
- * No third-party libraries: the page works offline, on the engine cserver and on cPlatform alike.
+ * No third-party libraries: the page works offline, on the engine cserver and on the cTuning.ai site alike.
  */
 (function () {
   'use strict';
@@ -317,8 +317,8 @@
   }
 
   /* ------------------------------------------------------------------ the pickers */
-  // A picker holds what is ticked: names (none = all, "*" = all), a name with "-" in front left out ("-fgg-arc":
-  // all but fgg-arc; "-*": none at all), as the server reads it. The server's unticked repositories (Clear goes back
+  // A picker holds what is ticked: names (none = all, "*" = all), a name with "-" in front left out ("-my-archive":
+  // all but my-archive; "-*": none at all), as the server reads it. The server's unticked repositories (Clear goes back
   // to them, the address leaves them out) come in CFG.untick.
   var DEFAULT_PICK = {repos: ((CFG.untick && CFG.untick.repos) || []).map(function (x) { return '-' + x; }).join(','), cats: ''};
   function picked(kind) { return (st[kind] || '').split(',').filter(Boolean); }
@@ -1952,7 +1952,7 @@
         var s = th.getAttribute('data-sort');
         if (s === 'alias') {
           // the Artifact column cycles through three orders: by name A to Z, Z to A, then "undated first, the dated
-          // ones newest first" (the order of a category that mixes routines and dated work, fgg.automation)
+          // ones newest first" (the order of a category that mixes routines and dated work, my.routines)
           var cur = last ? last.sort : '';
           if (cur === 'alias' && last.dir !== 'desc') { st.sort = 'alias'; st.dir = 'desc'; }
           else if (cur === 'alias') { st.sort = 'dated'; st.dir = 'asc'; }

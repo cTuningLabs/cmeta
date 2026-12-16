@@ -79,7 +79,11 @@ configs:
         secret: true
       login_smtp_password_file:
         desc: a file the SMTP password is read from instead - a path, or {{{secret::<alias>,<UID>}}}/files/password (a
-          file of a secret artifact, found at startup wherever the artifact is on the machine)
+          file of a secret artifact, found at startup wherever the artifact is on the machine). The file is read at
+          each mail. It may be sealed FOR keys (cx protection encode <file> <sealed file> --for=<this machine's key>
+          --for+=<a team's key>) - the server knows it by what it starts with and opens it by itself, in its own
+          process, with a person's key of this cMeta home kept without a passphrase (cx protection.key person <alias>
+          --no_passphrase); it asks nothing, and what does not open is said on the login page with the file's keys
         type: path
         example: '{{{secret::my-smtp,0123456789abcdef}}}/files/password'
       login_smtp_from:

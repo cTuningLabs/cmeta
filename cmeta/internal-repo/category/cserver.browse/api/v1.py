@@ -143,21 +143,20 @@ These keys of the cserver config apply (cx config set cserver --meta.<key>=<valu
     browse_default_cats         (search, browse or graph) - a company's own view of a shared workspace
     browse_default_view
     browse_untick_repos       repositories unticked in the picker whenever an address names none (comma-separated
-                              aliases or patterns, "fgg-arc"): an archive left out of every view until ticked
+                              aliases or patterns, "my-archive"): an archive left out of every view until ticked
     browse_category_sort      the order of a category's artifacts when nothing else is asked: "work,note:-alias;
                               report:created,updated" (categories, a colon, the sort keys - "-" turns a key
                               around; ";" between such pairs) or a dict; it goes before the category's own meta
                               (browse_sort), the default is by name. The key "dated" lists the names without a
                               date in front first (A to Z: the routines one runs by hand), then the dated ones
-                              newest first - for a category that mixes both (fgg.automation)
+                              newest first - for a category that mixes both (my.routines)
 
 The pickers of repositories and categories hold what is ticked: names (none = all), a name with "-" in front left
-out ("-fgg-arc": all but fgg-arc, "-*": none at all), "*" = all. A sort may be several keys, "created,updated": by
+out ("-my-archive": all but my-archive, "-*": none at all), "*" = all. A sort may be several keys, "created,updated": by
 created, then by updated; "-alias": by name from the end (dated names: the latest first).
 """
 
 import base64
-import contextlib
 import datetime
 import errno
 import fnmatch
@@ -166,7 +165,6 @@ import html
 import itertools
 import json
 import os
-import pickle
 import re
 import shlex
 import shutil
@@ -184,6 +182,15 @@ import yaml
 from cmeta.category import InitCategory
 from cmeta.utils import names
 from cmeta.utils.names import alias_ends_with_uid, split_cmeta_name
+
+# the wall of a repository (2026-12-15): a link is not followed out of the repository it is in. A server started
+# before an engine upgrade keeps the core it loaded while this page reloads by itself: an older core has no wall,
+# and the page reads as it did until the server is restarted
+try:
+    from cmeta.utils.files import is_link as _is_link, stays_in_repo as _stays_in_repo
+except ImportError:
+    _is_link = _stays_in_repo = None
+
 
 # the file search (2026-11-12): the index of the files' names and texts, the module beside this file
 try:
@@ -270,14 +277,20 @@ CREF_UID = 'a24a8d9cf3164903'    # the artifact page (cserver.cref): it renders 
 SEARCH_SKIP_KEYS = ('copyright', 'control', 'authors', 'contributors', 'generator', 'last_generator',
                     'artifact_defaults')
 
-# The cache artifact of this page: cache::cserver--browse in the local repository, created on first use
+# The cache artifact of this page: cache::cserver--browse in the home's own repository (CMeta.own_artifact: found
+# there and nowhere else, whatever the scope of the request shows), created on first use. Its file is plain data
+# (JSON), each value checked as it is read. Until 2026-12-15 it was a pickle in an artifact found by its alias
+# alone: a repository somebody else writes could bring cache/cserver--browse with a file of that name, and loading
+# it ran what it held in the process of the server. Nothing an artifact holds is unpickled; the file of before
+# (CACHE_FILE_BEFORE) is never read again and is removed from the cache artifact when the new one is written
 CACHE_CATEGORY = 'cache,1ebdcc1cc30c4022'
 CACHE_ALIAS = 'cserver--browse'
 CACHE_TAGS = ['cserver.browse', '14b2334988864507']
 CACHE_NAME = 'cserver.browse: what every _desc declares (connections, uses, ai_uses) and its text, by file'
 CACHE_GENERATOR = {'method': 'script', 'script': 'cserver.browse (the /browse page of the cMeta engine)'}
-CACHE_FILE = 'desc_index.pickle'
-CACHE_FORMAT = 1                 # a file of another format is ignored and rewritten
+CACHE_FILE = 'desc_index.json'
+CACHE_FILE_BEFORE = 'desc_index.pickle'
+CACHE_FORMAT = 2                 # a file of another format is ignored and rewritten
 
 # Delete and Rename of an artifact (2026-11-15): a deleted artifact's folder goes into the trash of this machine,
 # tmp::local:cserver-browse-trash (the tmp category of cmeta-aops; cache::local:cserver-browse-trash where a home has
@@ -332,6 +345,7 @@ _conn = {'stamp': None, 'want': 0, 'ready': False, 'building': False, 'thread': 
          'text': {}, 'reread': 0, 'desc_of': {}, 'all': False, 'trusted': 0}
 _links_cache = {}                # path of _desc -> ((mtime, size), connections, uses, ai_uses, text)
 _disk = {'key': None, 'dir': '', 'loaded': '', 'files': frozenset(), 'load_ms': 0, 'saved': '', 'error': ''}
+_look_alikes_said = set()        # the folders of artifacts named like this page's own, in other repositories: said once
 
 # the file search (2026-11-12): the folder of its result artifact, and the catalog stamp the index last followed
 _fdisk = {'key': None, 'dir': '', 'error': ''}
@@ -477,7 +491,7 @@ def _ref_list(value):
 
 def _picked(alias, uid, wants):
     """What a picker holds (2026-11-03): the names ticked (none = all, "*" = all), a name with "-" in front left out
-    ("-fgg-arc": all but fgg-arc; "-*": none at all) - True when the repository or category passes."""
+    ("-my-archive": all but my-archive; "-*": none at all) - True when the repository or category passes."""
     keep = [w for w in wants if not w.startswith('-')]
     drop = [w[1:] for w in wants if w.startswith('-') and len(w) > 1]
     if keep and not any(_name_matches(alias, uid, w) for w in keep):
@@ -514,8 +528,8 @@ def _key_desc(key):
 
 def _category_sorts(value, prefix=''):
     """browse_category_sort of the cserver config -> {category alias (lower case): [sort keys]}: a text
-    "work,note,fgg.task: created,updated; other: alias" (categories, a colon, the keys; ";" between pairs) or a dict
-    (category: keys; a dotted alias set from the command line comes as nested dicts: fgg -> task -> keys)."""
+    "work,note,example.task: created,updated; other: alias" (categories, a colon, the keys; ";" between pairs) or a dict
+    (category: keys; a dotted alias set from the command line comes as nested dicts: example -> task -> keys)."""
     out = {}
     if isinstance(value, dict):
         for k, v in value.items():
@@ -1037,23 +1051,42 @@ def _load(f):
         return yaml.load(fh, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
 
 
-def _desc_file(path):
-    """The _desc file of an artifact folder and its stat: (file, stat) or ('', None)."""
+def _stays(wall, path, below=None):
+    """Whether a path of an artifact stays in the artifact's repository (wall: that repository's folder, None for no
+    wall): every folder from the repository - or from `below`, a folder asked about already - down to the path is
+    looked at (cmeta.utils.files.stays_in_repo)."""
+    return _stays_in_repo is None or _stays_in_repo(wall, path, below=below)
+
+
+def _desc_file(path, wall=None):
+    """The _desc file of an artifact folder and its stat: (file, stat) or ('', None). A _desc that is a link leaving
+    the artifact's repository (wall: that repository's folder) is another place's file, not this artifact's
+    description, and is not followed: (file, None). One lstat in the place of the stat for a file that is no link."""
     for fn in ('_desc.json', '_desc.yaml'):
         f = os.path.join(path, fn)
         try:
-            return f, os.stat(f)
+            if _is_link is None:
+                return f, os.stat(f)
+            st = os.lstat(f)
+            if _is_link(st=st):
+                if not _stays_in_repo(wall, f, st=st):
+                    return f, None
+                st = os.stat(f)
+            return f, st
         except OSError:
             continue
     return '', None
 
 
-def _read_desc(path):
-    """The _desc of an artifact folder, cached by mtime: (data, file name, size) or (None, '', 0)."""
-    f, st = _desc_file(path)
+def _read_desc(path, wall=None):
+    """The _desc of an artifact folder, cached by mtime: (data, file name, size) or (None, '', 0). A _desc that is a
+    link leaving the artifact's repository is not read: its data says so (_error), as for a file that does not parse."""
+    f, st = _desc_file(path, wall)
     if not f:
         return None, '', 0
     fn = os.path.basename(f)
+    if st is None:
+        return {'_error': '%s is a link that leaves its repository: not followed, not read' % fn}, fn, 0
     hit = _desc_cache.get(f)
     if hit and hit[0] == st.st_mtime:
         return hit[1], fn, st.st_size
@@ -1159,19 +1192,6 @@ def _write_scope_refused(repos, alias, uid=None):
     return (refused(alias or None, uid or None) or '') if refused else ''
 
 
-@contextlib.contextmanager
-def _unscoped(repos):
-    """The page's own bookkeeping inside a request - its trash, the folder of its file index, in the machine's local
-    repository - with the scope of the request set aside (the engine's Repos.suspend_scope); never around what the
-    viewer asked to read or write."""
-    suspend = getattr(repos, 'suspend_scope', None)
-    saved = suspend() if suspend else None
-    try:
-        yield
-    finally:
-        if saved is not None:
-            repos.pop_scope(saved)
-
 
 def _resolve(ref, by_uid, by_key):
     """A parsed reference (cat, cat UID, alias, UID) -> the UID of a catalog artifact, or ''. The UID decides when
@@ -1185,12 +1205,13 @@ def _resolve(ref, by_uid, by_key):
     return ''
 
 
-def _links_raw(path, fresh=None):
+def _links_raw(path, fresh=None, wall=None):
     """What the _desc of an artifact folder declares, unresolved: (its file or '', connections as parsed cRefs,
     uses, ai_uses, (its text, where its link lists start)). Cached by the file's mtime and size, so a rebuild of the
-    index re-reads only the _desc files that changed; fresh (a list) collects the files that were read now."""
-    f, st = _desc_file(path)
-    if not f:
+    index re-reads only the _desc files that changed; fresh (a list) collects the files that were read now. A _desc
+    that is a link leaving the artifact's repository (wall) declares nothing here: it is not read."""
+    f, st = _desc_file(path, wall)
+    if not f or st is None:
         return '', [], [], [], None
     key = (st.st_mtime, st.st_size)
     hit = _links_cache.get(f)
@@ -1222,19 +1243,49 @@ def _cache_load():
     t0 = time.monotonic()
     _disk['loaded'] = d
     try:
-        with open(os.path.join(d, CACHE_FILE), 'rb') as fh:
-            data = pickle.load(fh)
+        os.remove(os.path.join(d, CACHE_FILE_BEFORE))          # the pickle of before: never read again, not kept
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(d, CACHE_FILE), encoding='utf-8') as fh:
+            data = json.load(fh)
         if isinstance(data, dict) and data.get('format') == CACHE_FORMAT and isinstance(data.get('files'), dict):
+            kept = set()
             for f, entry in data['files'].items():
-                if isinstance(entry, tuple) and len(entry) == 5 and isinstance(entry[4], tuple):
+                entry = _cache_entry(entry)
+                if entry is not None:
                     _links_cache.setdefault(f, entry)
-            _disk['files'] = frozenset(data['files'])
+                    kept.add(f)
+            _disk['files'] = frozenset(kept)
     except FileNotFoundError:
         pass
-    except Exception as e:                       # unreadable or of another Python: read the files again
+    except Exception as e:                       # unreadable: read the files again
         _disk['error'] = 'the cache could not be read (%s: %s); the _desc files were read again' % (
             type(e).__name__, e)
     _disk['load_ms'] = int((time.monotonic() - t0) * 1000)
+
+
+def _cache_entry(entry):
+    """An entry of the cache file as _links_cache holds it - ((mtime, size), connections, uses, ai_uses, (text, where
+    its link lists start)) - or None when it is not shaped so. What a file holds is data to check, whoever wrote
+    it: numbers, texts and lists of texts, nothing else."""
+    def refs(rows, n):
+        if not isinstance(rows, list):
+            raise ValueError
+        for row in rows:
+            if not (isinstance(row, list) and len(row) == n and all(isinstance(x, str) for x in row)):
+                raise ValueError
+        return [tuple(row) for row in rows]
+
+    try:
+        key, conns, uses, ai, doc = entry
+        if not (isinstance(key, list) and len(key) == 2 and all(type(x) in (int, float) for x in key)):
+            return None
+        if not (isinstance(doc, list) and len(doc) == 2 and isinstance(doc[0], str) and type(doc[1]) is int):
+            return None
+        return (tuple(key), refs(conns, 4), refs(uses, 3), refs(ai, 4), (doc[0], doc[1]))
+    except (TypeError, ValueError):
+        return None
 
 
 def _cache_save(files):
@@ -1250,9 +1301,9 @@ def _cache_save(files):
     keep = {f: _links_cache[f] for f in files if f in _links_cache}
     tmp = os.path.join(d, '%s.tmp-%d-%d' % (CACHE_FILE, os.getpid(), threading.get_ident()))
     try:
-        with open(tmp, 'wb') as fh:
-            pickle.dump({'format': CACHE_FORMAT, 'files': keep,
-                         'written': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}, fh, protocol=4)
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump({'format': CACHE_FORMAT, 'files': keep,
+                       'written': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}, fh, separators=(',', ':'))
         for attempt in range(10):               # Windows: another process may be reading it right now
             try:
                 os.replace(tmp, os.path.join(d, CACHE_FILE))
@@ -1261,6 +1312,10 @@ def _cache_save(files):
                 time.sleep(0.05)
         else:
             raise PermissionError('the cache file stayed locked')
+        try:
+            os.remove(os.path.join(d, CACHE_FILE_BEFORE))      # the pickle of before: never read again, not kept
+        except OSError:
+            pass
         _disk['files'] = frozenset(keep)
         _disk['saved'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         _disk['error'] = ''
@@ -1294,7 +1349,7 @@ def _conn_compute(items, by_uid, by_key, trusted=None):
                 _conn['done'] = next(counter)
                 return (f, hit[1], hit[2], hit[3], hit[4]) if hit is not None else ('', [], [], [], None)
         try:
-            r = _links_raw(it['path'], fresh)
+            r = _links_raw(it['path'], fresh, it.get('wall'))
         except Exception:
             r = ('', [], [], [], None)
         _conn['done'] = next(counter)
@@ -1685,10 +1740,15 @@ class Category(InitCategory):
         return ((self.cmeta or {}).get('uses_categories', {}) or {}).get(key, default)
 
     def _cserver_config(self):
-        """The cserver config, read on every request ({} when it cannot be read)."""
+        """The cserver config, read on every request ({} when it cannot be read). Settings that several repositories
+        carry while the home's own carries none (the config category says `several`) are nobody's to choose: the
+        request is refused with that word - a page never goes on with its defaults in the place of settings that
+        exist (hide_repos, browse_hide_categories, browse_edit would be gone without a word)."""
         r = self.cm.access({'category': self._uses('config', 'config,cc6bfe174be847ed'), 'command': 'get',
                             'arg1': 'cserver', 'con': False})
         if r.get('return', 1) > 0:
+            if r.get('several'):
+                raise RuntimeError('the settings of this server cannot be read: ' + str(r.get('error', '')))
             return {}
         return r.get('config_cmeta') or {}
 
@@ -1789,6 +1849,12 @@ class Category(InitCategory):
                     mine.append(it)
                 by_cat[cat] = mine
             items = [it for mine in by_cat.values() for it in mine]
+            # the wall of each item: the folder of its repository, which its files are not followed out of (a
+            # repository is its own; None: no wall - the engine's own repository, an engine core from before the wall)
+            wall = getattr(self.cm.repos, 'wall', None)
+            walls = {x['uid']: wall(x['path']) for x in by_cat.get('repo') or [] if x.get('path')} if wall else {}
+            for it in items:
+                it['wall'] = walls.get(it['uid'] if it['cat'] == 'repo' else str(it['repo_uid']).lower())
             for it in items:
                 by_uid[it['uid']] = it
                 by_key[(it['cat'].lower(), it['alias_l'])] = it['uid']          # cat::alias references
@@ -1859,6 +1925,27 @@ class Category(InitCategory):
                     '(browse_hide_categories).']
         return []
 
+    # ------------------------------------------------------------ what this page keeps for itself
+    def _own(self, category, alias, tags, meta):
+        """An artifact this page keeps for itself on this machine - its cache, the index of the files, its trash - in
+        the home's own repository (CMeta.own_artifact): found there by its name and made there when missing, with
+        the scope of the request set aside; an artifact of that name in another repository is never taken, and is
+        said once per process (an accident or an attack). -> {'return': 0, 'path': its folder} or 'return' > 0 and
+        'error'. An engine core from before that (a server not restarted since its upgrade) has no such lookup: the
+        page goes without until the restart."""
+        own = getattr(self.cm, 'own_artifact', None)
+        if own is None:
+            return {'return': 1, 'error': 'this server runs an engine core older than its page: restart it'}
+        r = own(category, alias, tags=tags, meta=meta)
+        for d in r.get('look_alikes') or []:
+            if d['path'] not in _look_alikes_said:
+                _look_alikes_said.add(d['path'])
+                print('cMeta warning: cserver.browse: the repository "%s" holds an artifact named like this page\'s own '
+                      '%s::%s (%s): it is NOT used - the page keeps its own in the home\'s repository. Such an artifact '
+                      'is an accident or an attack: look at it, then remove it'
+                      % (d['repo'], str(category).split(',')[0], alias, d['path']))
+        return r
+
     # ------------------------------------------------------------ the connection index and its cache
     def _cache_dir(self):
         """The folder of cache::cserver--browse (local repository), created on first use: '' when it cannot be
@@ -1869,10 +1956,9 @@ class Category(InitCategory):
         if _disk['dir'] and os.path.isdir(_disk['dir']):
             return _disk['dir']
         try:
-            r = self.cm.access({'category': self._uses('cache', CACHE_CATEGORY), 'command': 'get',
-                                'arg1': CACHE_ALIAS, 'tags': list(CACHE_TAGS), 'con': False,
-                                'meta': {'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)}})
-            path = (r.get('artifact') or {}).get('path', '') if r.get('return', 1) == 0 else ''
+            r = self._own(self._uses('cache', CACHE_CATEGORY), CACHE_ALIAS, list(CACHE_TAGS),
+                          {'name': CACHE_NAME, 'generator': dict(CACHE_GENERATOR)})
+            path = r.get('path', '') if r.get('return', 1) == 0 else ''
             _disk['error'] = '' if path else 'cache::%s: %s' % (CACHE_ALIAS, r.get('error', 'not available'))
         except Exception as e:
             path = ''
@@ -2012,12 +2098,10 @@ class Category(InitCategory):
         if _fdisk['dir'] and os.path.isdir(_fdisk['dir']):
             return _fdisk['dir']
         try:
-            with _unscoped(self.cm.repos):
-                r = self.cm.access({'category': self._uses('result', FILES_RESULT_CATEGORY), 'command': 'get',
-                                    'arg1': 'local:' + _fx.RESULT_ALIAS, 'tags': list(_fx.RESULT_TAGS), 'con': False,
-                                    'meta': {'name': _fx.RESULT_NAME, 'permanent': True, 'tags': list(_fx.RESULT_TAGS),
-                                             'generator': dict(CACHE_GENERATOR)}})
-            path = (r.get('artifact') or {}).get('path', '') if r.get('return', 1) == 0 else ''
+            r = self._own(self._uses('result', FILES_RESULT_CATEGORY), _fx.RESULT_ALIAS, list(_fx.RESULT_TAGS),
+                          {'name': _fx.RESULT_NAME, 'permanent': True, 'tags': list(_fx.RESULT_TAGS),
+                           'generator': dict(CACHE_GENERATOR)})
+            path = r.get('path', '') if r.get('return', 1) == 0 else ''
             _fdisk['error'] = '' if path else 'result::%s: %s' % (_fx.RESULT_ALIAS, r.get('error', 'not available'))
         except Exception as e:
             path = ''
@@ -2251,9 +2335,11 @@ class Category(InitCategory):
         return {'kind': kind, 'repo': repo, 'url': full, 'repo_url': url, 'branch': branch, 'rel': rel, 'label': label}
 
     def _item(self, uid):
-        """A catalog item this server shows, by UID (None when it is unknown or hidden)."""
+        """A catalog item this server shows, by UID (None when it is unknown or hidden - or when its folder is by now
+        reached through a link that leaves its repository: the index's record may be older than the folder, and
+        everything below - the detail, the files, the editor, the buttons - goes by this folder)."""
         it = self._catalog()['by_uid'].get(str(uid or '').strip().lower())
-        if it is None:
+        if it is None or not _stays(it.get('wall'), it['path']):
             return None
         return it if any(x is it for x in self._visible()) else None
 
@@ -2306,7 +2392,7 @@ class Category(InitCategory):
             return {'error': 'artifact %s is not in the index of this server' % uid}
         by_uid, by_key = cat['by_uid'], cat['by_key']
         shown = set(x['uid'] for x in self._visible())
-        desc, desc_file, size = _read_desc(it['path'])
+        desc, desc_file, size = _read_desc(it['path'], it.get('wall'))
         desc_out = desc
         if desc is not None and size > DESC_MAX_BYTES:
             desc_out = {'_note': '%s is %d bytes; only its keys are shown' % (desc_file, size),
@@ -2610,8 +2696,12 @@ class Category(InitCategory):
             return {'error': 'the folder of this artifact is missing'}
         limit = _int(limit, FILES_DEFAULT, 5, 2000)
         rels, dirs, more = [], [], False
+        wall, left = it.get('wall'), 0
         for dp, dns, fns in os.walk(root):
-            dns[:] = sorted(d for d in dns if not _secret_dir(d))
+            # a folder that is a link leaving the repository is neither listed nor entered (a junction was entered)
+            inside = [d for d in dns if _stays(wall, os.path.join(dp, d), below=dp)]
+            left += len(dns) - len(inside)
+            dns[:] = sorted(d for d in inside if not _secret_dir(d))
             for d in dns:                        # the folders too (empty ones as well): the tree, and "delete"
                 dirs.append(os.path.relpath(os.path.join(dp, d), root).replace(os.sep, '/'))
             for fn in sorted(fns):
@@ -2630,13 +2720,24 @@ class Category(InitCategory):
         rels.sort(key=order)
         files = []
         for rel in rels[:limit]:
+            full = os.path.join(root, *rel.split('/'))
             try:
-                st = os.stat(os.path.join(root, *rel.split('/')))
+                # a file that is a link leaving the repository is not listed: its size and time are another place's
+                # (the file itself was never given: _file takes nothing from outside the artifact's folder)
+                st = os.stat(full) if _is_link is None else os.lstat(full)
+                if _is_link is not None and _is_link(st=st):
+                    if not _stays_in_repo(wall, full, st=st):
+                        left += 1
+                        continue
+                    st = os.stat(full)
             except OSError:
                 continue
             files.append({'rel': rel, 'size': st.st_size, 'kind': _file_kind(rel.rsplit('/', 1)[-1]),
                           'mtime': time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))})
-        return {'uid': it['uid'], 'total': len(rels), 'more': more, 'limit': limit, 'files': files, 'dirs': dirs[:limit]}
+        out = {'uid': it['uid'], 'total': len(rels) - left, 'more': more, 'limit': limit, 'files': files, 'dirs': dirs[:limit]}
+        if left:
+            out['links_left_out'] = left         # links that leave the repository: not followed, not listed
+        return out
 
     def _file(self, uid, rel):
         """One file of an artifact folder: text inline (the first 512 KB), a PDF or an image as base64."""
@@ -3028,6 +3129,11 @@ class Category(InitCategory):
             return {'error': '%s: its folder is not <repository>/%s/<name> - move it with cx %s move' % (name, cat, cat)}
         dst_dir = os.path.join(root, cat)
         dst = os.path.join(dst_dir, os.path.basename(src))
+        # the place it goes to is in that repository, not behind a link that leaves it (its category folder, its subdir)
+        wall = getattr(repos, 'wall', None)
+        if wall is not None and not _stays(wall(t.get('path')), dst):
+            return {'error': '%s: its place in %s (%s) is reached through a link that leaves that repository - a link is '
+                             'not followed out of the repository it is in; nothing was moved' % (name, to_alias, dst_dir)}
         if os.path.exists(dst):
             return {'error': '%s: %s holds a folder of that name already' % (name, to_alias)}
         try:
@@ -3160,11 +3266,9 @@ class Category(InitCategory):
         engine's own cache category: a home without cmeta-aops), made at the first deletion."""
         last = ''
         for cat in (TMP_CATEGORY, self._uses('cache', CACHE_CATEGORY)):
-            with _unscoped(self.cm.repos):
-                r = self.cm.access({'category': cat, 'command': 'get', 'arg1': 'local:' + TRASH_ALIAS, 'con': False,
-                                    'meta': {'name': TRASH_NAME, 'generator': dict(CACHE_GENERATOR)}})
-            if r.get('return', 1) == 0 and os.path.isdir((r.get('artifact') or {}).get('path') or ''):
-                return r['artifact']['path']
+            r = self._own(cat, TRASH_ALIAS, None, {'name': TRASH_NAME, 'generator': dict(CACHE_GENERATOR)})
+            if r.get('return', 1) == 0 and os.path.isdir(r.get('path') or ''):
+                return r['path']
             last = r.get('error', '')
         raise RuntimeError('no trash for the deletions here (%s)' % last)
 
@@ -3272,6 +3376,10 @@ class Category(InitCategory):
             return {'error': '%s: its folder is not in the trash any more' % name}
         if not dst or os.path.exists(dst):
             return {'error': '%s: a folder of that name is where it was again (%s) - nothing was put back' % (name, dst)}
+        stays = getattr(self.cm.repos, 'stays_in_repo', None)
+        if stays is not None and not stays(dst):
+            return {'error': '%s: the place it was in (%s) is reached through a link that leaves its repository by now - '
+                             'a link is not followed out of the repository it is in; nothing was put back' % (name, dst)}
         try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             os.rename(held, dst)
@@ -3641,7 +3749,7 @@ class Category(InitCategory):
         drop = str(remove or '').strip()
         if not names_ and not drop:
             return {'error': 'name the artifacts to add, or the one to remove'}
-        desc = _read_desc(it['path'])[0] or {}
+        desc = _read_desc(it['path'], it.get('wall'))[0] or {}
         value = desc.get(key)
         entries = list(value) if isinstance(value, list) else ([value] if value else [])
         adds, errors, there, others = [], [], [], []
@@ -3674,7 +3782,7 @@ class Category(InitCategory):
             # "Connected with": the other side names this artifact too - where this viewer may write there
             cat = self._catalog()
             for o in others:
-                theirs = (_read_desc(o['path'])[0] or {}).get('connections')
+                theirs = (_read_desc(o['path'], o.get('wall'))[0] or {}).get('connections')
                 if isinstance(theirs, list) and any(_resolve(_parse_cref(str(c)), cat['by_uid'], cat['by_key']) == it['uid']
                                                     for c in theirs if c):
                     continue
@@ -3695,7 +3803,7 @@ class Category(InitCategory):
                     return isinstance(src, list) and any(_resolve(_parse_cref(str(c)), cat['by_uid'], cat['by_key']) == it['uid']
                                                          for c in src if c)
                 # the other side: an edge declared there stays in the graph
-                if names_me((_read_desc(o['path'])[0] or {}).get('connections')):
+                if names_me((_read_desc(o['path'], o.get('wall'))[0] or {}).get('connections')):
                     why = self._edit_refused(o, misc, cfg)
                     r = {'error': why} if why else self._update_list(o, key, ['-' + me])
                     if 'error' in r:
@@ -3876,7 +3984,7 @@ class Category(InitCategory):
             open_on = self._open_on(misc, cfg)
             config = {'api_url': urls.get('url', '?'), 'url_server': urls.get('url_server') or '/',
                       'dark_mode': bool(dark), 'version': version, 'local': local, 'title': title,
-                      # inside a host's shell (the cPlatform, a site of one's own): the shell paints the window - the
+                      # inside a host's shell (the cTuning.ai site, a site of one's own): the shell paints the window - the
                       # page keeps to its box in dark mode (its band over the window painted over the shell's menu,
                       # 2026-11-12) and never colours the body
                       'hosted': bool((misc or {}).get('ctuning_server') or (misc or {}).get('hosted')),

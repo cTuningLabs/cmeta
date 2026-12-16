@@ -67,6 +67,10 @@ WIKI_RE = re.compile(r'(!?)\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]*))?\]\]')
 PLACEHOLDER_RE = re.compile(r'\{([A-Za-z0-9_.-]+)\}')
 TOKEN = '\x00%d\x00'
 TOKEN_RE = re.compile(r'\x00(\d+)\x00')
+# What a step of the reader makes of a line - a tag with the address and the words it was given - stands aside behind
+# a token of its own until the line is done: a later step reads the writer's text only, never a tag of the reader
+KEPT = '\x01%d\x01'
+KEPT_RE = re.compile(r'\x01(\d+)\x01')
 TECH_PERSONAS = ('', 'all', 'engineering', 'dev', 'developer', 'internal')
 SECTIONS = ('connections', 'incoming', 'commands', 'cmeta', 'desc', 'files', 'facts')
 PAGE_RE = re.compile(r'^cserver\.[A-Za-z0-9_.-]+$')
@@ -204,21 +208,31 @@ def _md(text):
 
 def _inline(s):
     """Inline Markdown on one escaped line: code, images, links, bold, italic, bare URLs; the \\x00 tokens of the
-    references survive untouched."""
-    parts = re.split(r'(`[^`]*`)', s)
+    references survive untouched. A tag made here is kept aside (KEPT) and put back when the line is done: until
+    0.48.1 a later step read it again as text - an address in the alternative text of an image became a link inside
+    the attribute, whose quotes ended it, and the rest of the address became attributes of the image; bold and italic
+    marks inside an address changed the address."""
+    kept = []
+
+    def keep(piece):
+        kept.append(piece)
+        return KEPT % (len(kept) - 1)
+
+    parts = re.split(r'(`[^`]*`)', s.replace('\x01', ''))
     for i, p in enumerate(parts):
         if p.startswith('`') and p.endswith('`') and len(p) > 1:
             parts[i] = '<code>%s</code>' % _esc(p[1:-1])
             continue
         t = _esc(p)
-        t = re.sub(r'!\[([^\]]*)\]\((https?://[^)\s]+)\)', r'<img src="\2" alt="\1">', t)
-        t = re.sub(r'\[([^\]]+)\]\(((?:https?://|mailto:|/|\./|\.\./|#)[^)\s]+)\)', r'<a href="\2">\1</a>', t)
-        t = re.sub(r'(?<![="\w/])(https?://[^\s<)]+)', r'<a href="\1">\1</a>', t)
+        t = re.sub(r'!\[([^\]]*)\]\((https?://[^)\s\x01]+)\)', lambda m: keep('<img src="%s" alt="%s">' % (m.group(2), m.group(1))), t)
+        t = re.sub(r'\[([^\]]+)\]\(((?:https?://|mailto:|/|\./|\.\./|#)[^)\s\x01]+)\)',
+                   lambda m: keep('<a href="%s">' % m.group(2)) + m.group(1) + keep('</a>'), t)
+        t = re.sub(r'(?<![="\w/])(https?://[^\s<)\x01]+)', lambda m: keep('<a href="%s">%s</a>' % (m.group(1), m.group(1))), t)
         t = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', t)
         t = re.sub(r'(?<![\w*])\*([^*\n]+?)\*(?![\w*])', r'<em>\1</em>', t)
         t = re.sub(r'(?<![\w_])_([^_\n]+?)_(?![\w_])', r'<em>\1</em>', t)
         parts[i] = t
-    return ''.join(parts)
+    return KEPT_RE.sub(lambda m: kept[int(m.group(1))], ''.join(parts))
 
 
 def _stamp(ts):
@@ -277,10 +291,14 @@ class Category(InitCategory):
         view = {}
         try:
             r = self.cm.access({'category': 'category', 'command': 'find', 'arg1': cat, 'con': False})
-            path = ((r.get('artifacts') or [{}])[0].get('path') or '') if r.get('return', 1) == 0 else ''
+            found = ((r.get('artifacts') or [{}])[0]) if r.get('return', 1) == 0 else {}
+            path = found.get('path') or ''
+            # (a _cmeta reached through a link that leaves its repository is another place's file: not read; an
+            # engine core from before that wall has no say)
+            stays = getattr(self.cm.repos, 'stays_in_repo', None)
             for name in ('_cmeta.yaml', '_cmeta.json'):
                 p = os.path.join(path, name)
-                if path and os.path.isfile(p):
+                if path and os.path.isfile(p) and (stays is None or stays(p, found.get('cmeta_ref_parts'))):
                     st = os.stat(p)
                     cached = _view_cache.get(cat)
                     if cached and cached[0] == st.st_mtime_ns:
@@ -444,34 +462,44 @@ class Category(InitCategory):
         return [{'rel': n, 'html': h, 'note': note} for n, h, note in texts]
 
     def _render_md(self, body, desc):
-        """Markdown with the references turned into links: {{{cRef}}}/path and the artifact's own wikilinks map."""
+        """Markdown with the references turned into links: {{{cRef}}}/path and the artifact's own wikilinks map. A
+        reference is a token while the text is read and (a link, its words) at the end: the link where the text has
+        it among its words, the words alone where it stands inside a tag the reader made (the address of a link, the
+        alternative text of an image) or inside another reference - a tag there would end the attribute it stands
+        in. The characters of the tokens are taken out of the text first: one that was typed named a reference the
+        text does not have (the page failed), or one of another place of it."""
         anchors = []
         wiki = (desc or {}).get('ck', {}).get('wikilinks') if isinstance((desc or {}).get('ck'), dict) else None
         wiki = wiki if isinstance(wiki, dict) else {}
+
+        def words(text):
+            return TOKEN_RE.sub(lambda m: anchors[int(m.group(1))][1], _esc(text))
 
         def cref_link(m):
             rel = m.group(4).rstrip('.,;:')
             tail = m.group(4)[len(rel):]
             ref = '%s::%s,%s' % (m.group(1), m.group(2), m.group(3))
-            anchors.append('<a class="cxr-cref" href="%s">%s</a>' % (
-                _esc(self._cref_url + ref + rel), _esc('{{{%s}}}%s' % (ref, rel))))
+            shown = _esc('{{{%s}}}%s' % (ref, rel))
+            anchors.append(('<a class="cxr-cref" href="%s">%s</a>' % (_esc(self._cref_url + ref + rel), shown), shown))
             return TOKEN % (len(anchors) - 1) + tail
 
         def wiki_link(m):
-            target, label = m.group(2).strip(), (m.group(4) or m.group(2)).strip()
+            target, label = m.group(2).strip(), words((m.group(4) or m.group(2)).strip())
             hit = wiki.get(target) or wiki.get(target + '.md')
             cm = CREF_RE.match(hit) if isinstance(hit, str) else None
             if not cm:
-                anchors.append('<span class="cxr-wiki">%s</span>' % _esc(label))
+                anchors.append(('<span class="cxr-wiki">%s</span>' % label, label))
             else:
                 ref = '%s::%s,%s' % (cm.group(1), cm.group(2), cm.group(3))
-                anchors.append('<a class="cxr-cref" href="%s">%s</a>' % (_esc(self._cref_url + ref), _esc(label)))
+                anchors.append(('<a class="cxr-cref" href="%s">%s</a>' % (_esc(self._cref_url + ref), label), label))
             return TOKEN % (len(anchors) - 1)
 
-        text = CREF_RE.sub(cref_link, body)
+        text = CREF_RE.sub(cref_link, body.replace('\x00', '').replace('\x01', ''))
         text = WIKI_RE.sub(wiki_link, text)
         out = _md(text)
-        return TOKEN_RE.sub(lambda m: anchors[int(m.group(1))], out)
+        # the reader's own tags hold no '>' inside (what was typed is escaped), so the page splits into tags and text
+        return ''.join(TOKEN_RE.sub(lambda m, inside=i % 2: anchors[int(m.group(1))][inside], piece)
+                       for i, piece in enumerate(re.split(r'(<[^>]*>)', out)))
 
     def _embedded_page(self, page, urls, query, misc, uid, cref):
         """The HTML of a page category rendering this artifact (cref_view.page): its web_ with the cRef in the query."""
@@ -505,7 +533,7 @@ class Category(InitCategory):
         persona = str(misc.get('persona') or query.get('persona') or '').strip().lower()
         tech = persona in TECH_PERSONAS
         dark = str(misc.get('theme') or '') == 'dark' or str(query.get('dark', '')).lower() in ('1', 'true', 'yes')
-        # inside the cPlatform's shell the page follows the shell's theme (THEME_JS); elsewhere it has its own switch
+        # inside the cTuning.ai site's shell the page follows the shell's theme (THEME_JS); elsewhere it has its own switch
         self._hosted = bool(misc.get('ctuning_server'))
 
         # the texts of an artifact for the browser's detail panel (2026-11-10): README.md, _info.md and the file its
@@ -901,7 +929,7 @@ CSS = """
 # cserver.projects.theme, a page of another repository the same way), with the engine's pages' keys after it as those
 # pages read them; else the choice kept here (cserver.cref.theme); else the server's (a platform theme,
 # ?dark). Whatever is decided is kept, so the next cRef page opened from this one has it too. In dark mode the page
-# colours the window; inside the cPlatform's shell it follows the shell's theme instead (html[data-ctp-theme]).
+# colours the window; inside the cTuning.ai site's shell it follows the shell's theme instead (html[data-ctp-theme]).
 THEME_JS = """<script>
 (function(){
   var r=document.getElementById('cxr'),html=document.documentElement,K='cserver.cref.theme';if(!r)return;
@@ -927,7 +955,7 @@ THEME_JS = """<script>
 JS = """<script>
 (function(){
   var C=window.CXR_CONFIG||{};
-  // the theme switch (THEME_JS decided the theme): kept here; inside the cPlatform the shell's theme, followed
+  // the theme switch (THEME_JS decided the theme): kept here; inside the cTuning.ai site the shell's theme, followed
   var tb=document.getElementById('cxr-theme'),root=document.getElementById('cxr');
   if(tb&&C.hosted){tb.hidden=true;var ht=document.documentElement;
     if(window.MutationObserver)new MutationObserver(function(){var t=ht.getAttribute('data-ctp-theme');if(t&&window.cxrTheme)cxrTheme(t==='dark');}).observe(ht,{attributes:true,attributeFilter:['data-ctp-theme']});}

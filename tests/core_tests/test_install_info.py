@@ -85,7 +85,7 @@ def test_non_editable_local_directory():
 
 # The file URL -> the folder as its system writes it
 FOLDERS = [
-    ('file:///D:/%21FGG_Repos/repos/cmeta', 'D:\\!FGG_Repos\\repos\\cmeta'),
+    ('file:///D:/%21My_Repos/repos/cmeta', 'D:\\!My_Repos\\repos\\cmeta'),
     ('file:///C:/Users/Gr%C3%A9goire/my%20work/c%23meta', 'C:\\Users\\Grégoire\\my work\\c#meta'),
     ('file:///c:/', 'c:\\'),
     ('file://server/share/cmeta', '\\\\server\\share\\cmeta'),

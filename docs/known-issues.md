@@ -24,7 +24,7 @@ is deliberate or ambiguous; the fix depends on a design call) · **in progress**
 exclude processes.**
 
 Found 2026-11-10 by the fleet matrix of the psutil removal: in Linux containers on
-the Mac mini (python:3.12-slim, the uv Debian and Alpine images, Python 3.12 to
+a Mac (python:3.12-slim, the uv Debian and Alpine images, Python 3.12 to
 3.15t alike) with the test home on a bind mount of the Mac's disk, some 24 lock and
 concurrency tests failed - two processes held one `PathLock` at once, updates were
 lost - while the very same image, wheel and tests passed with the home inside the

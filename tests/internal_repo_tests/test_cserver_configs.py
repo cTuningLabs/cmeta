@@ -303,7 +303,7 @@ def test_values_only_for_this_machine_unless_the_config_says_so(cm):
                    'con': False})
     assert r['return'] == 0
     assert _configs(cm, misc={})['values'] is True
-    assert _configs(cm, misc={'ctuning_server': True})['values'] is False        # never through the cPlatform
+    assert _configs(cm, misc={'ctuning_server': True})['values'] is False        # never through the cTuning.ai site
 
 
 def test_hidden_repositories_hide_their_readers_and_configs(cm):
@@ -311,7 +311,7 @@ def test_hidden_repositories_hide_their_readers_and_configs(cm):
     assert _config(j, 'mycfg') is None and _config(j, 'othercfg') is None
     assert _config(j, 'cserver') is not None                                     # the engine's own stay
 
-    # a host's own list of the repositories shown (the cPlatform's project pointer passes it in the call): the others
+    # a host's own list of the repositories shown (the project pointer of the cTuning.ai site passes it in the call): the others
     # are out, their artifacts and their configs alike
     j = _configs(cm, misc={'ctuning_server': True}, only_repos='internal')
     assert _config(j, 'mycfg') is None and _config(j, 'othercfg') is None and _config(j, 'cserver') is not None

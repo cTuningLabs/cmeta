@@ -2,6 +2,182 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.49.0
+- **The index warnings of a worker reach its log at once, with their prefix.** The warnings that a run of the index
+  says whatever the console - a category alias in two spellings, two categories of one UID, a repository alias
+  already in the index, an artifact without its name or its category, two UIDs under one artifact alias - were
+  plain prints without the `cMeta warning:` prefix. A worker process of a server runs the index too, and its
+  standard output is a pipe or a log, never a terminal: the lines stayed in the worker's buffer until the worker
+  ended, so a server's log got them late and a reader of the last line of an answer on that pipe got them there.
+  Now each is one `cMeta warning:` line - the folders it lists below it - written at once, in one write; a line that
+  cannot be written never stops the index. `repos.py` (`_index_warning`); a test plugs two look-alike categories
+  and an artifact without its name through a worker whose standard output is a pipe
+  (`test_core_async_workers.py`).
+- **A registered repository keeps the name it was registered with.** A repository says its own name - `artifact:
+  <alias>,<UID>` in its `_cmr.yaml` - and that file is content of the repository: whoever may push the repository
+  writes it. `repos.json` kept the folder alone, and every run of the index - also one for another repository -
+  took what each file said at that moment. So a pull of ONE repository could change what the others are: with the
+  UID of another registered repository in its file (the home's own has the same UID in every home) the other
+  repository's record in the index of repositories was replaced, and its artifacts - which name their repository
+  by its UID - were read under the label of the repository that had taken the UID: a reader with the clearance
+  `public` found the artifacts of a confidential repository, and of the home's own. With the alias of another
+  repository - `local` - the name stood for the later folder of `repos.json` (the alias index keeps one repository
+  per alias): `local:<name>`, and every artifact created without a repository named, was made in the repository
+  that had called itself `local`; `cx repo plug` of a new folder with such a name did the same. And a new alias or
+  UID took a repository out of the `hide_repos` that named it. Now the machine remembers the name each folder was
+  registered with - `registered` in the `meta` of its line in `repos.json`, written by `plug`, `pull` and `get`; a
+  home from before gets it at its first index run, said in one `cMeta info:` line - and every index run settles
+  the names before it indexes anything (`Repos._settle_names`): **another UID in the file is said** in one `cMeta
+  warning:` line per run (the folder, the registered name, the name the file says, the command) **and not
+  taken**; **a new alias with the same UID is found** when no other repository has it, said in one `cMeta info:`
+  line, while the scope of a call still means the repository by the registered alias - a denial (`hide_repos`)
+  by either alias, a grant (`allow_repos`, `write_repos`) by the registered one alone, so that no rename takes a
+  repository out of a `hide_repos` or brings one under a grant written for another name (`alias,UID` in a scope
+  names a repository by its UID, as since 0.48.1: write that in a scope that is kept); **an alias stands for one
+  repository and a UID names one repository** - the one registered with it, then the first that asks, and the
+  home's own repository and the engine's internal one, known by their FOLDERS, before every other whatever the
+  order of `repos.json`. A folder whose UID another registered folder has is left out of the index (until now the
+  later folder took the record of the first), a repository whose alias another one has is called `repo-<its UID>`
+  here and its artifacts are found as before; both are said in the words of the other doubles (`repo artifact
+  <UID> is in two folders: ...`), listed by `cx repo duplicates` with the folders that carry one artifact UID
+  (`duplicates` of an index answer, `category: repo`), never an error whatever the setting `duplicate_uids` - a
+  repository that somebody else pushes must not stop the commands of a machine - and never moved or renamed by
+  `--fix` or `--remove_identical`. **`cx repo reindex <folder> --take_identity`** registers the name the file says
+  now, for one repository: it says what changes - the UID, the alias, what a scope that names the old ones means
+  afterwards - and asks, as a deletion does (`-f` takes it without a question, `-q` takes the default answer,
+  which is no, a run without a terminal gets the error that names `-f`, a call without a console takes it); it
+  refuses a name that another registered repository has, the engine's own two repositories, and a call under a
+  scope. To rename a repository of your own: change the alias in its `_cmr.yaml`, then `cx repo reindex <folder>
+  --take_identity -f` - until then the old alias stays its registered name and is given to no other repository (an
+  engine from before this rule refuses that word, and takes the new name at a plain reindex; the label, the `subdir`
+  and every other key of an edited `_cmr.yaml` are taken as ever); the warning for a repository plugged under the old
+  alias meanwhile names that line for the renamed one, and `cx repo reindex <newcomer>` after it. `cx repo list` says
+  beside a repository what its file names when that is not its name here, and its record has `named` (`registered`,
+  `file`) for `-j`. The label (`sensitivity`) stays the repository's own word, read from the file at every call: an
+  index run that finds it LOWER than the index held says so in one `cMeta warning:` line, once. Nothing of a file is
+  shown beyond the alias and the UID it names, and those as data (printable characters, 80 at most). An older engine
+  on the same home reads and writes `repos.json` and the index as before: it keeps the `meta` of a line as it read
+  it, the index of repositories has two keys of its own that no lookup reads (`left_out_repos`; `registered_alias`
+  and `named` in a record that needs them), and the index it writes is built again by the next start of this one.
+  `repos.py`, the category `repo`; 39 tests (`test_integration_repo_names.py`); two existing tests say the new rule
+  (a twin folder of one UID is left out in the place of taking the record; the alias a repository was registered with
+  still hides it after a rename).
+- **What a repository brings is data, and what a module keeps for itself is the home's own.** Three things let a
+  repository whose content somebody else writes run code or change settings on the machine that plugged it. (1) The
+  pages of the engine's server found their own artifacts by alias alone - `cache::cserver--browse`,
+  `result::cserver-browse-files`, `cache::cserver--cmeta-configs`, the two trashes -, so a repository could bring one;
+  the cache of the browse page was a pickle, and loading a pickle runs what it holds: a planted
+  `cache/cserver--browse/desc_index.pickle` ran in the server's process at the first search with words (on a home
+  that had no cache yet, and under any reader's scope that does not read the home's own repository). (2) A file
+  loaded by name (`load_files`, the `--load_files` of `read` and `find`) picked its loader by the file's ending, and
+  `.pkl` / `.pickle` meant unpickling - of any artifact the caller may read. (3) An archive was unpacked as it was:
+  a member named `../../x` was written outside the folder. And the settings: `config::cserver` was found by its
+  alias alone too - on a home without one, a repository's `config/cserver` became the server's (its settings and,
+  beside them, the file of the session secret); on a home with its own, the lookup answered "more than 1 artifact
+  found" and the pages went on with their defaults, `hide_repos`, `browse_hide_categories` and `browse_edit` gone
+  without a word. Now: **a module's own artifact is asked for in the home's own repository** - the folder `local`
+  of the home, known by its folder and its UID, never by a name a repository can give itself - with the scope of the
+  call set aside, and is made there when it is missing (`CMeta.own_artifact(category, alias)`, `Repos.own_repo`,
+  `Repos.in_own_repo`); an artifact of the same name in another repository is never taken and is said once per
+  process in a `cMeta warning:` line with its place. **Nothing of an artifact is unpickled**: the browse page keeps
+  its index of `_desc` files as JSON (`desc_index.json`, every entry checked for its shape when it is read) - the
+  pickle of before is never read again and is removed from the cache artifact at the next load, the page reads the
+  `_desc` files once more -; `load_files` loads data only (JSON, YAML with the safe loader, text) and answers
+  `left_out` with the reason for any other file; the file index (`files.sqlite`) takes the folder of an artifact
+  from the engine's index at the time of reading, never from the database, and checks every relative path.
+  **An archive is checked whole before anything is written** (`cx repo unzip`, `--zip_file`, a `.zip` by URL): it
+  is refused - nothing unpacked - when a member leaves the folder (`..`, a full path, a drive, on Windows a
+  backslash or a colon inside a name), when two members go to one file or to names that differ in capitals alone,
+  and when what it declares to unpack is more than a bound (16 GB; `CMETA_UNZIP_MAX_GB=<n>`, 0 for none); a member
+  that is a link or a device is not made and is named in `skipped` of the answer. A pull from the Hub never fetches
+  a file named like its own record (`.cmeta-hf.json`) and holds the paths that record names to the folder. **The
+  home's own config is the machine's setting**: when several repositories carry a config of one name, the one of
+  the home's own repository is read and each other one is said once with its place; a name that several other
+  repositories carry and the home does not is an error that names them (`several` in the answer) and both ways on
+  (name the repository, or make the home's own); a config that one other repository alone carries is read as
+  before. The engine's server makes its config in the home's own repository before it reads one, says which
+  look-alike it does not use, and does not start on a home that has no config of its own while another repository
+  holds one (`cx config copy "<repo>:cserver" local:cserver` takes that one over, `cx config set local:cserver
+  --meta.<key>=<value>` starts an own one); a page whose settings cannot be read refuses the request rather than
+  serving with its defaults. The engine's own index (`<home>/index/*.pkl`) is the home's and is as it was; `cx
+  utils pickle2json` converts a file a person names, as before. `core.py`, `repos.py`, `utils/files.py`,
+  `utils/net.py`, the categories `config`, `repo`, `cserver.browse`, `cserver.cmeta.configs`, `cserver.projects`,
+  `app/cserver/`; 34 tests (`test_cserver_own_artifacts.py`, `test_utils_files_data_only.py`,
+  `test_cserver_own_config.py`).
+- **A link is not followed out of the repository it is in.** A repository whose content somebody else writes - a
+  clone that is pulled, a repository people push into - can hold links, and the engine followed them: a folder
+  link to an artifact, a category or the whole tree of another repository made those artifacts records of the
+  repository that holds the link - with its label, its readers and its scope -, and a `_cmeta.*` or `_desc.*` that
+  was a link gave any file of the machine that parses as YAML or JSON back as an artifact's meta or description. The
+  scope of a call (clearance, `allow_repos`, `hide_repos`, `write_repos`) is the wall between repositories, and a
+  link walked through it. Now an entry that is a link - a symbolic link, on Windows also a junction or another
+  reparse point that stands for another place - whose real place lies outside the real place of its own repository
+  is not followed: the folder of a category, of an artifact or on the way to them, `_cmeta.*`, `_desc.*`, the
+  `_cmr.yaml` of a repository, a file loaded by name (`load_files`), a file a page lists or serves. The `subdir` of
+  a `_cmr.yaml` is held to the same rule - `subdir: ../<another repository>` passed the same wall with no link at
+  all, on Windows too: such a folder is not indexed, and not plugged. It is said, never silent: the index run that
+  meets such entries says one `cMeta warning:` line per repository (how many, why, the first one, where it leads),
+  lists them in `links_left_out` of its answer and keeps them with the repository's record, and the new `cx repo
+  links [<repo>]` shows them (under a scope: the repositories the call reads, without where a link leads). An
+  artifact whose folder or `_cmeta` is such a link is no artifact of that repository; one whose `_desc` is such a
+  link stays, without its description (`load_files` answers `left_out` in the place of `data`, the browse page
+  says it in the place of the description). Nothing is written or removed through such a link either: `update`, a
+  `_desc` change, `add`, `rm`, `mv`, `cp` (a copy no longer turns such a link into plain files of the copy), `cx
+  repo plug`, `cx config set`, the editor and the buttons of the pages refuse and name the path - a record of
+  the index whose category folder had become a link let `rm` remove a folder of another repository. A link that
+  stays inside its repository is followed as ever; a repository whose own folder is reached through a link is as it
+  was (real places are compared with real places). Two repositories are not walled - the two that are this
+  machine's own, which nobody pulls or pushes into: the engine's internal repository (an installer may link its
+  files into a store of its own) and the home's own, `local`, where a machine keeps a state or a cache of its own
+  on another disk through a link: such an artifact is indexed, read and written as ever. No command of the engine
+  makes a link, and the one way a link of another repository could get into the home's own - a move, which carries
+  a folder as it is - is refused for an artifact that holds a link leaving the repository it comes from, with the
+  link named (a copy leaves such links out). For every other repository there is no switch: to have what a link
+  names in a repository, put the files there or plug the place it leads to as a repository of its own. The file
+  search of the browse page listed no symbolic link before and lists none now; a junction is listed as it was,
+  unless it leaves its repository. An index that an engine from before this rule wrote may still name such folders as
+  artifacts, and a record is believed until its repository is indexed again: the index of the repositories carries
+  a mark of the rule from now on, and the first start that finds an index without it builds the index again,
+  whole, once (one `cMeta info:` line: "... indexing it again"; several processes that start at the same moment
+  wait for the one that builds). An older engine that indexes the same home afterwards writes the index without
+  the mark, and the next start of this one builds it again. One function answers the question for every reader -
+  `cmeta.utils.files.stays_in_repo` (with `is_link`, `kind_in_repo`, `listdir_in_repo`, `ignore_links_out`,
+  `links_out`; `Repos.wall`, `wall_of`, `stays_in_repo`) - at the cost of one `lstat` in the place of the `stat` a
+  reader made (none where a folder is listed); only a link is resolved. Not covered: a hard link, a file system
+  mounted inside a repository, an entry replaced by a link between the look and the read; the pages' bulk readers go
+  by the folders the index recorded and check the files they open. `repos.py`, `utils/files.py`, `category_api_v1.py`,
+  `core.py`, the categories `repo`, `utils`, `config`, `protection.key`, `cserver.browse`, `cserver.cref`,
+  `cserver.projects`, `cserver.cmeta.configs`, `app/cserver/`; 63 tests (`test_utils_files_stays_in_repo.py`,
+  `test_integration_links_wall.py`, `test_cserver_browse_links.py`), with symbolic links on Linux and macOS, with
+  junctions and - where the account may make them - symbolic links on Windows.
+- **A file sealed for keys opens into memory, and by itself for a machine's own key: `cx protection open`.** A
+  secret that a server needs - the password of a mailbox - was a plain file wherever it was copied, because a
+  server has no console to type a passphrase at, and `decode` writes a file. `cx protection open <sealed file>`
+  says whether a file sealed FOR keys opens here and makes no file; code of the same process hands over a
+  dictionary (`into`) and finds the content there - nothing of it is in the answer. With `--unattended` the file
+  is opened by itself: with a person's key of this cMeta home whose private half is kept without a passphrase (a
+  machine's own key, `cx protection.key person <alias> --no_passphrase`) and that the file names. Nothing is
+  asked, at a console too, and no passphrase is taken from a file or a variable; who I am plays no part, and a
+  team's key opens nothing by itself. A file that names no such key is refused with the keys it is sealed for
+  (names, kinds, public fingerprints) and `no_key_here` in the answer. Without `--unattended` it opens as `decode`
+  does for the person I am (`--identity`, `--passphrase_file`, `--passphrase_env`, `--repeat`; `ask` for code that
+  serves a person at a console). The whole sealed file is read into memory (64 MB at most) and nothing is handed
+  over before all of it opened. `cx protection.key status` says how a private half is kept on this machine as a
+  field too - `private_sealed`: `none`, `passphrase` or nothing - beside its words, which code no longer needs to
+  read. `decode`, `encode` and `info` are what they were. `category/protection/`, `category/protection.key/`;
+  twelve tests (`test_protection_open.py`).
+- **The cserver's SMTP password may be a file sealed for keys.** `login_smtp_password_file` of the `cserver` config
+  named a plain file - in a repository of secrets that travels between machines and into backups, the password
+  travelled in clear. The file may now be one that `cx protection encode <file> <sealed file> --for=<this
+  machine's key> --for+=<a team's key>` made: the server knows it by what it starts with (`CMLOCK1`), whatever its
+  name, and opens it by itself in its own process at each mail (`cx protection open --unattended`). It asks
+  nothing; the password is in the memory of that one mail and never in the server's environment, a log, a page or
+  a file. A renewed file - sealed or plain - is used by the next code without a restart, as a plain one was. What
+  does not open is said on the login page after "The code could not be sent": the file, that it is sealed, the
+  keys it is sealed for, that no key of this machine opens it, the command that lists the keys - never a byte of
+  the content. A plain file is read as before. `app/cserver/`; seven tests with a stand-in SMTP server on
+  127.0.0.1 (`test_cserver_sealed_smtp_password.py`).
+
 ## 0.48.1
 - **On Windows a passphrase, password or key typed at the console keeps every letter, `à` too.** The masked prompt
   (`cmeta.utils.sys.read_hidden`, since 0.43) read the console with `msvcrt.getwch()`, which gives `à` (U+00E0, the
@@ -571,7 +747,7 @@ All notable changes to cMeta are documented here, newest first.
   what a field holds when it is left; the fields of the lists (connections, AI uses) read a typed `;` from the text
   itself (a phone's keyboard names no key for it).
 - **The home page reads tags written as one text.** A page category whose `_cmeta` holds its tags as one text with
-  commas (`tags: cserver,web,fgg`) had every letter taken for a tag on its card; the text is now split at its commas.
+  commas (`tags: cserver,web,demo`) had every letter taken for a tag on its card; the text is now split at its commas.
 - **The artifact page renames and deletes an artifact.** Beside "Move to ...", **Rename ...** gives an artifact a new
   name - its folder renamed in one step where it is: the same UID, files and repository, so a cRef that carries the UID
   keeps working; the dialog shows the new cRef as one types - and the page opens at its new cRef with Undo (the name it
@@ -683,7 +859,7 @@ All notable changes to cMeta are documented here, newest first.
   server). The keys are declared for /settings and /cmeta.configs.
 - **A page inside a host's shell keeps to its box in dark mode.** /browse painted its dark background out to the
   window's edges (a shadow clipped to its own height) - right on the bare engine cserver, but inside a shell (the
-  cPlatform, a site of one's own) that band covered the shell's menu. A host that says `hosted` (or
+  cTuning.ai site, a site of one's own) that band covered the shell's menu. A host that says `hosted` (or
   `ctuning_server`) in `misc` gets a page that leaves the window to the shell and never colours the body.
 
 ## 0.40.0
@@ -935,7 +1111,7 @@ All notable changes to cMeta are documented here, newest first.
   says `dated_aliases: true` (the engine's five above) warns about a new alias without a date (`cMeta warning: ...`
   on stdout, `warnings` in the answer, nothing under `-q`) and keeps the alias as given; their own `create` is gone.
   `get <name> -dt` reads `20261105.<name>` or makes it, the same name whether it exists or not.
-  `<category>_create_repo` of the `default` config (`work_create_repo: fgg`) is read by every create, so `add` and
+  `<category>_create_repo` of the `default` config (`work_create_repo: my-repo`) is read by every create, so `add` and
   `get` make an artifact in the same repository; `<category>_create_cmd` is no longer read (it ran a command on the
   new folder). `utils create_artifact_with_date` stays for the categories of older repositories whose `create`
   calls it: the base `get` with `-dt`, the same answer as before. The "+ new" form of `/browse` has the tick
@@ -977,39 +1153,40 @@ All notable changes to cMeta are documented here, newest first.
   the lines of their code), its value on this machine, and the `cx config set` / `unset` lines that change it; the
   keys set here that no plugged artifact reads (a typo, a leftover, a key of an artifact not plugged here) under each
   config; a search (`config:`, `key:`, `repo:`, `cat:`, `is:set|unset|unread|secret|declared|code|docs|dynamic|
-  undocumented`), a view by repository, the dark theme and the cPlatform's shell. Nothing is listed that no plugged
-  artifact knows - a machine with fewer repositories shows fewer configs. A key is known from a new `configs` block in
-  an artifact's `_desc.yaml` (the config, then its keys with `desc`, `type`, `default`, `example`, `secret`), from its
-  Python code (parsed: a call of the config category and what the code takes from the answer - through variables,
-  attributes, module globals, the file's helper functions, loops over keys it spells out and helper modules imported
-  from next to it; the task engine's `global.init` route of cmeta-aops through the page's `files/configs.yaml`), and
-  from its docs (`cx config set ... # what it does` lines, Markdown tables of keys). The values of secret-like keys are
-  never sent; the values set here only to a browser on the server's own machine or one past its password
-  (`configs_values` in the `cserver` config says otherwise), never through the cPlatform; `hide_repos` applies. The
-  scan is kept per file in `cache::cserver--cmeta-configs` (local repository): about 10 s for ~1,800 files once, then
-  0.1-0.3 s. In a terminal: `cx cserver.cmeta.configs list ["<query>"]` and `scan [--force]`. The engine's own keys
-  are declared in the `_desc.yaml` of `config`, `repo`, `utils`, `cserver.browse`, `cserver.projects` and the
-  `cserver` app. Tests: `test_cserver_configs.py` (10); the counts of the home page's tests follow the second page.
-  **Both ways:** a map on the left lists the artifacts that use configs (by category) beside the configs, a line from
-  each artifact to each config it uses (solid: its code reads it, dashed: it declares its keys, dotted: its docs show
-  them); pointing at an artifact or a config lights its lines and their ends with what goes between them (how many keys
-  read, declared, shown; every key) and fades the rest; a click keeps it and shows only that - the artifact with the
-  configs it uses on top of the cards, the config with who uses it, or one artifact's keys of one config (`?art=` and
-  `?cfg=` in the address; Esc or the card's x let go); every artifact named in a card picks it the same way, a long list
-  of users is folded; one list at a time on a narrower window. The JSON carries `uses` (each artifact, its configs and
-  keys), the search `art:`, and `cx cserver.cmeta.configs artifacts ["<query>"]` prints each artifact with the configs
-  it uses. A host may name the only repositories shown in its call (`only_repos`, never from the address): a
-  cPlatform project pointer with `"only_repos": "internal,ctuninglabs@cmeta-aops"` in `cmeta_params_for_html` shows
-  the engine's and cMeta AOps' keys on a public site.
+  undocumented`), a view by repository, the dark theme and the cTuning.ai site's shell. Nothing is listed that no
+  plugged artifact knows - a machine with fewer repositories shows fewer configs. A key is known from a new `configs`
+  block in an artifact's `_desc.yaml` (the config, then its keys with `desc`, `type`, `default`, `example`, `secret`),
+  from its Python code (parsed: a call of the config category and what the code takes from the answer - through
+  variables, attributes, module globals, the file's helper functions, loops over keys it spells out and helper modules
+  imported from next to it; the task engine's `global.init` route of cmeta-aops through the page's
+  `files/configs.yaml`), and from its docs (`cx config set ... # what it does` lines, Markdown tables of keys). The
+  values of secret-like keys are never sent; the values set here only to a browser on the server's own machine or one
+  past its password (`configs_values` in the `cserver` config says otherwise), never through the cTuning.ai site;
+  `hide_repos` applies. The scan is kept per file in `cache::cserver--cmeta-configs` (local repository): about 10 s
+  for ~1,800 files once, then 0.1-0.3 s. In a terminal: `cx cserver.cmeta.configs list ["<query>"]` and `scan
+  [--force]`. The engine's own keys are declared in the `_desc.yaml` of `config`, `repo`, `utils`, `cserver.browse`,
+  `cserver.projects` and the `cserver` app. Tests: `test_cserver_configs.py` (10); the counts of the home page's tests
+  follow the second page. **Both ways:** a map on the left lists the artifacts that use configs (by category) beside
+  the configs, a line from each artifact to each config it uses (solid: its code reads it, dashed: it declares its
+  keys, dotted: its docs show them); pointing at an artifact or a config lights its lines and their ends with what
+  goes between them (how many keys read, declared, shown; every key) and fades the rest; a click keeps it and shows
+  only that - the artifact with the configs it uses on top of the cards, the config with who uses it, or one
+  artifact's keys of one config (`?art=` and `?cfg=` in the address; Esc or the card's x let go); every artifact named
+  in a card picks it the same way, a long list of users is folded; one list at a time on a narrower window. The JSON
+  carries `uses` (each artifact, its configs and keys), the search `art:`, and `cx cserver.cmeta.configs artifacts
+  ["<query>"]` prints each artifact with the configs it uses. A host may name the only repositories shown in its call
+  (`only_repos`, never from the address): a project pointer of the cTuning.ai site with `"only_repos":
+  "internal,ctuninglabs@cmeta-aops"` in `cmeta_params_for_html` shows the engine's and cMeta AOps' keys on a public
+  site.
 - **`cx category index` of a category folder that comes with its API code exits 0.** A category folder brought by a
   sync or a copy (its `_cmeta.yaml` and its `api/v1.py`) was indexed under the UID of its meta, and then the call
   failed with `API file "..." already exists` (exit 1); `cx category add` of a folder whose `api/v1.py` was written
   first did the same after making the meta. The API code is now kept as it is; a missing one is still made from the
   template. Tests: three in `test_integration_index_existing.py`.
-- **The `add-cserver-plugin` skill** (`.claude/skills/`): a page inside the cPlatform's shell (§4.3) paints nothing
-  past its box (a full-bleed dark background covered the shell's menu), keeps its sticky bars under the shell's top
-  bar and follows the shell's theme as it switches, with a way to check it in a copy of the shell; a line in the
-  checklist; the reference implementations are the engine's own pages (`cserver.projects`, `cserver.browse`,
+- **The `add-cserver-plugin` skill** (`.claude/skills/`): a page inside the cTuning.ai site's shell (§4.3) paints
+  nothing past its box (a full-bleed dark background covered the shell's menu), keeps its sticky bars under the
+  shell's top bar and follows the shell's theme as it switches, with a way to check it in a copy of the shell; a line
+  in the checklist; the reference implementations are the engine's own pages (`cserver.projects`, `cserver.browse`,
   `cserver.cref`).
 
 ## 0.38.6
@@ -1090,13 +1267,13 @@ All notable changes to cMeta are documented here, newest first.
   chosen, it is removed - then what it may add, numbered on (chosen: added), as a plain table with a line that gives
   an example from the list; numbers, aliases and cRefs mix in one answer, Enter changes nothing.
 - **Fixed: `cx work add <name> -ai`** (and every category that makes dated aliases through `utils
-  create_artifact_with_date`: work, fgg.task, ...) failed with "get_() got an unexpected keyword argument 'ai'":
+  create_artifact_with_date`: work, example.task, ...) failed with "get_() got an unexpected keyword argument 'ai'":
   `get` takes the `_desc.yaml` options of `add` and `update` now, for an artifact it creates and one it finds.
 - **/browse: the pickers hold what is ticked, and a server leaves some out by default.** Every repository and
-  category is ticked unless left out: a name with "-" in front (`repos=-fgg-arc`), `-*` none, `*` all; unticking one
-  of all keeps the rest; the picker has **all**, **none** and **only the shown**. `browse_untick_repos` in the cserver
-  config (`fgg-arc`) unticks repositories whenever an address names none - also a link with other state, not a bare
-  page only - and the address leaves that default out ("all" goes in as `repos=*`).
+  category is ticked unless left out: a name with "-" in front (`repos=-my-archive`), `-*` none, `*` all; unticking
+  one of all keeps the rest; the picker has **all**, **none** and **only the shown**. `browse_untick_repos` in the
+  cserver config (`my-archive`) unticks repositories whenever an address names none - also a link with other state,
+  not a bare page only - and the address leaves that default out ("all" goes in as `repos=*`).
 - **/browse: a category declares the order of its artifacts.** `browse_sort` in a category's meta - the engine's
   `work` and `note`: `-alias`, their names start with the date, so the latest first - or the server's
   `browse_category_sort` ("work,note:-alias;report:created,updated"), which goes first; a sort may be several keys,
@@ -1107,7 +1284,7 @@ All notable changes to cMeta are documented here, newest first.
 - **The cserver knows a browser on its own machine under another name.** A page opened by the machine's LAN or
   Tailscale name was not "on this machine" (no files, no open buttons): a connection whose peer is the address it
   arrived on is this machine now, and `local_hosts` in the cserver config names the Host names that count
-  ("fgg-thinkpad-p14s-gen-7"; a page under another name - DNS rebinding - never does). The password gate keeps its
+  ("my-laptop"; a page under another name - DNS rebinding - never does). The password gate keeps its
   own loopback exemption.
 - **Neutral examples**: the search box of /browse and three examples of this changelog named private work.
 - **Fixed: `--desc.<key>=<value>` for a key that holds a list put the value in the place of the whole list**
@@ -1150,9 +1327,9 @@ All notable changes to cMeta are documented here, newest first.
 ## 0.38.0
 - **The AI context of an artifact, chosen from declared templates: `cx <category> add|update <artifact> -ai[=names]`
   and `--desc.<key>`.** An artifact declares itself a template for a purpose in its own meta -
-  `template: ai_uses: {alias: fgg, title: FGG personal projects context, sort: 30}` - and the index keeps every
+  `template: ai_uses: {alias: mine, title: My projects context, sort: 30}` - and the index keeps every
   meta, so the list is one query. `-ai` alone lists the templates (sorted by `sort`, then title) and asks which
-  (numbers or aliases, Enter for none; nothing asked with `-q`); `-ai=cmeta,fgg` takes them by their alias
+  (numbers or aliases, Enter for none; nothing asked with `-q`); `-ai=cmeta,mine` takes them by their alias
   without a question, else by an artifact alias in any category, else as a cRef (`cat::alias`,
   `cat,UID::alias,UID`; a list that holds cRefs is separated by `;`, as run-ai's `--context`); several artifacts
   for one name is an error that names them all, and an unknown name is an error too - both before anything
@@ -1534,9 +1711,9 @@ All notable changes to cMeta are documented here, newest first.
   `config.home_path(home=None)`, the home that `CMeta(home=home)` uses. Tests: `tests/core_tests/test_config_home.py`.
 - **`cx --version` names the folder of an editable or folder install as its system writes it.** The lines
   "Installed as" and "Update with" took the folder from the file URL the installer records and decoded only `%20`:
-  on Windows they showed `D:/%21FGG_Repos/...`, and the `git -C "..." pull` they suggested failed for any folder
+  on Windows they showed `D:/%21My_Repos/...`, and the `git -C "..." pull` they suggested failed for any folder
   with `!`, `#`, `+`, an accent and the like. Now every escape is decoded and a Windows folder keeps its drive
-  letter (or server) and backslashes: `git -C "D:\!FGG_Repos\...\cmeta" pull`. A cMeta installed from a folder
+  letter (or server) and backslashes: `git -C "D:\!My_Repos\...\cmeta" pull`. A cMeta installed from a folder
   without `-e` is reinstalled from the URL the installer recorded: pip takes only a URL after `@` (the path it was
   shown failed with pip, and with uv when the folder name had an escape). Tests: `tests/core_tests/test_install_info.py`.
 
@@ -2281,7 +2458,7 @@ All notable changes to cMeta are documented here, newest first.
   - Names are read as `YYYY`, `YYYYMM`, `YYYYMMDD`, `YYYYMMDD-HHMM` or
     `YYYY-MM-DD`, each followed by `.`, `-`, `_`, a space or the end of the
     name — matching how these artifacts are actually named
-    (`20251206.far manager…`, `202512.gfursin…`, `20250814 - cTuning Labs`).
+    (`20251206.far manager…`, `202512.someone…`, `20250814 - cTuning Labs`).
     Values are validated, so `20261301.something` is not read as a date.
   - The bounds accept the same forms plus a full ISO timestamp **with a
     timezone** (`2026-05-03T14:30:00+02:00`, trailing `Z` allowed), with `.`
@@ -2444,7 +2621,7 @@ All notable changes to cMeta are documented here, newest first.
   - Contributor License Agreement templates (dormant individual ICLA, corporate
     CCLA) are maintained separately in the `cTuningLabs/cla` repository.
 - README refreshed for the public release.
-- New docs: `docs/cplatform.md` (connecting to the cTuning.ai platform and
+- New docs: `docs/ctuning-ai.md` (connecting to the cTuning.ai platform and
   testing the API) and `docs/configuration.md` (working with `config`
   artifacts).
 - Documented the current-directory shortcut `cx .` — infers the repo and

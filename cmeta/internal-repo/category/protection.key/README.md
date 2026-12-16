@@ -47,7 +47,9 @@ protection.key/my-key/
   person makes a new key and is given their teams' keys again.
 - **`--no_passphrase`** keeps the private half as a plain file, `private.open`. Nothing is asked then. It is for a
   machine of one's own, in a repository that is copied nowhere - as an ssh key without a passphrase is. On Linux
-  and macOS the file is readable by its owner only; on Windows it has the rights of its folder.
+  and macOS the file is readable by its owner only; on Windows it has the rights of its folder. It is **a
+  machine's own key**: what is sealed for it opens there by itself - a server's password, with nobody to type a
+  passphrase (`cx protection open <sealed file> --unattended`, the README of `protection`).
 - **`--public=<public half>`** keeps only the public half of a person whose private half is elsewhere. That is
   enough to give them a team's key on this machine. A person prints their public half with
   `cx protection.key status <their key>`.
@@ -175,6 +177,11 @@ says how to give one.
   says so.
 
 ## From code
+
+`status` answers with a row per key (`keys`). A person's row says how the private half is kept **on this machine**
+in words for a person (`private`) and as a field for code, `private_sealed`: `none` (a plain file: the key opens
+with no passphrase), `passphrase`, or nothing when the private half is not here. Code reads the field, never the
+words.
 
 A key never leaves in an answer, so an answer can be printed, logged or sent anywhere. Code of the same process
 hands over a dictionary and finds the key in it:

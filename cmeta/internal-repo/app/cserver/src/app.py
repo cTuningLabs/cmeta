@@ -92,6 +92,59 @@ cm = CMetaAsync(max_workers = max_workers, debug = cm_debug, print_host_info = c
 templates.env.globals['cmeta_version'] = cm.__version__
 
 
+def _own_config():
+    """
+    The settings of this server are this machine's: the config `cserver` of the home's own repository, made there
+    BEFORE any config is read. The config was asked for by its name alone, and a repository whose content somebody
+    else writes can bring config/cserver: where the home had none yet, that one became the server's - its settings
+    and, beside them, the file of the session secret (2026-12-15).
+
+    - The home's own repository has it: that one is read (the config category gives it whenever several
+      repositories carry the name). One line names every other repository that carries one: not used.
+    - No repository has one: it is made in the home's own repository.
+    - The home's own repository has none and another one holds one: the server does not start. An empty new config
+      in the place of settings that exist would drop what they protect - hide_repos, a required sign-in, the API
+      keys - without a word, and taking the other one would be starting from a stranger's. The message says the
+      two ways on.
+
+    Returns the lines said (for a test); an engine core from before `own_artifact` has no say.
+    """
+    from cmeta.core import CMeta
+    core = CMeta(debug=cm_debug)
+    own = getattr(core, 'own_artifact', None)
+    if own is None:
+        return []
+
+    category = 'config,cc6bfe174be847ed'
+    r = own(category, 'cserver', create=False)
+
+    if r['return'] == 16:
+        others = r.get('look_alikes') or []
+        if others:
+            where = '; '.join('"%s" (%s)' % (d['repo'], d['path']) for d in others)
+            cmeta_catch({'return': 1, 'error':
+                         'this home has no config "cserver" of its own, and another repository holds one: %s. The settings of a '
+                         'server are this machine\'s and are read from the home\'s own repository alone. If that config is yours, '
+                         'copy it there: cx config copy "%s:cserver" local:cserver - else make an empty one: cx config set '
+                         'local:cserver --meta.own=yes - and look at the other one: it is an accident or an attack. The server '
+                         'does not start until then' % (where, others[0]['repo'])})
+        r = own(category, 'cserver')
+
+    if r['return'] > 0:
+        cmeta_catch(r)
+
+    lines = ['cMeta warning: cserver: the repository "%s" holds a config named cserver (%s): it is NOT used - the settings of '
+             'this server are the config of the home\'s own repository (%s). Such a config is an accident or an attack: look '
+             'at it, then remove it' % (d['repo'], d['path'], r.get('path', '')) for d in r.get('look_alikes') or []]
+    for line in lines:
+        print(line)
+
+    return lines
+
+
+_own_config()
+
+
 def _session_secret():
     """
     The key that signs the session cookie. A fixed, published default would let anyone forge a session on any
@@ -238,6 +291,16 @@ async def _resolve_cfg_paths():
 #                                                                     # ... or from a file of a secret artifact,
 #                                                                     # found at startup on whichever machine
 #
+# That file may be SEALED FOR KEYS (2026-12-15), so that no copy of it - a backup, a synced repository - holds the
+# password in clear: cx protection encode <file> <sealed file> --for=<this machine's key> --for+=<my team's key>,
+# where this machine's key is a person's key kept here without a passphrase (cx protection.key person <alias>
+# --no_passphrase, in a repository that is copied nowhere). The server knows such a file by what it starts with
+# (CMLOCK1), whatever its name, and opens it by itself in its own process at each mail (cx protection open
+# --unattended): nothing is asked, and the password is never in the environment, a log, a page or a file. What does
+# not open is said on the login page with the reason and the keys the file is sealed for. A plain file is read as
+# before. The file is read at each mail, so a renewed one - plain or sealed - is used by the next code, without a
+# restart; its path is found once, at startup.
+#
 # Port 465 means TLS from the start, any other port STARTTLS (login_smtp_starttls=no turns it off). The login page
 # then shows the masked address, a "Send a code" button and the code field; a code is six digits, one per minute
 # per address, five tries, kept hashed with its expiry in `login-codes.json` of the cserver config artifact (the
@@ -382,6 +445,49 @@ def _codes_write(codes):
     os.replace(tmp, path)
 
 
+# What a file sealed FOR keys starts with (the category protection: LOCK_MAGIC; cx protection encode --for). A
+# password file is known as sealed by what it says of itself, not by its name.
+SEALED_FOR_KEYS = b'CMLOCK1\n'
+
+
+def _password_of_file(path):
+    """The SMTP password from the file login_smtp_password_file names, read at each mail: a renewed file is used by
+    the next code, without a restart.
+
+    A plain file gives its text, as before. A file sealed FOR keys (it starts with CMLOCK1) is opened by the engine
+    in THIS process, by itself (cx protection open --unattended): with a person's key of this cMeta home whose
+    private half is kept without a passphrase and that the file was sealed for. Nothing is asked - a server has no
+    console - and nothing is written. The password lives in the memory of this call alone: never in the environment
+    (the workers and every program the server starts inherit that), a log, a page or a file. What does not open
+    raises with the reason - the file, that it is sealed, for which keys, that no key of this machine opens it,
+    the command that lists the keys - and never with anything of the content."""
+    with open(path, 'rb') as f:
+        sealed = f.read(len(SEALED_FOR_KEYS)) == SEALED_FOR_KEYS
+
+    if not sealed:
+        with open(path, encoding='utf-8') as f:
+            return f.read().strip()
+
+    # a plain CMeta of this process (as _session_secret takes one): the workers of `cm` are other processes, and
+    # what the engine opens must stay in this one
+    from cmeta.core import CMeta
+
+    got = {}                                         # the content is put here by the engine, never into its answer
+    try:
+        r = CMeta(debug=cm_debug).access({'category': 'protection,f879b85c86694178', 'command': 'open', 'arg1': path,
+                                          'unattended': True, 'into': got, 'con': False})
+        if r.get('return', 1) > 0 or not isinstance(got.get('content'), bytes):
+            raise RuntimeError('login_smtp_password_file %s is sealed for keys and this server does not open it by itself: %s'
+                               % (path, r.get('error') or 'the engine handed nothing over'))
+        try:
+            return got['content'].decode('utf-8').strip()
+        except UnicodeDecodeError:                   # (the exception itself names a byte of the content: not passed on)
+            raise RuntimeError('login_smtp_password_file %s is sealed for keys and opens, but what it holds is not text '
+                               '(UTF-8): a password is expected' % path) from None
+    finally:
+        got.clear()
+
+
 def _send_code(email, asked_from='', mfa=False):
     """Makes a six-digit code for the address, keeps its hash with the expiry, sends it; one per minute. The mail
     names the machine and the address that asked; with MFA it says that the password was typed right.
@@ -398,8 +504,7 @@ def _send_code(email, asked_from='', mfa=False):
         path = _cfg_path('login_smtp_password_file')
         if '{{{' in path:
             raise RuntimeError('login_smtp_password_file %s was not found when the server started' % path)
-        with open(path, encoding='utf-8') as f:
-            password = f.read().strip()
+        password = _password_of_file(path)
 
     codes = _codes_read()
     entry = codes.get(email) or {}
@@ -554,7 +659,7 @@ def _own_connection(request):
 
 def _local_hosts():
     """The names this server is reached by from its own machine besides localhost: local_hosts of the cserver config
-    ("fgg-thinkpad-p14s-gen-7,laptop.tail1234.ts.net"), written by its owner - a page under another name (DNS
+    ("my-laptop,laptop.tail1234.ts.net"), written by its owner - a page under another name (DNS
     rebinding) never counts."""
     v = cfg.get('local_hosts')
     items = v if isinstance(v, (list, tuple)) else str(v or '').split(',')
@@ -602,20 +707,43 @@ def _own_call(request):
     A POST, or any method but GET and HEAD, as _same_origin says: no browser said it came from a page of another
     site (a request without a browser's headers - the CLI, curl, a script - did not come from a page at all).
 
-    A GET or a HEAD only when it is shown to be the page's own: the browser says so (Sec-Fetch-Site: same-origin),
-    or - where a browser sends no such header, on a plain-http server reached by a name of the network - the
-    Referer names this server. A link that was followed from a mail, a chat or a document, and a typed address,
-    are reads: until 0.46.0 such a link ran a page's changing action with the rights of whoever followed it (a
-    browser marks it "none", and marks nothing at all on such a plain-http server). The pages call their actions
-    by POST; a program that changes something through a page does too.
+    A GET or a HEAD only when it is a call that a SCRIPT of a page of this server made - what the page's own
+    fetch(), XMLHttpRequest or EventSource sends - and nothing else. Where the browser describes the request
+    (Sec-Fetch-Site, -Mode, -Dest: every current browser does, on https and on its own machine), each word must
+    fit: the site (same-origin), the mode (cors or same-origin: a link that was followed says navigate - with the
+    attribute download too -, a preload and a fetch with a mode of its own say no-cors), the destination (empty: a
+    picture, a frame, a style sheet, a script, a worker name theirs), and no purpose (a page fetched ahead of a
+    click: prefetch, prerender, a preview). One of the three words without the others is no browser's. Where a
+    browser sends none of them - a plain-http server reached by a name of the network - the Referer names this
+    server and the request asks neither for a page nor for a picture (Accept): a followed link asks for a page.
+    That cannot tell a script's call from the load of an element that asks for anything (Accept: */* - a script,
+    a media file, a preload); and in every browser one element sends what fetch() sends: <link rel="preload"
+    as="fetch" crossorigin>. No page of the engine writes such elements from a text it shows.
+
+    A link that was followed from a mail, a chat or a document, and a typed address, are reads: until 0.46.0 such
+    a link ran a page's changing action with the rights of whoever followed it (a browser marks it "none", and
+    marks nothing at all on such a plain-http server). Until 0.48.1 every GET that the browser called same-origin
+    was the page's own - a link of this server that somebody followed on one of its pages, and a picture: a text
+    that a page shows (the README of a repository that somebody else wrote) with a picture whose address is a
+    changing address of this server ran that change as whoever opened the text. The pages call their actions by
+    POST; a program that changes something through a page does too.
     """
     if request.method not in ('GET', 'HEAD'):
         return _same_origin(request)
 
-    said = request.headers.get('sec-fetch-site', '').strip().lower()
-    if said:
-        return said == 'same-origin'
+    ahead = ' '.join(request.headers.get(name, '') for name in ('sec-purpose', 'purpose', 'x-purpose', 'x-moz')).lower()
+    if 'prefetch' in ahead or 'prerender' in ahead or 'preview' in ahead:
+        return False
 
+    site = request.headers.get('sec-fetch-site', '').strip().lower()
+    mode = request.headers.get('sec-fetch-mode', '').strip().lower()
+    dest = request.headers.get('sec-fetch-dest', '').strip().lower()
+    if site or mode or dest:
+        return site == 'same-origin' and mode in ('cors', 'same-origin') and dest == 'empty'
+
+    accept = request.headers.get('accept', '').lower()
+    if 'text/html' in accept or 'image/' in accept:
+        return False
     host = request.headers.get('host', '').strip().lower()
     try:
         return bool(host) and urllib.parse.urlsplit(request.headers.get('referer', '').strip().lower()).netloc == host
@@ -1439,6 +1567,12 @@ async def task_files(
             full_file_path = full_file_path_to_index
 
     if not os.path.isfile(full_file_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+
+    # A file reached through a link that leaves the repository of the page is another place's file: not served (an
+    # engine core from before that wall - a server not restarted since its upgrade - has no say)
+    stays = getattr(cm.repos, 'stays_in_repo', None)
+    if stays is not None and not stays(full_file_path, artifact.get('cmeta_ref_parts')):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
 
     # Determine media type

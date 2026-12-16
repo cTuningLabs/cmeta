@@ -824,7 +824,8 @@ def test_the_desc_files_are_kept_in_the_cache_artifact(cm, tmp_path):
     assert r['return'] == 0 and len(r['artifacts']) == 1, r
     assert r['artifacts'][0]['cmeta']['generator']['method'] == 'script'     # made by the page, not by a person
     cache_dir = r['artifacts'][0]['path']
-    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.pickle'))
+    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.json'))       # plain data: nothing of it is run
+    assert not os.path.exists(os.path.join(cache_dir, 'desc_index.pickle'))
 
     cm2 = CMeta(home=str(tmp_path))                  # another server process: the _desc files come from the cache
     assert aliases(search(cm2, q='zebra', cats='log')) == ['cached-one']
@@ -840,7 +841,7 @@ def test_the_desc_files_are_kept_in_the_cache_artifact(cm, tmp_path):
     assert r['return'] == 0 and not os.path.isdir(cache_dir), r
     cm3 = CMeta(home=str(tmp_path))                  # removed: the next process reads everything and makes it again
     assert aliases(search(cm3, q='giraffe', cats='log')) == ['cached-one']
-    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.pickle'))
+    assert os.path.isfile(os.path.join(cache_dir, 'desc_index.json'))
 
 
 def test_open_a_folder_only_from_this_machine_and_from_a_page_of_this_server(cm):
@@ -1024,15 +1025,15 @@ def set_config(cm, **meta):
 
 
 def test_unticked_repositories_apply_whenever_the_address_names_none(cm):
-    set_config(cm, browse_untick_repos='fgg-arc,old-*')
+    set_config(cm, browse_untick_repos='my-archive,old-*')
     for query in ({}, {'cats': 'log', 'sort': 'created'}, {'view': 'graph'}):
         c = page_config(web(cm, **query))
-        assert c['state']['repos'] == '-fgg-arc,-old-*' and c['untick'] == {'repos': ['fgg-arc', 'old-*']}, query
+        assert c['state']['repos'] == '-my-archive,-old-*' and c['untick'] == {'repos': ['my-archive', 'old-*']}, query
     assert page_config(web(cm, repos='*'))['state']['repos'] == '*'                # the address asks for all
     assert page_config(web(cm, repos='local'))['state']['repos'] == 'local'
     # a bare page with the server's own repositories: those, then the ones left out
     set_config(cm, browse_default_repos='local')
-    assert page_config(web(cm))['state']['repos'] == 'local,-fgg-arc,-old-*'
+    assert page_config(web(cm))['state']['repos'] == 'local,-my-archive,-old-*'
 
 
 def test_a_category_declares_its_order_and_the_server_may_change_it(cm):
@@ -1048,7 +1049,7 @@ def test_a_category_declares_its_order_and_the_server_may_change_it(cm):
     assert aliases(search(cm, cats='my.items', sort='created', dir='asc')) == ['c-old', 'b-mid', 'a-new']
     assert search(cm, cats='log')['sort'] == 'alias'                              # a category without one: by name
     assert search(cm, cats='my.items,log')['sort'] == 'alias'                     # two that differ: the default
-    set_config(cm, browse_category_sort='my.items: alias; fgg.task, work: created,updated')
+    set_config(cm, browse_category_sort='my.items: alias; example.task, work: created,updated')
     out = search(cm, cats='my.items')
     assert out['sort'] == 'alias' and aliases(out) == ['a-new', 'b-mid', 'c-old']
     # dated names (work items: 20261103.something): "-alias" lists them from the end, the latest date first
@@ -1086,12 +1087,12 @@ def test_category_sorts_of_the_config():
         os.path.dirname(os.path.abspath(cmeta_module.__file__)), 'internal-repo', 'category', 'cserver.browse', 'api', 'v1.py'))
     v1 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(v1)
-    assert v1._category_sorts('work,note,fgg.task: created,updated; log: alias') == {
-        'work': ['created', 'updated'], 'note': ['created', 'updated'], 'fgg.task': ['created', 'updated'], 'log': ['alias']}
+    assert v1._category_sorts('work,note,example.task: created,updated; log: alias') == {
+        'work': ['created', 'updated'], 'note': ['created', 'updated'], 'example.task': ['created', 'updated'], 'log': ['alias']}
     # set from the command line, a dotted category comes as nested dicts
-    assert v1._category_sorts({'work': 'created', 'fgg': {'task': 'created,updated'}, 'x': 'nonsense'}) == {
-        'work': ['created'], 'fgg.task': ['created', 'updated']}
-    assert v1._picked('fgg-arc', 'u1', ['-fgg-arc']) is False and v1._picked('local', 'u2', ['-fgg-arc']) is True
+    assert v1._category_sorts({'work': 'created', 'example': {'task': 'created,updated'}, 'x': 'nonsense'}) == {
+        'work': ['created'], 'example.task': ['created', 'updated']}
+    assert v1._picked('my-archive', 'u1', ['-my-archive']) is False and v1._picked('local', 'u2', ['-my-archive']) is True
     assert v1._picked('local', 'u2', ['-*']) is False and v1._picked('local', 'u2', ['*']) is True
 
 
