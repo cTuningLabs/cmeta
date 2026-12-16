@@ -289,6 +289,34 @@ def _shown(
     return text if len(text) <= NAME_SHOWN else text[:NAME_SHOWN] + '...'
 
 
+def _index_warning(
+    *lines,  # The first line of the warning (after its prefix), then the lines that list what it names.
+    blank = False,  # An empty line before it (it ends a bar of --verbose that stands on the line).
+):
+    """
+        A warning of a run of the index that is said whatever the console: on the standard output with the prefix
+        "cMeta warning: ", written at once, in one write.
+
+        A worker process of a server runs the index too, and its standard output is a pipe or a log, never a
+        terminal: a plain print stayed in the worker's buffer until the worker ended, so a server's log got the
+        lines late and a reader of the last line of an answer on that pipe got them there. A line that cannot be
+        written - a closed pipe, an output that went away - is dropped and never stops the index; a character
+        the output cannot encode is written as an escape (\\u0444).
+    """
+    text = ('\n' if blank else '') + 'cMeta warning: ' + '\n'.join(lines)
+
+    try:
+        print (text, flush=True)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, 'encoding', None) or 'ascii'
+        try:
+            print (text.encode(encoding, 'backslashreplace').decode(encoding, 'replace'), flush=True)
+        except (OSError, ValueError):
+            pass
+    except (OSError, ValueError):
+        pass
+
+
 class _IndexProgress:
     """
         The progress of one run of the index (`Repos._index`): the lines and the bars that --verbose shows.
@@ -3439,7 +3467,7 @@ class Repos:
             repo_uids_to_use.append(uid.lower())
 
             if lowercase_alias in index_repos[self.KEY_INDEX_LOWERCASE_ALIASES]:
-                print (f'      Warning: repo "{alias}" is already in index!')
+                _index_warning(f'repo "{alias}" is already in index!')
 
                 if uid is not None and uid in index_repos[self.KEY_INDEX_LOWERCASE_ALIASES][lowercase_alias]:
                     return {'return':1, 'error': f'ambiguity - repo "{alias}" with the same UID "{uid}" alredy exists in the index - please fix it!'}
@@ -3692,9 +3720,9 @@ class Repos:
                         if uid is not None and uid in index_categories[self.KEY_INDEX_UIDS]:
                             # The same category UID in two repositories: the first copy stays in the index, this one is skipped
                             xpath = index_categories[self.KEY_INDEX_UIDS][uid]['path']
-                            print (f'      Warning: category "{alias}" with the same UID "{uid}" is already in the index - keeping the first copy and skipping this one:')
-                            print (f'               * kept:    {xpath}')
-                            print (f'               * skipped: {category_path}')
+                            _index_warning(f'category "{alias}" with the same UID "{uid}" is already in the index - keeping the first copy and skipping this one:',
+                                           f'  * kept:    {xpath}',
+                                           f'  * skipped: {category_path}')
                             self.logger.warning(f'duplicate category UID "{uid}": kept "{xpath}", skipped "{category_path}"')
 
                             # The copy that is skipped is kept beside the records, under a key of its own that no
@@ -3721,7 +3749,7 @@ class Repos:
                             continue
 
                         if alias is not None and lowercase_alias in index_categories[self.KEY_INDEX_LOWERCASE_ALIASES]:
-                            print (f'      Warning: category "{alias}" already exists in the index!')
+                            _index_warning(f'category "{alias}" already exists in the index!')
 
                         category_entry = {'category':category, 'meta':category_meta}
 
@@ -3749,11 +3777,12 @@ class Repos:
                             index_categories[self.KEY_INDEX_LOWERCASE_ALIASES][lowercase_alias] = uids
 
                             if len(uids)>1:
-                                print (f'      Warning: AMBIGUITY for category "{alias}": more than 1 UID found in paths:')
+                                ambiguity = [f'AMBIGUITY for category "{alias}": more than 1 UID found in paths:']
                                 for uid in uids:
                                      if uid in index_categories[self.KEY_INDEX_UIDS]:
-                                         print ('               * ' + index_categories[self.KEY_INDEX_UIDS][uid]['path'])
-                                print ('               * ' + category_path)
+                                         ambiguity.append('  * ' + index_categories[self.KEY_INDEX_UIDS][uid]['path'])
+                                ambiguity.append('  * ' + category_path)
+                                _index_warning(*ambiguity)
                                 if con:
                                     # A pause for the person at the terminal; with nobody there (a detached
                                     # job, a pipe at its end) the index goes on instead of ending in EOFError
@@ -4505,8 +4534,7 @@ class Repos:
                     if index_artifacts is None:
                         # A meta without a category (or with one that does not parse) is not an artifact of this category
                         if 'category' not in artifact_meta:
-                            print ('', flush=True)
-                            print (f"           Warning: {artifact} doesn't have 'category' key in {path_to_artifact}")
+                            _index_warning(f"{artifact} doesn't have 'category' key in {path_to_artifact}", blank=True)
                             self.logger.error (f"           Warning: {artifact} doesn't have proper 'category' key in {path_to_artifact}")
                             continue
 
@@ -4517,8 +4545,7 @@ class Repos:
 
                         # The category's UID decides; a category named without its UID is not read as this one
                         if cmeta_category_name_parts.get('uid') is None:
-                            print ('', flush=True)
-                            print (f"           Warning: {artifact} has no category UID in its 'category' key in {path_to_artifact}")
+                            _index_warning(f"{artifact} has no category UID in its 'category' key in {path_to_artifact}", blank=True)
                             self.logger.error (f"           Warning: {artifact} has no category UID in its 'category' key in {path_to_artifact}")
                             continue
 
@@ -4529,8 +4556,7 @@ class Repos:
                             continue
 
                     if 'artifact' not in artifact_meta:
-                        print ('', flush=True)
-                        print (f"           Warning: {artifact} doesn't have 'artifact' key in {path_to_artifact}")
+                        _index_warning(f"{artifact} doesn't have 'artifact' key in {path_to_artifact}", blank=True)
                         self.logger.error (f"           Warning: {artifact} doesn't have proper 'artifact' key in {path_to_artifact}")
 
                         # TBD - better handling?
@@ -4544,8 +4570,7 @@ class Repos:
 
                     uid = cmeta_name_parts.get('uid')
                     if uid is None or not utils.names.is_valid_cmeta_uid(uid):
-                        print ('', flush=True)
-                        print (f"           Warning: {artifact} doesn't have proper {uid}")
+                        _index_warning(f"{artifact} doesn't have proper {uid}", blank=True)
                         self.logger.error (f"           Warning: {artifact} doesn't have proper {uid}")
 
                         # TBD - better handling?
@@ -4615,8 +4640,7 @@ class Repos:
                                 name_uids.append(uid)
 
                             if len(name_uids)>1:
-                                print ('', flush=True)
-                                print (f'      Warning: Conflict for {category_alias}:{alias} - multiple UIDs: "{name_uids} ..."')
+                                _index_warning(f'Conflict for {category_alias}:{alias} - multiple UIDs: "{name_uids} ..."', blank=True)
 
                 tt3 = time.perf_counter()
 

@@ -3,6 +3,16 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.48.1.1)
+- **The index warnings of a worker reach its log at once, with their prefix.** The warnings that a run of the index
+  says whatever the console - a category alias in two spellings, two categories of one UID, a repository alias
+  already in the index, an artifact without its name or its category, two UIDs under one artifact alias - were
+  plain prints without the `cMeta warning:` prefix. A worker process of a server runs the index too, and its
+  standard output is a pipe or a log, never a terminal: the lines stayed in the worker's buffer until the worker
+  ended, so a server's log got them late and a reader of the last line of an answer on that pipe got them there.
+  Now each is one `cMeta warning:` line - the folders it lists below it - written at once, in one write; a line that
+  cannot be written never stops the index. `repos.py` (`_index_warning`); a test plugs two look-alike categories
+  and an artifact without its name through a worker whose standard output is a pipe
+  (`test_core_async_workers.py`).
 - **A registered repository keeps the name it was registered with.** A repository says its own name - `artifact:
   <alias>,<UID>` in its `_cmr.yaml` - and that file is content of the repository: whoever may push the repository
   writes it. `repos.json` kept the folder alone, and every run of the index - also one for another repository -
