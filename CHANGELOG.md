@@ -2,6 +2,31 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## DEV VERSION (0.49.0.1)
+- **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
+  The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that
+  a restart keeps every browser signed in. When that key could not be kept - the config could not be read at the
+  moment of the start (a busy home), the file cannot be read or written, or is empty - the server took a random key
+  for that start without a word: every browser was asked for the password again, and again after the next
+  restart, and nothing said why. Such a start now says it in one `cMeta warning:` line on the standard output -
+  what it means for whoever signs in, the reason, what to do. A start with a kept key, a key pinned by
+  `CSERVER_SESSION_SECRET` or `--param.session_secret=random` says nothing, and the key each case gets is the
+  one it got before. **`session_renew_days`**, a new key of the config `cserver`, off by default: the tick "Keep
+  me signed in for 7 days" counts from the sign-in, so a browser that is used every day is asked again on the
+  eighth; with `cx config set cserver --meta.session_renew_days=30` each use of a sign-in made with the tick - a
+  request that its cookie opens the gate for - moves its end to a week after that use (to within an hour: the
+  cookie is not sent again at every request), and never past 30 days after the sign-in itself. Then the password
+  is asked again whatever the use, and with `login_mfa` the code after it: the days are what keeps the second
+  step from being given once and never again, and a copied cookie from being good for ever. Never prolonged: a
+  sign-in without the tick (12 hours), one by a code alone (`login_days`), one that ran out, one made before the
+  key was set. The key never shortens a sign-in (days not above the tick's own change nothing); a value that
+  prolongs nothing - a text, a negative number, too few days - is said in one line at the start, and the server
+  starts with sign-ins as without the key. With the key in force the tick says "for 7 days after the last use,
+  30 days at most". Without the key nothing changes: the session cookie holds the same keys, the pages and the
+  answers are the same. `app/cserver/src/app.py` (`_session_secret`, `_session_key_not_kept`, `_renew_seconds`,
+  `_renewable`, `_renew`, `_keep_text`), its `_desc.yaml`, `docs/using-cmeta.md`; tests:
+  `test_cserver_signin_kept.py`.
+
 ## 0.49.0
 - **The index warnings of a worker reach its log at once, with their prefix.** The warnings that a run of the index
   says whatever the console - a category alias in two spellings, two categories of one UID, a repository alias

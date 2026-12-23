@@ -1492,6 +1492,40 @@ config:
 | `CSERVER_SESSION_SECRET` | the file `session-secret` of the config artifact | The key that signs the session cookie. Left unset, the server makes one at its first start and keeps it in the folder of its config artifact (owner-only), so restarts and upgrades keep every browser signed in; set it to pin your own, or when several servers must share one. `random` makes a new key at each start and keeps nothing (a test or a throwaway server): every restart, and every reload of `--reload`, signs every browser out. |
 | `CSERVER_SESSION_MAX_AGE` | `604800` (a week) | How long a password login keeps a browser signed in, in seconds, with the tick "Keep me signed in" of the login page (ticked by default; unticked, 12 hours). |
 
+A start that was asked for no key and can keep none says so in one
+`cMeta warning:` line: every browser that was signed in has to sign in again
+now, and again after the next restart, because - the reason follows, with what
+to do - the config could not be read at that moment (a busy home), or the file
+`session-secret` cannot be read, cannot be written, or is empty. A start with a
+kept key, a pinned one or `random` says nothing.
+
+**A sign-in prolonged by use.** The tick's week counts from the sign-in, and no
+use prolongs it: a browser that is used every day is asked again on the eighth.
+With `session_renew_days` in the config, a sign-in made with the tick ends a
+week after its *last* use instead, and that many days after the sign-in itself
+at the latest:
+
+```bash
+cx config set cserver --meta.session_renew_days=30    # then restart the server
+```
+
+| Key | Default | What it does |
+|---|---|---|
+| `session_renew_days` | `0` (off) | A whole number of days. Each use of a sign-in made with the tick - a request that its cookie opens the door for - moves its end to a week (`CSERVER_SESSION_MAX_AGE`) after that use, to within an hour, and never past this many days after the sign-in itself. `0` or no key: the week counts from the sign-in, as before. |
+
+The days are a limit that no use moves: when they are over the password is
+asked again, and with `login_mfa` the code after it - so the second step cannot
+be given once and never again, and a cookie that somebody copied is not good
+for ever. Choose them with that in mind. Never prolonged: a sign-in without the
+tick (12 hours), one by a code alone (`login_days`), one that ran out, and one
+made before the key was set - its cookie does not say when it was made, so the
+next sign-in is the first that is prolonged. The key never shortens a sign-in:
+days that are not above the tick's own change nothing. A value that prolongs
+nothing - a text, a negative number, days not above the tick's - is said in one
+`cMeta warning:` line at the start; the server starts all the same and sign-ins
+last as without the key. With the key in force the tick of the login page says
+it: "Keep me signed in for 7 days after the last use, 30 days at most".
+
 What this is and is not. It is a door with a lock: one shared secret, no
 accounts, no password reset, and a naive per-address delay after repeated wrong
 answers. It keeps port scanners and curious passers-by out of a server that
