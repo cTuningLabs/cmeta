@@ -29,6 +29,7 @@ See the cMeta COPYRIGHT and LICENSE files in the project root for details.
 """
 
 import importlib.util
+import json
 import pathlib
 import re
 import shlex
@@ -316,3 +317,105 @@ def test_unprotect_asks_on_a_note_alone(tmp_path):
     assert u['rc'] != 0 and 'cx protection protect r-team' in u['error'], 'a note alone asked nothing of unprotect: %s' % u['tail'][-400:]
     assert hand_of(u['error'])[1] == ['written-back-'], u['error'][-400:]
     assert note(home) == 'NOTE list' and not (team / LIST_FILE).exists()
+
+
+# ------------------------------------------------------------------ what a refusal and `status` say, word for word
+
+# protect, in one process, on a machine whose memory takes no write of the note (the config artifact of the pins):
+# the note cannot be turned into one that names no list
+NOTE_STAYS = '''
+import sys
+from cmeta import CMeta
+from cmeta import protected as pr
+cm = CMeta()
+pr.home_of(cm)
+real, tried = pr.keep_machine_note, []
+
+
+def not_kept(cm_, name, mark):
+    tried.append(mark)
+    return False if mark == pr.NOTE_NO_LIST else real(cm_, name, mark)
+
+
+pr.keep_machine_note = not_kept
+r = cm.access({'category': 'protection', 'command': 'protect', 'arg1': sys.argv[1], 'unattended': True, 'con': False})
+sys.stdout.write('STAYS %d %d %s' % (r.get('return', -1), tried.count(pr.NOTE_NO_LIST), 'could not be changed' in str(r.get('error') or '')))
+'''
+
+
+def raw_memory(home):
+    """The lines of the machine's memory as its file holds them (the engine reads none of them while one is damaged)."""
+    return json.loads((pathlib.Path(A.pins_path(home)) / 'data.json').read_text(encoding = 'utf-8'))
+
+
+def test_protect_prints_no_command_either_where_the_remembered_key_alone_refuses(tmp_path):
+    home, team, people = make(tmp_path)
+    assert home.cx('repo', 'unplug', 'r-team', '-q')[0] == 0
+    here = tmp_path / 'elsewhere' / 'r-team'              # the owner moved the folder: the key is remembered, the folder is not
+    here.parent.mkdir()
+    shutil.move(str(team), str(here))
+    assert home.cx('repo', 'plug', str(here), '-q')[0] == 0
+    (here / LIST_FILE).unlink()                           # somebody who writes the folder and holds no key
+    before = files_of(here)
+    a = asked(home, 'protection', 'protect', 'r-team', '--unattended')
+    assert a['rc'] != 0 and '--take_clear' in a['error'] and files_of(here) == before, a
+    assert 'cx config set' not in a['error'], 'a command for a hand that names no line: %s' % a['error'][-300:]
+
+
+def test_status_names_the_line_that_cannot_be_read(tmp_path):
+    home, team, people = make(tmp_path)
+    name = pr.KNOWN_AT + R.note_name(home)
+    assert line(home, name, 'no-uid')['parts'] == 3       # a hand cut the line (its UID)
+    rc, a, out = home.answer('protection', 'status', 'r-team')
+    assert (a.get('status') or {}).get('memory_not_read') is True, out[-600:]
+    assert name in out, 'status says that the memory cannot be read and does not name the line: %s' % out[-600:]
+
+
+def test_status_prints_the_sentence_of_a_note_that_is_used_up_and_not_the_one_of_before(tmp_path):
+    home, team, people = make(tmp_path)
+    unprotect(home)                                       # a round trip begins
+    first = home.answer('protection', 'status', 'r-team')[2]
+    assert 'asks nothing' in first and 'note used up' not in first, first[-600:]
+    artifact_line(team, 'r-team', FRESH_UID)              # somebody who writes the folder and holds no key
+    assert routine(home)['rc'] != 0
+    artifact_line(team, 'r-team', TEAM_UID)
+    then = home.answer('protection', 'status', 'r-team')[2]
+    assert 'note used up' in then and '--take_clear' in then, then[-600:]
+    assert 'asks nothing' not in then, 'status says of a note that a refused protect used up that the next protect asks nothing'
+
+
+def test_with_two_damaged_lines_each_folder_names_its_own_and_its_command_empties_no_other(tmp_path):
+    home, team, people = make(tmp_path)
+    add_other(home, tmp_path)                             # another sealed-only repository of the machine
+    mine, theirs = pr.KNOWN_AT + R.note_name(home), pr.KNOWN_AT + R.note_name(home, 'r-other')
+    line(home, mine, 'set', 'a word')                     # a hand wrote into both lines
+    line(home, theirs, 'set', 'another word')
+    assert raw_memory(home)[mine] == 'a word' and raw_memory(home)[theirs] == 'another word'
+    commands = {}
+    for repo, own, other in (('r-team', mine, theirs), ('r-other', theirs, mine)):
+        for command in ('protect', 'unprotect'):
+            a = asked(home, 'protection', command, repo, '--unattended')
+            assert a['rc'] != 0 and own in a['error'], (repo, command, a['error'][-400:])
+            assert other not in a['error'], 'the refusal of one folder names the line of ANOTHER (%s %s)' % (command, repo)
+            commands[repo, command] = hand_of(a['error'])
+        out = home.answer('protection', 'status', repo)[2]
+        assert own in out and other not in out, (repo, out[-600:])
+    words, kinds = commands['r-team', 'protect']
+    assert words and kinds == ['sealed-only-at-'] and sum(1 for w in words if w.startswith('--meta.')) == 1, words
+    assert home.cx(*words[1:])[0] == 0
+    after = raw_memory(home)
+    assert not after.get(mine) and after.get(theirs) == 'another word', 'the command of one folder emptied the line of another'
+    assert routine(home)['rc'] == 0                       # this folder goes on (the key is remembered: sealed-only as it was)
+    assert routine(home, 'r-other')['rc'] != 0            # ... the other one is stopped until a hand empties ITS line
+
+
+def test_a_note_that_cannot_be_turned_into_one_that_names_no_list_stops_protect(tmp_path):
+    home, team, people = make(tmp_path)
+    unprotect(home)                                       # a round trip begins: the note names the list of this folder
+    A.write(team / PLANT, PLANTED)
+    before = files_of(team)
+    out = home.run(['-c', NOTE_STAYS, 'r-team'])[1]
+    assert 'STAYS ' in out, out[-400:]
+    rc, tried, said = out[out.index('STAYS ') + 6:].split()[:3]
+    assert int(rc) > 0 and int(tried) == 1 and said == 'True', 'the note could not be used up, and protect went on: %s' % out[-300:]
+    assert files_of(team) == before and note(home) == 'NOTE list'
