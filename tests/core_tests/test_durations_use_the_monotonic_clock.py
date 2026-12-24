@@ -27,6 +27,7 @@ ALLOWED = (
     ('utils/files.py', 'time.time() - mtime'),                   # the time the file system gave a lock file
     ('internal-repo/app/cserver/src/app.py', 'return time.time() > float(written or 0) + plus'),   # a login's end, a code's expiry: written in the cookie or the codes file, read by another worker
     ('internal-repo/app/cserver/src/app.py', 'return time.time() + float(seconds)'),               # the time written down for that
+    ('protected.py', 'age = time.time() - int(at)'),              # a machine's note of an unprotect: the time written in it, read by a later process
     ('internal-repo/category/cserver.browse/api/files_index.py', 'time.time() - os.path.getmtime(p) > LOCK_STALE'),   # the file index's build lock: the time the file system gave it (its builder touches it), read by another process
 )
 
@@ -45,7 +46,7 @@ def wall_clock_arithmetic():
     """(file, line number, source line) of every subtraction, addition or comparison with the wall clock."""
     found = {}
     for path in sorted(PACKAGE.rglob('*.py')):
-        if 'tests' in path.parts:
+        if 'tests' in path.relative_to(PACKAGE).parts:
             continue
         source = path.read_text(encoding='utf-8', errors='replace')
         try:

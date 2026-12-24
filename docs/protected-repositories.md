@@ -1,0 +1,180 @@
+# Protected repositories
+
+[Protected files and keys](protection.md) seals one file at a time. A **protected repository** is the next step: the
+files of all its artifacts are sealed at rest with a key of the repository's own, and the engine opens them in
+memory for a call that holds the key. Without the key the repository is hidden: not found, listed, searched or read.
+A copy of its folder - a clone, a backup, a synced folder - is unreadable bytes with readable names.
+
+This page is the workflow: protect a repository, read it, let a program write plain files into it, add readers, and
+what a machine keeps by itself so that somebody who can write the folder and holds no key cannot weaken it.
+
+New in the development version (0.49.0.1). It needs libsodium ([protection.md](protection.md), section 1); without
+it cMeta works as before and protected repositories stay locked.
+
+---
+
+## 1. Protect a repository
+
+```bash
+cx protection.key person my-key                     # once per machine: your own key (protection.md, section 2)
+cx protection protect people --for=my-key           # the repository "people", for the holders of that key
+cx protection status people                         # what is there: counts only, no key needed
+```
+
+- Every file of its artifacts becomes `<file>.fpk`, sealed with the repository key and bound to its place in the
+  repository: a sealed file moved to another place does not open.
+- What stays readable: `_cmr.yaml`; of every `_cmeta` the alias, the UID, the category, the tags and the times (the
+  index finds artifacts without a key); the names of folders and files; the category definitions (`category/`).
+  So name an artifact by something that may be read - a UID rather than a person's address.
+- The repository key is in `_cmr.protected.fpk`, sealed **for** the readers named with `--for` (one more with each
+  `--for+=<key>`): a person's, a team's or a machine's key of `protection.key`. Nothing secret is needed for the
+  first `protect`. The block `protected:` of `_cmr.yaml` says that the repository is protected.
+- Later, `cx protection protect people` seals what was written in clear since. Done twice, it does nothing.
+- Code is never loaded from a sealed file: keep Python files in a repository that is not protected (`status`
+  counts the sealed ones as `code sealed`).
+
+## 2. Read it
+
+- **Locked = hidden.** A call that does not hold the key does not find, list, search or read anything of the
+  repository - whatever the page or the script does.
+- **On your own machine**, a command line opens what a key of this machine that needs no passphrase opens, when
+  you ask for it:
+
+  ```bash
+  CMETA_PROTECTION_AUTO=yes cx person find            # Windows: set CMETA_PROTECTION_AUTO=yes
+  ```
+
+- **A program** (a site's server) hands over the keys that are open for a person with each call: the control word
+  `protection_keys` = `{<repository UID>: <key>}` of the request. The engine takes it out of the request before
+  anything else sees it - no log, no `ctx`, no error text holds it. The keys hold for that call and every call it
+  makes; a nested call may only drop keys.
+- **A page's code** reads through the engine's reader, which behaves as `os` and `builtins` do and sees the sealed
+  files under their plain names:
+
+  ```python
+  from cmeta import protected as pr
+  open = pr.open                    # this module only: builtins.open is not changed
+  ```
+
+  `isfile`, `exists`, `listdir`, `scandir`, `walk`, `glob`, `open`, `read_bytes`, `read_text`, `load`, `getmtime`,
+  `getsize` and `stat` are there. A thread that a page starts gets the keys only when the page hands them over:
+  `pr.carry(fn)`.
+- Nothing that is opened is ever written to a disk.
+- A write through the engine with the key is sealed in memory; without the key, a write beside a sealed file is
+  refused.
+
+## 3. A program that writes plain files
+
+An import, an editor or a script that knows nothing of sealing works on plain files:
+
+```bash
+cx protection unprotect people          # everything written back in clear
+#   ... the program writes its files ...
+cx protection protect people            # sealed again with the key it had, for the same readers
+```
+
+On the machine that ran `unprotect`, the same day, the `protect` that follows asks nothing. What is in the folder at
+that moment is taken as the repository: do not commit, push or sync between the two commands.
+
+## 4. Sealed-only: when who may write matters
+
+```bash
+cx protection protect people --for=my-key --sealed_only           # said the first time
+```
+
+For a repository that is the ground truth of something - who has which clearance, for example - reading is half of
+the matter. In a sealed-only repository:
+
+- no clear file of an artifact is read;
+- a sealed file counts only when the repository's **sealed list** (`_cmr.sealed.fpk`, sealed with the repository
+  key, so that only a holder of the key writes it) names its place with the hash of its sealed bytes. An older
+  sealed file put back in the place of a newer one, or a sealed file that the list does not name, is not read;
+- a clear file that waits in the folder is sealed by `protect` only with `--take_clear`, after a look at `status`:
+  it was not written by a holder of the key.
+
+## 5. What a machine keeps by itself
+
+Somebody who can write the repository's folder - a push to its git repository, a sync - and holds no key cannot
+read anything. Three small things, written by the engine itself into the config artifact `protection-pins` of the
+home's own repository (never into the protected repository), keep them from changing what the repository IS:
+
+| What | Written when | What it is for |
+|---|---|---|
+| a **pin**: the fingerprint of the repository key, under the repository's UID | this machine first opens the repository | a key file replaced by one of another key is refused and said; the repository stays locked |
+| a **note** of an unprotect, under the repository's folder | `unprotect` | the first `protect` of that folder on this machine after it, the same day, asks nothing (section 3); it serves once, however that `protect` ends |
+| the **memory** of a sealed-only repository: its key, and its folder with the repository's UID | this machine seals it sealed-only or writes it back, on what a key vouched for or on your own word (`--sealed_only`) | for that key and in that folder `protect` ends sealed-only or does nothing - whatever `_cmr.yaml` says by then |
+
+You never write these in ordinary use, and no set-up is needed. A command asks only when the folder changed in a way
+that no key vouches for. It then does nothing, says what it found, and names what to do:
+
+| What `protect` finds on a machine that remembers the repository | What it does | What you do after a look at `status` |
+|---|---|---|
+| the word `sealed_only`, or the whole block, taken out of `_cmr.yaml` | puts it back, stays sealed-only | nothing |
+| the sealed list gone, not opening, or saying "written back" with no note of this machine that counts | nothing | `protect --take_clear` |
+| the key file gone | nothing | put it back; or a new key: `protect --for=<key> --take_clear` |
+| a key file of another key, or another UID in `_cmr.yaml` (for another UID, before any key is opened) | nothing | put it back; or `protect --take_clear` when what is there belongs there |
+| the folder was given to **another** repository, one that is not to be sealed-only | nothing, and it prints the one command that empties what this machine remembers of the folder | run that command, then `protect` |
+
+`unprotect` writes nothing back in these cases either, and names `protect` - nor does it write a sealed-only
+repository back whose sealed list is gone, whatever else its folder holds. `cx protection status <repository>` says
+what this machine remembers (`remembered sealed only`, `written back here`, `note used up`) and names the lines. A line of that
+memory that a hand damaged is named by the commands, with the command that empties it.
+
+## 6. Who may open it
+
+```bash
+cx protection readers people                                 # who may open it; no key needed
+cx protection readers people --add=example-team-key          # one more reader
+cx protection readers people --remove=my-key                 # one reader less
+```
+
+- To add or take off a reader seals the one small key file again; no file of the repository is touched.
+- A team is one key, kept once per holder ([protection.md](protection.md), section 3): whoever holds it opens
+  what is sealed for the team with their own key.
+- A machine that must open by itself (`--unattended`: a server, a job at night) does not go through a team: its
+  own key, kept without a passphrase, must be a reader itself.
+- A reader that was taken off may have kept the repository key: only a new repository key shuts them out for good
+  (not there yet).
+
+## 7. What `status` says
+
+`cx protection status <repository>` counts, without a key: sealed files, files that wait in clear, a clear file
+beside a sealed one, sealed Python files. With `--open` (your passphrase is asked) or `--unattended` (a key of this
+machine that needs none) it also says the sealed files that do not open and, for a sealed-only repository, what its
+sealed list does not name or names with other bytes. It never prints a file's content or a key.
+
+## 8. Dated records
+
+Any artifact, protected or not, may keep dated records in `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml`. The folder
+names stay readable (the dates are not secret); the files are sealed with the rest.
+
+```python
+from cmeta import protected as pr
+pr.entries(artifact_path)                  # its dated entries, oldest first
+pr.records(artifact_path, '20270301')      # each record as it was known on that date
+```
+
+A request may carry the date of the run (`as_at`): it holds for that call and every call it makes, and `pr.today()`
+answers it. This part is experimental: its words may still change before the release.
+
+## 9. What it does not do
+
+- The names of artifacts, files and folders, the UIDs and the tags are not sealed.
+- On the machine that opens a repository, its content is readable by whoever controls that machine at that moment.
+- What says that a repository is protected, and sealed-only, is a block of `_cmr.yaml` - a clear file. Whoever
+  writes the folder can take it out: for a **reader** the repository is then a plain one, its sealed files open for
+  nobody and a clear file put there is read. A reader for whom that matters - a server - keeps the fact on its own
+  side, as it keeps the key's pin. The holder's `protect`, `unprotect` and `status` on a machine that remembers the
+  repository are not fooled (section 5).
+- A machine that never sealed the repository nor wrote it back remembers nothing of it: there the folder alone says
+  what the repository is. So does a machine whose `protection-pins` was removed (a file that is there and damaged
+  stops `protect` and `unprotect` instead). A folder that its owner moved, or plugged again at another path, is
+  another folder for the memory; the key of its repository is remembered still.
+- Between your `unprotect` and your `protect`, whatever is in the folder is taken as the repository.
+- Not there yet: a new repository key with everything sealed again in one command; writing into a protected
+  repository through a server's API.
+
+---
+
+The commands are those of the category [`protection`](../cmeta/internal-repo/category/protection/README.md);
+`cx protection protect --help`, `unprotect --help`, `status --help` and `readers --help` list every flag.

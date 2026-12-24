@@ -177,8 +177,10 @@ cx protection.key take example-team-key colleague-key          # their copy is d
 - The names of artifacts, their UIDs and tags are not sealed: only files are.
 - A file sealed for keys says for whom it is sealed, not who sealed it: anyone who knows a public half can seal
   a file for it.
-- Not there yet: an artifact or a repository whose files the engine seals and opens by itself, a new key for a
-  team with its files sealed again in one command, and carrying your copy of a team's key to another machine.
+- A whole repository that the engine seals and opens by itself has its own page:
+  [protected-repositories.md](protected-repositories.md).
+- Not there yet: an artifact sealed with a key of its own, a new key for a team with its files sealed again in one
+  command, and carrying your copy of a team's key to another machine.
 
 ## 9. Check a machine
 

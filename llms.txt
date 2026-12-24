@@ -75,6 +75,7 @@ Reference content repository: https://github.com/cTuningLabs/cmeta-aops
 - [cTuning.ai platform](docs/ctuning-ai.md): connecting to the hosted API
 - [Sensitivity and access](docs/sensitivity.md): labels on repositories and the scope a server passes with every call
 - [Protected files and keys](docs/protection.md): files sealed with a key, a person's and a team's keys
+- [Protected repositories](docs/protected-repositories.md): a repository sealed at rest and opened by the engine for a call that holds its key; sealed-only; what a machine keeps by itself
 - [Project status](docs/project-status.md): releases, compatibility by extension, scope
 - [Known issues](docs/known-issues.md): tracked defects and planned improvements
 

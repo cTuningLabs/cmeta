@@ -44,7 +44,7 @@ cx repo get ctuninglabs@cmeta-aops     # pull the reusable automations from GitH
 | read the guides | [docs/](docs/README.md); built for every release, with the Python API: [releases](https://cTuning.ai/project/cmeta/releases/) |
 | see what you can run today | [cMeta AOps](https://github.com/cTuningLabs/cmeta-aops): [tools](https://cTuning.ai/project/cmeta/cmeta.tools/), [tasks](https://cTuning.ai/project/cmeta/cmeta.tasks/), [programs](https://cTuning.ai/project/cmeta/cmeta.programs/), [targets](https://cTuning.ai/project/cmeta/cmeta.targets/) |
 | see what changed, and how the project is run | [CHANGELOG.md](CHANGELOG.md), [docs/project-status.md](docs/project-status.md), [known issues](docs/known-issues.md) |
-| know what is protected, and what is not | [sensitivity labels](docs/sensitivity.md), [sealed files and keys](docs/protection.md), [SECURITY.md](SECURITY.md) |
+| know what is protected, and what is not | [sensitivity labels](docs/sensitivity.md), [sealed files and keys](docs/protection.md), [protected repositories](docs/protected-repositories.md), [SECURITY.md](SECURITY.md) |
 | point an AI agent at the project | [AGENTS.md](AGENTS.md) and [llms.txt](llms.txt) |
 | see all of it on one page | [cTuning.ai/project/cmeta](https://cTuning.ai/project/cmeta) |
 

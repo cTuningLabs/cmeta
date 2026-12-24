@@ -25,6 +25,7 @@ Welcome to cMeta v0.49.0 documentation!
    guides/configuration
    guides/sensitivity
    guides/protection
+   guides/protected-repositories
    guides/ctuning-ai
    guides/history
    guides/project-status

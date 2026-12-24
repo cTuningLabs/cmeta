@@ -655,7 +655,10 @@ class Repos:
         """Restore the scope that push_scope() or suspend_scope() replaced."""
         self.pop_hidden_repos(saved[0])
         (self.clearance, self._allow_names, self._allow_patterns, self._write_scopes,
-         self._default_rank, self._label_cache, self._verdicts) = saved[1:]
+         self._default_rank, self._label_cache, self._verdicts) = saved[1:8]
+        if len(saved) > 8 and saved[8] is True:
+            from . import protected as _pr
+            _pr.suspend(False)
 
     def suspend_scope(self):
         """
@@ -668,7 +671,12 @@ class Repos:
                 tuple: what to hand back to pop_scope() to restore the scope.
         """
         saved = (self.push_hidden_repos(None), self.clearance, self._allow_names, self._allow_patterns,
-                 self._write_scopes, self._default_rank, self._label_cache, self._verdicts)
+                 self._write_scopes, self._default_rank, self._label_cache, self._verdicts, True)
+
+        # the lock of protected repositories is set aside with the scope: their NAMES may be listed for a model of
+        # every viewer; nothing of them opens without the keys of a call (cmeta/protected.py)
+        from . import protected as _pr
+        _pr.suspend(True)
 
         self.hidden_repos, self._hidden_names, self._hidden_patterns = (), frozenset(), ()
         self.clearance = None
@@ -682,8 +690,12 @@ class Repos:
 
     @property
     def scoped(self):
-        """Whether the current call has a scope that hides something: hidden repositories or a clearance."""
-        return bool(self.hidden_repos) or self.clearance is not None
+        """Whether the current call has a scope that hides something: hidden repositories, a clearance, or a
+        protected repository whose key the call does not hold (cmeta/protected.py: locked = hidden)."""
+        if self.hidden_repos or self.clearance is not None:
+            return True
+        from . import protected as _pr
+        return bool(_pr.locked_uids()) or _pr.any_strict()
 
     @property
     def write_scoped(self):
@@ -1038,6 +1050,15 @@ class Repos:
             Returns:
                 bool: True when the repository (its alias or its UID) is hidden; False without a scope.
         """
+        # a protected repository whose key the call does not hold: hidden (cmeta/protected.py) - asked first, and
+        # never kept among the verdicts of the scope (the keys of a call are not its scope)
+        from . import protected as _pr
+        locked = _pr.locked_uids()
+        if locked:
+            u0 = uid if uid is not None else (cmeta_ref_parts or {}).get('repo_uid')
+            if str(u0 or '').lower() in locked:
+                return True
+
         if not self.hidden_repos and self.clearance is None:
             return False
 
@@ -1819,6 +1840,10 @@ class Repos:
             index_lock.release()
 
     def _add_to_index(self, cmeta, cmeta_ref_parts, path, original_alias, original_uid, sharding_slices_num, clean_aliases):
+        # A protected repository (cmeta/protected.py): the index keeps the clear part of its meta alone
+        from . import protected as _pr
+        if isinstance(cmeta, dict) and _pr.rows() and _pr.row_of(path) is not None:
+            cmeta = _pr.clear_meta(cmeta)
         """`add_to_index` with the index lock held by the caller."""
 
         category_alias = cmeta_ref_parts['category_alias'].lower()
@@ -2177,6 +2202,7 @@ class Repos:
         # Check if prune by repos
         if repos or category_uid is not None or hidden:
             pruned_artifact_uids = []
+            from .protected import unlisted as _pr_unlisted
 
             for artifact_uid in artifact_uids:
                 if artifact_uid not in index[self.KEY_INDEX_UIDS]:
@@ -2193,6 +2219,12 @@ class Repos:
                     continue
 
                 if hidden and artifact_cmeta_ref_parts.get('repo_uid') and self.repo_hidden(artifact_cmeta_ref_parts):
+                    continue
+
+                # an artifact of a sealed-only protected repository whose sealed list does not vouch for it (its UID not
+                # named, its _cmeta changed or moved since): left out (cmeta/protected.py)
+                if hidden and artifact_cmeta_ref_parts.get('repo_uid') and \
+                        _pr_unlisted(artifact_cmeta_ref_parts, index[self.KEY_INDEX_UIDS][artifact_uid].get('path')):
                     continue
 
                 # an artifact's own label above the clearance of the call (a repository's record - its _cmr.yaml -
@@ -2554,6 +2586,19 @@ class Repos:
 
                 else:
                     add_artifacts = tmp_artifacts
+
+                # A protected repository whose key this call holds (cmeta/protected.py): what passed the tags (in
+                # clear in the index) gets its whole meta, opened in memory, before the match on other values
+                if from_index:
+                    from . import protected as _pr
+                    if _pr.keys() and _pr.rows():
+                        add_artifacts = _pr.with_full_meta(add_artifacts)
+                        # an artifact's own label is in its sealed meta: looked at here, as find_in_index does
+                        # for the meta of the index
+                        if self.scoped and self.clearance is not None:
+                            add_artifacts = [a for a in add_artifacts if not (a['cmeta_ref_parts'].get('repo_uid') and
+                                             self.artifact_hidden(a.get('cmeta'), a['cmeta_ref_parts'].get('repo_alias'),
+                                                                  a['cmeta_ref_parts'].get('repo_uid')))]
 
                 if match is not None and len(match)>0:
                     add_artifacts2 = []
@@ -4511,6 +4556,12 @@ class Repos:
                     r = utils.files.safe_read_file(artifact_meta_file, retry_if_not_found=3, fail_on_error=self.fail_on_error, logger=self.logger)
                     if r['return']==0:
                         artifact_meta = r['data']
+                        # a protected repository (cmeta/protected.py): the index keeps the clear part of its
+                        # meta alone, whatever keys the call that reindexes holds
+                        if isinstance(artifact_meta, dict):
+                            from . import protected as _pr
+                            if _pr.rows() and _pr.row_of(path_to_artifact) is not None:
+                                artifact_meta = _pr.clear_meta(artifact_meta)
 
                 tt2 = time.perf_counter()
 

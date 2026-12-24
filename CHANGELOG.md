@@ -3,6 +3,24 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.49.0.1)
+- **Protected repositories: a repository whose files the engine seals and opens by itself.** `cx protection protect
+  <repository> --for=<key>` seals every file of its artifacts with a key of the repository's own (`<file>.fpk`, bound
+  to its place; the key itself sealed for the readers in `_cmr.protected.fpk`); `unprotect` writes them back for a
+  program that writes plain files, `status` counts what is there, `readers` says and changes who may open it. A call
+  that holds the key - the control word `protection_keys` of a request; on a command line, a key of the machine
+  that needs no passphrase, with `CMETA_PROTECTION_AUTO=yes` - reads the repository as any other (the index, `find`,
+  `load`, the browser pages) through one reader, `cmeta.protected`, which opens sealed files in memory and writes
+  nothing that it opened to a disk; a call without the key does not see the repository at all. `--sealed_only`
+  makes a repository in which no clear file of an artifact is read and a sealed file counts only when the
+  repository's sealed list names it. A machine keeps by itself, in the config `protection-pins` of its own home,
+  the pin of each repository key it opened, a note of its unprotect, and what it sealed as sealed-only: `protect`
+  there cannot be made to end less strict by somebody who writes the folder and holds no key - it does nothing and
+  says what it needs. Dated records (`ck/<YYYYMMDD>/`) of any artifact are read as of a date (`entries`,
+  `records`, the word `as_at` of a request; experimental). Without libsodium everything works as before and
+  protected repositories stay locked; a repository that is not protected, and a home that has none, behave as
+  before. `cmeta/protected.py` (new), `core.py`, `repos.py`, `category_api_v1.py`, `utils/files.py`, the categories
+  `protection`, `cserver.browse` and `cserver.cref`; docs: `docs/protected-repositories.md`; tests:
+  `test_protected_*.py`, `test_cserver_browse_protected*.py`.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
   The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that
   a restart keeps every browser signed in. When that key could not be kept - the config could not be read at the

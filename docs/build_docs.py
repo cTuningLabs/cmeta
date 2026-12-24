@@ -41,6 +41,7 @@ GUIDE_FILES = [
     "configuration.md",
     "sensitivity.md",
     "protection.md",
+    "protected-repositories.md",
     "ctuning-ai.md",
     "history.md",
     "project-status.md",

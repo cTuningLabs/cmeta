@@ -26,6 +26,30 @@ control_params_desc = config.params_desc + config.params_command2_desc + config.
 
 from .repos import SCOPE_KEYS
 
+# the calls that manage the home run "now": the date of a run is not handed to them (cmeta/protected.py)
+_pr_NOW = frozenset(['config', 'repo', 'cache', 'category', 'protection', 'protection.key', 'tmp', 'log', 'index'])
+
+
+def _run_date():
+    from . import protected as _pr
+    return _pr.as_at()
+
+
+_takes = {}
+
+
+def _takes_as_at(func):
+    """Whether a command function names a parameter as_at (kept per function)."""
+    key = getattr(func, '__func__', func)
+    v = _takes.get(key)
+    if v is None:
+        try:
+            v = 'as_at' in inspect.signature(func).parameters
+        except (TypeError, ValueError):
+            v = False
+        _takes[key] = v
+    return v
+
 class CMeta:
     """A common meta system to manage and reuse common artifacts and their automations."""
     
@@ -547,6 +571,64 @@ class CMeta:
                 Exception: Propagated runtime errors, if any.
         """
 
+        # The keys of a call and the date of a run (cmeta/protected.py): taken here, before anything else sees the
+        # request - the keys never reach a log, ctx, --repro or an error
+        from . import protected as _pr
+        home = _pr.home_of(self)
+        keys_set = date_set = False
+        if isinstance(request, dict):
+            if _pr.WORD in request:
+                request = dict(request)
+                given = request.pop(_pr.WORD)
+                try:
+                    k = _pr.valid_keys(given)
+                except _pr.Refused as e:
+                    return {'return': 1, 'error': str(e)}
+                if k and not _pr.sodium_ok():
+                    # nothing here opens a sealed file: the repositories stay locked (hidden), as without keys
+                    _pr.say_no_sodium()
+                    k = {}
+                cur = _pr.keys()
+                if cur is not None:
+                    # a nested call only drops keys
+                    k = {u: v for u, v in k.items() if cur.get(u) == v}
+                saved_keys, keys_set = _pr.set_keys(k), True
+            elif _pr.keys() is None and not _pr.opening() and \
+                    os.environ.get(_pr.AUTO_ENV, '').strip().lower() in ('yes', 'on', 'true', '1') and home.look():
+                # the owner's machine (a command line only): what opens with a key of this machine by itself
+                saved_keys, keys_set = _pr.set_keys({}), True
+                _pr.set_keys(_pr.machine_keys(self))
+
+            # the date of a RUN: the `as_at` of the outermost call of a process's main thread (a command line, a
+            # server's call for a page) - a nested call's own as_at stays that command's parameter, as before; the
+            # date reaches a nested command that takes as_at where the engine calls it
+            d = request.get(_pr.DATE_WORD) if _pr.outermost() else None
+            if d is not None and d != '':
+                try:
+                    nd = _pr.norm_date(d)
+                except ValueError as e:
+                    if keys_set:
+                        _pr.set_keys(saved_keys)
+                    return {'return': 1, 'error': str(e)}
+                saved_date, date_set = _pr.set_date(nd), True
+                request = dict(request)
+                request.pop(_pr.DATE_WORD, None)
+
+        depth = _pr.enter()
+        try:
+            return self._access_scoped(request)
+        finally:
+            _pr.leave(depth)
+            if keys_set:
+                _pr.set_keys(saved_keys)
+            if date_set:
+                _pr.set_date(saved_date)
+
+    def _access_scoped(
+        self,
+        request,
+    ):
+        """access() after the keys of the call and the date of the run were taken (the scope of the call next)."""
         scope = {}
         if isinstance(request, dict):
             for key in SCOPE_KEYS:
@@ -911,6 +993,18 @@ class CMeta:
             else:
                 if category_api_ver is not None:
                     category_api_module_ver = str_category_api_ver
+                elif category_meta.get('api_versions') and _run_date() is not None:
+                    # the code in force on the date of the run (cmeta/protected.py): the newest version whose
+                    # `from` is not later than it; a date before every `from` runs the first one listed
+                    chosen = None
+                    for v in category_meta['api_versions']:
+                        if isinstance(v, dict) and str(v.get('from') or '0') <= _run_date():
+                            chosen = v
+                    chosen = chosen or (category_meta['api_versions'][0] if isinstance(category_meta['api_versions'][0], dict) else None)
+                    if chosen is not None:
+                        category_api_module_ver = str(chosen.get('version'))
+                    elif 'last_api_version' in category_meta:
+                        category_api_module_ver = str(category_meta['last_api_version'])
                 elif 'last_api_version' in category_meta:
                     category_api_module_ver = str(category_meta['last_api_version'])
 
@@ -935,6 +1029,8 @@ class CMeta:
 
             if repro: 
                 ctx_repro['api'] = str(category_api_module_ver)
+                if _run_date() is not None:
+                    ctx_repro['as_at'] = _run_date()
 
             # Prepare paths to APIs
             category_apis = []
@@ -1171,6 +1267,12 @@ class CMeta:
                             extra_flags_help = category_meta.get('extra_flags_help', '')
 
                             return self.error(f"{r['error']}\n\nRerun with {extra_flags_help}--help to view API usage and options")
+
+                    # The date of the run (cmeta/protected.py) reaches a nested command that takes `as_at` and names
+                    # none - a command that takes no such word gets nothing (and the calls that manage the home run now)
+                    if keyword_style and 'as_at' not in command_params and _run_date() is not None \
+                            and str(category_obj or '').split(',')[0].split('::')[-1].strip().lower() not in _pr_NOW and _takes_as_at(func):
+                        command_params['as_at'] = _run_date()
 
                     try:
                         command_params['ctx'] = ctx

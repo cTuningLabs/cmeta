@@ -1429,6 +1429,72 @@ class Category(InitCategory):
         return result
 
     ############################################################
+    def ck_(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str = None,  # Artifact alias or UID.
+        as_at: str = None,  # The date to read as of (YYYY, YYYYMM, YYYYMMDD, YYYY-MM-DD; padded to the end of its period).
+        file: str = None,  # Only the records of this file of the entries (name with or without .yaml).
+        entries: bool = False,  # The dated entries themselves, not their records.
+        planned: bool = False,  # Keep records whose start_date is later than the date.
+        folder: str = 'ck',  # The folder of the dated entries.
+        tags: str = None,  # Optional tag filter.
+        yaml: bool = False,  # Output as YAML instead of JSON.
+    ):
+        """
+            The dated records of any artifact (its ck/<YYYYMMDD>[-<tag>]/ entries), as of a date - sealed ones too when
+            their repository is open for the call. Without --as_at: the date of the run when one is set, else today
+            (--entries: every entry).
+
+            Returns:
+                dict: return, artifact, as_at, entries ([{name, day, tag, files}]) or records ([{..., _entry, _file}]).
+        """
+        from . import protected as _pr
+
+        con = ctx['control'].get('con', False)
+
+        if arg1 is None:
+            return {'return':1, 'error':'artifact (arg1) is not specified'}
+
+        ctx['control']['con'] = False
+
+        r = self.find_(ctx, arg1, tags=tags)
+        if r['return']>0: return r
+
+        if len(r['artifacts'])>1:
+            return {'return':1, 'error':f'more than 1 artifact found for "{arg1}"'}
+
+        artifact = r['artifacts'][0]
+
+        try:
+            # without a date: the date of the run, else today - planned records left out unless --planned;
+            # --entries without a date lists every entry
+            date = _pr.norm_date(as_at) if as_at not in (None, '') else (_pr.as_at() or (None if entries else _pr.today()))
+        except ValueError as e:
+            return {'return':1, 'error':str(e)}
+
+        p = artifact.get('cmeta_ref_parts') or {}
+        result = {'return':0, 'artifact': ('%s,%s' % (p['artifact_alias'], p['artifact_uid'])) if p.get('artifact_alias') and p.get('artifact_uid')
+                  else artifact['cmeta'].get('artifact'), 'as_at': date}
+
+        if entries:
+            result['entries'] = [{k: e[k] for k in ('name', 'day', 'tag', 'files')} for e in _pr.entries(artifact['path'], date, folder)]
+        else:
+            result['records'] = _pr.records(artifact['path'], date, file = file, folder = folder, planned = planned)
+            result['snapshots'] = _pr.snapshots(artifact['path'], date, file = file, folder = folder)
+
+        if con:
+            data = {k: v for k, v in result.items() if k != 'return'}
+            if yaml:
+                import yaml as _yaml
+                print (_yaml.dump(data, indent=2, sort_keys=False, allow_unicode=True))
+            else:
+                import json
+                print (json.dumps(data, indent=2, ensure_ascii=False))
+
+        return result
+
+    ############################################################
     def delete_(
         self,
         ctx: dict,  # cMeta context.
@@ -2816,6 +2882,16 @@ class Category(InitCategory):
                                                     f'it would lower its sensitivity label from {sensitivity_label(before)} to {sensitivity_label(after)} '
                                                     f'(done from a shell, or by a call without a clearance)'}
 
+        # An artifact of a protected repository: its sealed files are bound to their place and sealed with their
+        # repository's key. What cannot be done right is refused here, before any artifact is touched
+        from . import protected as _pr
+
+        if _pr.rows():
+            for artifact in artifacts:
+                why = _pr.move_refused(artifact['path'], target_repo_path if target_repo_path is not None else artifact['path'])
+                if why:
+                    return {'return':1, 'error':f'{command2} an artifact refused: {why}'}
+
         # An artifact in use is not moved (2026-11-20, the user: a Far or mc panel, a terminal or an AI session in
         # it, and the artifact moved to an archive by accident was broken). Linux and macOS: the programs listed here
         # before anything changes; Windows refuses the rename itself (move_folder below)
@@ -3026,6 +3102,13 @@ class Category(InitCategory):
                         except OSError:
                             break
                     return {'return':1, 'error': r['error'], 'in_use': bool(r.get('in_use'))}
+
+                # (a protected repository: the sealed files that came along are sealed again for where they are now)
+                if _pr.rows():
+                    try:
+                        _pr.moved(path, path_to_target_artifact, copy=copy)
+                    except (ValueError, OSError) as e:
+                        return {'return':1, 'error':f'{command2} an artifact: its sealed files were not sealed again for "{path_to_target_artifact}" - {e}'}
 
             # Update meta if update_uid
             if update_uid:

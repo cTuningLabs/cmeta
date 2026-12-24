@@ -1745,7 +1745,11 @@ def _read_file_data(
 
     mode = "rb" if encoding is None else "r"
 
-    with open(filepath, mode, encoding=encoding) as f:
+    from .. import protected as _pr
+    if file_format == "pickle" and not os.path.exists(filepath) and _pr.row_of(filepath) is not None:
+        raise PermissionError(f"'{filepath}' is sealed: a pickle is never read from a protected repository")
+
+    with _pr.open(filepath, mode, encoding=encoding) as f:
         if file_format == "json":
             return json.load(f)
         elif file_format == "yaml":
@@ -1857,6 +1861,22 @@ def safe_read_file(
             timeout = None
         except Exception as e:
             return _error(None, 1, e, fail_on_error)
+
+    # A sealed file of a protected repository (cmeta/protected.py): opened in memory for a call that holds the
+    # repository's key, at once - never the retries of a file that is not there yet
+    if not lock and not path.exists():
+        from .. import protected as _pr
+        if _pr.rows() and os.path.isfile(str(filepath) + _pr.SUFFIX) and _pr.row_of(filepath) is not None:
+            if not _pr.isfile(filepath):
+                return _error(f"'{filepath}' is sealed and its repository is locked for this call", ERROR_CODE_FILE_NOT_FOUND, None, fail_on_error)
+            try:
+                data = _read_file_data(filepath, encoding=encoding)
+            except Exception as e:
+                return _error(str(e), 1, None, fail_on_error)
+            r = {'return': 0, 'data': data, 'filepath': filepath}
+            if get_last_modified:
+                r['last_modified'] = _pr.getmtime(filepath)
+            return r
 
     # Check if file exists with retry logic when no lock
     last_modified = None
@@ -2001,7 +2021,8 @@ def write_file(
     set_newline = None if encoding is None else newline
 
     try:
-        with open(filepath, mode, encoding=encoding, newline=set_newline) as f:
+        from .. import protected as _pr
+        with _pr.open(filepath, mode, encoding=encoding, newline=set_newline) as f:
             if file_format == "json":
                 if safe_dump:
 #                    sdata = make_json_serializable(data)
@@ -2434,6 +2455,13 @@ def safe_write_file(
             return _error(None, 1, e, fail_on_error)
 
     file_format = _detect_file_format(filepath)
+
+    # A protected repository (cmeta/protected.py): beside a sealed file, and anywhere in a sealed-only repository, a file
+    # is written through the reader - sealed in memory by a holder of the key and put in place by one replace (a
+    # _cmeta of a sealed-only repository vouched for in its sealed list), refused without the key - never in clear
+    from .. import protected as _pr
+    if _pr.rows() and _pr.sealed_write(filepath):
+        atomic, preserve = False, False
 
     # A structured file is written atomically unless told otherwise: a reader never sees a half-written
     # file and a crash leaves the previous one (text is written in place, as write_file does)
@@ -4286,13 +4314,17 @@ def load_files(
 
         file_path = os.path.join(path, filename)
 
+        # (a file of a protected repository is there for a call that holds its key - cmeta/protected.py: the reader
+        # says so, the disk holds its sealed twin alone)
+        from .. import protected as _pr
+
         # If filename has no extension, try .json then .yaml if those files exist
         if os.path.splitext(filename)[1] == '':
             json_path = os.path.join(path, filename + '.json')
             yaml_path = os.path.join(path, filename + '.yaml')
-            if os.path.isfile(json_path):
+            if _pr.isfile(json_path):
                 file_path = json_path
-            elif os.path.isfile(yaml_path):
+            elif _pr.isfile(yaml_path):
                 file_path = yaml_path
         
         loaded_files[filename] = {'path': file_path}
@@ -4319,7 +4351,7 @@ def load_files(
 
             continue
 
-        if os.path.isfile(file_path):
+        if _pr.isfile(file_path):
             r = safe_read_file(file_path, fail_on_error = fail_on_error, logger = logger, timeout = timeout)
             if r['return']>0: return r
 
