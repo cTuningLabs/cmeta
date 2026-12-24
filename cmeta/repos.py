@@ -689,6 +689,14 @@ class Repos:
         return saved
 
     @property
+    def given(self):
+        """Whether somebody GAVE the current call a scope: hidden repositories, a clearance, a named grant, a write
+        scope, a default label of its own - what a shell never has. (`scoped` asks what is hidden for the call, and
+        counts a locked protected repository in, which a shell has too.)"""
+        return bool(self.hidden_repos or self.clearance is not None or self._allow_names or self._allow_patterns or
+                    self._write_scopes or self._default_rank != SENSITIVITY_LEVELS.index(SENSITIVITY_DEFAULT))
+
+    @property
     def scoped(self):
         """Whether the current call has a scope that hides something: hidden repositories, a clearance, or a
         protected repository whose key the call does not hold (cmeta/protected.py: locked = hidden)."""

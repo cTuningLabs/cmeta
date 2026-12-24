@@ -592,7 +592,8 @@ class CMeta:
                 if cur is not None:
                     # a nested call only drops keys
                     k = {u: v for u, v in k.items() if cur.get(u) == v}
-                saved_keys, keys_set = _pr.set_keys(k), True
+                # (handed: told from the machine's own keys - what a shell alone may do asks which they are)
+                saved_keys, keys_set = _pr.set_keys(_pr.handed(k)), True
             elif _pr.keys() is None and not _pr.opening() and \
                     os.environ.get(_pr.AUTO_ENV, '').strip().lower() in ('yes', 'on', 'true', '1') and home.look():
                 # the owner's machine (a command line only): what opens with a key of this machine by itself

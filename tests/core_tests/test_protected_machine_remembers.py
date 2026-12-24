@@ -93,6 +93,21 @@ def refused(answer):
     return answer['rc'] != 0 and 'take_clear' in answer['tail']
 
 
+# what the commands say in a folder whose _cmr.yaml names another UID than the home registered the folder with
+AS_REGISTERED = 'than the one this cMeta home registered the folder with'
+
+
+def given_to(home, folder, first = None):
+    """The holder gives a plugged folder to ANOTHER repository, whose files are in it now: that repository's first
+    folder is unplugged (`first`: its name - one UID names one repository in a home), and the home takes the folder's
+    new name. From then on the folder is that repository, and is named by its name."""
+    if first:
+        assert home.cx('repo', 'unplug', first, '-q')[0] == 0
+    rc, out = home.cx('repo', 'reindex', str(folder), '--take_identity', '-f')
+    assert rc == 0, out[-800:]
+    assert home.cx('--reindex', '-q')[0] == 0
+
+
 def unprotect(home, repo = 'r-team'):
     rc, a, out = home.answer('protection', 'unprotect', repo, '--unattended')
     assert rc == 0, out[-600:]
@@ -177,10 +192,11 @@ def test_another_sealed_only_repository_put_into_the_folder_is_asked_about(tmp_p
     unprotect(home)
     in_clear = files_of(team)
     put(team, theirs)
-    st = status(home, 'r-team', '--unattended')
-    assert st['rc'] == 0 and st['status'].get('remembered_other_key') is True and st['status'].get('remembered_other_uid') is True, st
-    a = routine(home)                                     # (asked about by its UID line, before a key is opened)
-    assert refused(a) and 'another UID' in a['tail'] and 'no key is opened' in a['tail'], a
+    st = status(home)                                     # (with no key: none is opened in a folder that is not as the home registered it)
+    assert st['rc'] == 0 and st['status'].get('remembered_other_uid') is True and st['status'].get('not_as_registered') is True, st
+    assert status(home, 'r-team', '--unattended')['rc'] != 0
+    a = routine(home)                                     # (the home registered the folder as another repository: before a key is opened)
+    assert refused(a) and 'another UID' in a['tail'] and 'no key is opened' in a['tail'] and AS_REGISTERED in a['tail'], a
     put(team, with_a_planted_file(in_clear))
     b = routine(home)
     assert refused(b) and not (team / (PLANT + '.fpk')).exists() and clear_block(team) == {}, b
@@ -197,12 +213,15 @@ def test_what_the_holder_takes_into_a_remembered_folder_is_sealed_only_and_remem
     unprotect(home)
     in_clear = files_of(team)
     put(team, theirs)
-    a = routine(home, 'r-team', '--take_clear')           # the holder's word: what the folder holds belongs here
+    t = routine(home, 'r-team', '--take_clear')           # (the word alone is not taken: the home registered the folder as another repository)
+    assert t['rc'] != 0 and AS_REGISTERED in t['tail'] and files_of(team) == theirs, t
+    given_to(home, team, 'r-other')                       # the holder moves it here: its first folder unplugged, the folder's new name taken
+    a = routine(home, 'r-other', '--take_clear')          # the holder's word: what the folder holds belongs here
     assert a['rc'] == 0 and a['sealed_only'] is True, a
-    st = status(home, 'r-team', '--unattended')['status']
-    assert not st.get('remembered_other_key') and not st.get('remembered_other_uid'), st
+    st = status(home, 'r-other', '--unattended')['status']
+    assert not st.get('remembered_other_key') and not st.get('remembered_other_uid') and not st.get('not_as_registered'), st
     put(team, with_a_planted_file(in_clear))              # ... and the files of the first one come back
-    b = routine(home)
+    b = routine(home, 'r-other')
     assert refused(b) and 'another UID' in b['tail'] and not (team / (PLANT + '.fpk')).exists(), b
 
 
@@ -215,9 +234,12 @@ def test_a_repository_that_is_not_sealed_only_taken_into_a_remembered_folder_end
     if written_back:
         unprotect(home)                                   # (then a note of the unprotect says it too; without one, the folder's line alone)
     put(team, theirs)                                     # a protected repository that is NOT sealed-only, in the folder
-    a = routine(home)
+    t = routine(home, 'r-team', '--take_clear')           # (the word alone is not taken: the home registered the folder as another repository)
+    assert t['rc'] != 0 and AS_REGISTERED in t['tail'] and not clear_block(team).get('sealed_only'), t
+    given_to(home, team, 'r-soft')                        # the holder moves it here: its first folder unplugged, the folder's new name taken
+    a = routine(home, 'r-soft')
     assert refused(a) and 'another UID' in a['tail'] and not clear_block(team).get('sealed_only'), a
-    b = routine(home, 'r-team', '--take_clear')           # the holder's word: in this folder it is sealed-only, whatever key is there
+    b = routine(home, 'r-soft', '--take_clear')           # the holder's word: in this folder it is sealed-only, whatever key is there
     assert b['rc'] == 0 and b['sealed_only'] is True and b['word_put_back'] is True, b
     assert clear_block(team).get('sealed_only')
 
@@ -246,12 +268,15 @@ def test_a_second_folder_of_the_same_key_put_into_the_first_is_asked_about_and_t
     unprotect(home)
     in_clear = files_of(team)
     put(team, of_the_twin)
-    a = routine(home)                                     # the same key, ANOTHER repository by its UID line: asked about
-    assert refused(a) and 'another UID' in a['tail'], a
-    a = routine(home, 'r-team', '--take_clear')           # the holder's word: it belongs here - and the note is taken away
-    assert a['rc'] == 0 and a['sealed_only'] is True and note(home) == 'NOTE none', a
+    a = routine(home)                                     # the same key, ANOTHER repository by its UID line: nothing is done here
+    assert refused(a) and 'another UID' in a['tail'] and AS_REGISTERED in a['tail'], a
+    given_to(home, team, 'r-twin')                        # the holder gives the folder to the twin: its first folder unplugged, the new name taken
+    a = routine(home, 'r-twin')                           # this machine remembers ANOTHER repository in the folder: asked about
+    assert refused(a) and 'another UID' in a['tail'] and AS_REGISTERED not in a['tail'], a
+    a = routine(home, 'r-twin', '--take_clear')           # the holder's word: it belongs here - and the note is taken away
+    assert a['rc'] == 0 and a['sealed_only'] is True and note(home, repo = 'r-twin') == 'NOTE none', a
     put(team, with_a_planted_file(in_clear))
-    b = routine(home)
+    b = routine(home, 'r-twin')
     assert refused(b) and not (team / (PLANT + '.fpk')).exists() and clear_block(team) == {}, b
 
 

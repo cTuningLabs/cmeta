@@ -61,7 +61,8 @@ whatever key is there, it ends sealed-only or does nothing and says what it need
 say, or no longer say. (A note above that is still there says the same of its folder until a `protect` has finished
 there; one that is gone, used up or kept under another folder costs a question - `take_clear` -, never the word.)
 Another key than the remembered one in that folder, or another UID in its `_cmr.yaml`, is asked about the same way by
-`protect` (another UID with no key file there: nothing is done until that line is put back), and `unprotect` writes
+`protect` (another UID with no key file there: nothing is done until that line is put back; another UID than the one
+that the HOME registered the folder with: nothing is done whatever the word - WHAT A FOLDER IS, below), and `unprotect` writes
 nothing back there until `protect` was asked. The engine takes neither line away - it writes the folder's line anew
 when the holder says that what the folder holds now belongs there -; a hand empties them: a folder given to another
 repository, a repository that is to be sealed-only no more. What this does not reach: a machine that never sealed the
@@ -81,6 +82,29 @@ THE KEY OF A REPOSITORY IS PINNED by whoever opens it (a machine, a site): seali
 so a writer with no key could put in place a whole repository of a key of their own, sealed for the same readers. The
 first key an opener opens is kept as a hash in the opener's own home or state - never in the repository - and another
 key is refused and said.
+
+WHAT A FOLDER IS, is the home's word: the UID that the cMeta home registered the folder with (its own list of
+repositories, repos.json - the home's file, not the folder's; the engine keeps that name against a file that changed,
+and `cx repo reindex <folder> --take_identity` lets it follow - from a shell: not for a call that was given a scope
+or handed keys). The line `artifact:` of `_cmr.yaml` is a word of whoever writes the folder. Where it names ANOTHER
+UID than the registered one - or the home's list names the folder more than once and not under ONE name (plugged
+again under another way to write its path: TWICE) -: `protect`, `unprotect`, `readers` and `status --open` do nothing
+in the folder (not_as_registered); `status` says it; and what the folder holds opens for nobody (_key: locked for
+every call, under the UID that the index knows the folder by). The commands ask ONE look at the file, before a key
+is made or opened: a file that cannot be read at that look refuses, as a list that cannot be read does, and what a
+command keeps of a key is kept under the UID of that look - never under what the file says later. What seals a
+repository and writes it back (seal_repository, unseal_repository) reads the file itself - once, inside its turn as
+the repository's one writer: it is handed what the command went by (the UID of that look, and whether the repository
+is sealed-only) and stops where the file says otherwise by then (_as_asked). So a copy of
+another repository put into a folder - whole, under that repository's UID or a made-up one - is not written back in
+clear there by the holder's own `unprotect`, and is not read through that folder. What this does not reach: a folder
+with no registered name (the home's own repository and the engine's; a line of the list that a hand wrote without
+one; a home of before the rule until its next index run) is the repository that its file names; the list is the
+home's - whoever writes the home's folder writes it (a repository that holds the home inside its own folder is
+written by the same hands); a copy that keeps the folder's OWN line and brings another repository's key file, in a
+folder whose key this machine has not pinned (a plain repository that was never protected here is one); a folder that
+its holder unplugs and plugs again, or gives its new name (--take_identity), after such a copy came - the
+registration then says what the file says.
 
 DATED RECORDS (ck): `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml` inside ANY artifact, sealed or not. entries() lists
 them, records() reads them as of a date (the newest record of each name not later than it). THE DATE OF A RUN:
@@ -212,13 +236,13 @@ def _norm(path):
 
 
 def _read_cmr(path):
-    """(alias, uid, protected block) of a repository's _cmr.yaml, or None. YAML when it is there, else a small reader
-    of the two keys this needs."""
+    """(alias, uid, protected block) of a repository's _cmr.yaml, or None: a file that is not there, cannot be read,
+    is no UTF-8 or holds no YAML dictionary names nothing."""
     f = os.path.join(path, '_cmr.yaml')
     try:
         with builtins.open(f, encoding = 'utf-8') as h:
             text = h.read()
-    except OSError:
+    except (OSError, ValueError):                       # (ValueError: a byte that is no UTF-8)
         return None
     try:
         import yaml
@@ -230,7 +254,8 @@ def _read_cmr(path):
     art = str(meta.get('artifact') or meta.get('alias') or '')
     alias, _, uid = art.rpartition(',') if ',' in art else (art, '', str(meta.get('uid') or ''))
     block = meta.get('protected')
-    return alias, uid.lower(), block if isinstance(block, dict) else None
+    # (the two parts without the spaces around them, as the engine reads the line: `artifact: name, <UID>`)
+    return alias.strip(), uid.strip().lower(), block if isinstance(block, dict) else None
 
 
 class _Home:
@@ -240,7 +265,7 @@ class _Home:
         self.repos_json = repos_json
         self.at = -1e9
         self.stamp = None
-        self.rows = []            # [{'uid', 'alias', 'root', 'cmp', 'block'}]
+        self.rows = []            # [{'uid', 'alias', 'root', 'cmp', 'block', 'registered', 'strange'}]
         self.gen = 0              # one more each time the rows change
         self.lock = threading.Lock()
 
@@ -254,9 +279,10 @@ class _Home:
             try:
                 st = os.stat(self.repos_json)
                 with builtins.open(self.repos_json, encoding = 'utf-8') as h:
-                    paths = list(json.load(h))
+                    listed = json.load(h)
+                paths = list(listed)
             except (OSError, ValueError):
-                paths = []
+                listed, paths = {}, []
                 st = None
             stamps = []
             for p in paths:
@@ -267,10 +293,18 @@ class _Home:
             stamp = (st.st_mtime_ns if st else None, tuple(stamps))
             if stamp != self.stamp:
                 rows = []
+                names = _names_by_folder(listed)
                 for p, _ in stamps:
                     r = _read_cmr(p)
                     if r and r[2] is not None and os.path.isfile(os.path.join(p, KEY_FILE)):
-                        rows.append({'uid': r[1], 'alias': r[0], 'root': os.path.abspath(p), 'cmp': _norm(p) + os.sep, 'block': r[2]})
+                        # ('uid': what the folder's file names; 'registered': what this home registered the folder
+                        # with - this line of its list; 'twice': the list names the folder more than once, and not
+                        # under one name; 'strange': the file names another UID than the registered one, or
+                        # 'twice' - nothing of such a folder opens)
+                        reg = _registered_uid(listed.get(p) if isinstance(listed, dict) else None)
+                        twice = len(names.get(_folder_id(p), ())) > 1
+                        rows.append({'uid': r[1], 'alias': r[0], 'root': os.path.abspath(p), 'cmp': _norm(p) + os.sep, 'block': r[2],
+                                     'registered': reg, 'twice': twice, 'strange': twice or other_than_registered(r[1], reg)})
                 self.rows, self.stamp = rows, stamp
                 self.gen += 1
             self.at = time.monotonic()
@@ -300,6 +334,131 @@ def refresh():
 
 def rows():
     return _current_home.look() if _current_home is not None else []
+
+
+def _registered_uid(entry):
+    """The UID in what the home's list of repositories (repos.json) keeps for ONE folder: the name that the folder
+    was registered with, `<alias>,<UID>` under meta.registered. '' when it keeps none there (the home's own
+    repository and the engine's are known by their folders; a line that a hand wrote without one; a home of before
+    the rule, until its next index run - `cx repo plug` registers the name at once)."""
+    meta = entry.get('meta') if isinstance(entry, dict) else None
+    name = meta.get('registered') if isinstance(meta, dict) else None
+    uid = name.rpartition(',')[2].strip().lower() if isinstance(name, str) else ''
+    return uid if UID.match(uid) else ''
+
+
+TWICE = 'twice'         # registered_as(): the home's list names the folder more than once, and not under ONE name
+
+
+def _folder_id(path):
+    """What tells one folder from another however its path is written - other letters where the file system does
+    not tell them apart, a link or a junction on the way, /var and /private/var: the file system's own number of
+    the folder; where it gives none, or the folder is not there, the path as the system resolves it."""
+    try:
+        st = os.stat(path)
+        if st.st_ino:
+            return (st.st_dev, st.st_ino)
+    except (OSError, TypeError, ValueError):
+        pass
+    try:
+        return _norm(os.path.realpath(path))
+    except (OSError, TypeError, ValueError):
+        return ('?', str(path))
+
+
+def _names_by_folder(listed):
+    """{a folder (_folder_id): the registered names that the lines of the home's list keep for it ('' for none)}.
+    One line per folder is the rule; a folder plugged a second time under another way to write its path has two,
+    and may have two names."""
+    out = {}
+    if isinstance(listed, dict):
+        for p, entry in listed.items():
+            out.setdefault(_folder_id(p), set()).add(_registered_uid(entry))
+    return out
+
+
+def other_than_registered(named, registered):
+    """Whether the UID that a folder's _cmr.yaml names is ANOTHER one than the UID this home registered the folder
+    with - or the home's list names the folder more than once and not under one name (TWICE): nothing that the file
+    names is the registered one then. Otherwise asked where both are UIDs: a line that names no UID is refused by
+    the commands on its own (before a key is opened), and a folder with no registered name is the repository that
+    its file names."""
+    if registered == TWICE:
+        return True
+    named, registered = str(named or '').lower(), str(registered or '').lower()
+    return bool(UID.match(named)) and bool(UID.match(registered)) and named != registered
+
+
+def registered_as(root):
+    """The UID that this home registered the folder `root` with, read now from the home's own list of repositories
+    (repos.json: the home's file, written by the engine - plug, unplug, --take_identity, the index). Every line that
+    names THIS folder counts, however its path is written there (_folder_id). '' when the list keeps no name for the
+    folder (a folder that the list does not name is no plugged repository); TWICE when its lines keep more than one
+    name; None when the list cannot be read - the commands then refuse, and status says so."""
+    h = _current_home
+    if h is None:
+        return None
+    try:
+        listed = json.loads(_read(h.repos_json).decode('utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(listed, dict):
+        return None
+    here = _folder_id(root)
+    names = set(_registered_uid(entry) for p, entry in listed.items() if _folder_id(p) == here)
+    if len(names) > 1:
+        return TWICE
+    return names.pop() if names else ''
+
+
+def not_as_registered(named, registered):
+    """What the commands say in a folder whose _cmr.yaml names another repository than the home registered it as -
+    or that the home's list names more than once, under two names (TWICE)."""
+    if registered == TWICE:
+        return ('the list of the repositories of this cMeta home names this folder more than once, and not under one '
+                'name (the folder was plugged again under another way to write its path - other letters, a link; "cx '
+                'repo list" shows the lines): nothing is done in this folder, and no key is opened - what a folder is, '
+                'is ONE line of the home\'s list. Look at what the folder holds and at the line "artifact:" of its '
+                '_cmr.yaml first; then unplug the line that is not this repository\'s (cx repo unplug <the path as '
+                'that line writes it>), and again')
+    return ('the line "artifact:" of _cmr.yaml in this folder names another UID (%s) than the one this cMeta home '
+            'registered the folder with (%s - kept in the home\'s own list of repositories, not in the folder): nothing '
+            'is done in this folder, and no key is opened - what a folder is, is not taken from a file of the folder. '
+            'Look at what the folder holds first: whoever writes the folder may have put another repository there. Put '
+            'the line back as it was; or, when YOU gave the folder to another repository, let the home take its name - '
+            'cx repo reindex <the folder> --take_identity, from a shell (a repository of that name that is plugged in '
+            'another folder is unplugged first: one UID names one repository) -, then again' % (named, registered))
+
+
+def not_as_registered_at(path):
+    """Whether `path` lies in a folder of the home's list - any repository, protected or not - that is not the
+    repository the home registered it as: its _cmr.yaml names another UID now, or the list names the folder more than
+    once under two names. Asked now. False for a path in no listed folder; None when the home's list or the folder's
+    file cannot be read (nothing is decided on that)."""
+    h = _current_home
+    if h is None:
+        return None
+    try:
+        listed = json.loads(_read(h.repos_json).decode('utf-8'))
+        p = _norm(path) + os.sep
+    except (OSError, TypeError, ValueError):
+        return None
+    if not isinstance(listed, dict):
+        return None
+    best = None
+    for q in listed:
+        try:
+            c = _norm(q) + os.sep
+        except (TypeError, ValueError):
+            continue
+        if p.startswith(c) and (best is None or len(c) > len(best[0])):
+            best = (c, q)
+    if best is None:
+        return False
+    registered, named = registered_as(best[1]), _read_cmr(best[1])
+    if registered is None or named is None:
+        return None
+    return other_than_registered(named[1], registered)
 
 
 def row_of(path):
@@ -332,9 +491,29 @@ def set_keys(value):
     return prev
 
 
+class _Handed(dict):
+    """The keys that its CALLER handed to a call (the request named them - a server's call for a person), told from
+    the keys of the machine itself (a command line)."""
+
+
+def handed(k):
+    return _Handed(k)
+
+
+def keys_handed():
+    """Whether the keys of the current call were handed to it by its caller - an empty set of them too (a visitor
+    for whom nothing opens). A shell has none, or the machine's own."""
+    return isinstance(keys(), _Handed)
+
+
+def _key(k, row):
+    """The key that a call holds (k: its keys) for the repository of a row - none for a folder that is not as the
+    home registered it (its _cmr.yaml names another UID): what such a folder holds opens for nobody."""
+    return None if not k or row is None or row.get('strange') else k.get(row['uid'])
+
+
 def key_of(row):
-    k = keys()
-    return k.get(row['uid']) if k else None
+    return _key(keys(), row)
 
 
 _EMPTY = frozenset()
@@ -356,14 +535,17 @@ def locked_uids():
     if c is not None and c[0] == tag:
         return c[1]
     k = keys() or {}
-    v = frozenset(r['uid'] for r in rs if r['uid'] not in k)
+    # (a folder that is not as the home registered it is locked for every call, under the UID that the home - and so
+    # the index - knows it by; the UID that its file names says nothing of the repository that really has that UID)
+    v = frozenset(r['uid'] for r in rs if not r.get('strange') and r['uid'] not in k) | \
+        frozenset(r['registered'] or r['uid'] for r in rs if r.get('strange'))
     _tls.locked = (tag, v)
     return v
 
 
 def open_uids():
     k = keys() or {}
-    return sorted(u for u in k if any(r['uid'] == u for r in rows()))
+    return sorted(u for u in k if any(r['uid'] == u and not r.get('strange') for r in rows()))
 
 
 def carry(fn):
@@ -522,6 +704,28 @@ def _row_at(root):
     return {'uid': c[1], 'alias': c[0], 'root': os.path.abspath(root), 'cmp': _norm(root) + os.sep, 'block': c[2] or {}}
 
 
+def _as_asked(row, asked):
+    """A command that asked what a folder is - one look at its _cmr.yaml - hands what it went by on to what seals the
+    repository and writes it back: `asked` = (the UID of that look, whether the repository is sealed-only - the word
+    of that look, or the one that the command wrote itself since). `row`: the look of the function that seals or
+    writes back, inside its turn. Where the file names another UID by now, says the other word, or cannot be read,
+    somebody else wrote it meanwhile: Refused, before anything is sealed, written back or put into a sealed list -
+    under a UID that was not asked about, or without what a sealed-only repository asks. (No `asked`: a caller that
+    asked nothing - as before.)"""
+    if not asked:
+        return
+    uid, word = asked
+    if row is None or row.get('uid') != uid:
+        raise Refused('the line "artifact:" of _cmr.yaml in this folder changed while this command ran (it named the UID '
+                      '%s when the command asked; %s): nothing more is written - cx protection status says how the folder '
+                      'is now' % (uid, 'the file cannot be read now' if row is None else 'it names %s now' % (row.get('uid') or 'no UID')))
+    if strict(row) != bool(word):
+        raise Refused('the word "sealed_only" of the block "protected:" in _cmr.yaml of this folder changed while this '
+                      'command ran (the command went by a repository that is %ssealed-only, and the file says %s now): '
+                      'nothing more is written - cx protection status says how the folder is now'
+                      % (('', 'no such word') if word else ('not ', 'sealed-only')))
+
+
 ###########################################################################################################
 # a SEALED-ONLY repository: its sealed list, what counts in it, how it is written
 
@@ -542,6 +746,22 @@ def _readable(row, path):
     definitions - what plan() never seals."""
     parts = place_of(row, path).split('/')
     return parts[0] in CODE_FOLDERS or parts[0].startswith('.') or parts[-1] in NEVER_SEALED
+
+
+def _read(path, patient = True):
+    """The bytes of a file. On Windows a file that is there cannot be opened for an instant while a writer puts a
+    new one in its place: tried again for a moment (an eighth of a second in all) before the refusal counts - with
+    patient = False it is tried once."""
+    delay = 0.001
+    while patient and sys.platform == 'win32' and delay < 0.1:
+        try:
+            with builtins.open(path, 'rb') as h:
+                return h.read()
+        except PermissionError:
+            time.sleep(delay)
+            delay *= 2
+    with builtins.open(path, 'rb') as h:
+        return h.read()
 
 
 def _hash_file(path):
@@ -667,13 +887,20 @@ def _write_list(row, key, L):
     return L
 
 
-def write_sealed_list(root, key):
+def write_sealed_list(root, key, asked = None):
     """The sealed list of a sealed-only repository made from what is there now: every sealed file that opens with the
     key at its place, every artifact's _cmeta as it is - the word of a holder of the key that this IS the repository
-    (its first sealing, or after a look at status)."""
+    (its first sealing, or after a look at status). `asked`: what the command went by (_as_asked)."""
     row = _row_at(root)
+    _as_asked(row, asked)
     if row is None or not strict(row):
         raise Refused('%s: not a sealed-only protected repository (protected: {sealed_only: yes} in _cmr.yaml)' % root)
+    return _list_of_now(root, row, key)
+
+
+def _list_of_now(root, row, key):
+    """write_sealed_list() for a writer that has looked at the folder's _cmr.yaml already, inside its turn (`row`:
+    that look - the file is not read a second time)."""
     S = sodium()
     files, arts = {}, {}
     for r, dirs, fs in os.walk(root):
@@ -769,6 +996,12 @@ def unlisted(cmeta_ref_parts, path = None):
     u = str(cmeta_ref_parts.get('repo_uid') or '').lower()
     r = None
     for x in rs:
+        if x.get('strange'):
+            # (not as the home registered it: the index knows this folder by its registered UID, and nothing of it
+            # counts; the repository that really has the UID that its file names is another row)
+            if (x.get('registered') or x['uid']) == u:
+                return True
+            continue
         if x['uid'] == u:
             r = x
             break
@@ -863,7 +1096,8 @@ def index_not_clear(repos, root):
     folder, ext = getattr(repos, 'index_path', None), getattr(repos, 'index_extension', '.pkl')
     if row is None or not folder or not os.path.isdir(str(folder)):
         return 0
-    uid, n = str(row['uid']).lower(), 0
+    reg = registered_as(root)                           # (the index knows a folder by its registered UID)
+    uid, n = str(reg if reg and reg != TWICE else row['uid']).lower(), 0
     for name in sorted(os.listdir(str(folder))):
         # (the records of repositories and of category definitions are not sealed: they stay as they are)
         if not name.endswith(ext) or name in ('repo' + ext, 'category' + ext):
@@ -1012,7 +1246,7 @@ def with_full_meta(artifacts):
         try:
             folder = a.get('path') if isinstance(a, dict) else None
             row = row_of(folder) if folder else None
-            key = k.get(row['uid']) if row else None
+            key = _key(k, row)
             if key:
                 m = _full_meta(row, key, folder)
         except Exception:
@@ -1435,7 +1669,7 @@ def plan(root):
     return out
 
 
-def status(root, key = None):
+def status(root, key = None, row = False):
     """What a repository holds: sealed files, plain files that wait to be sealed, files sealed AND plain (a clear
     copy beside a sealed one), and - with its key - sealed files that do not open. A sealed-only repository, with its
     key, also: its sealed list, the sealed files the list does not name or names with other bytes, the places it names
@@ -1468,7 +1702,8 @@ def status(root, key = None):
     out = {'sealed': sealed, 'waiting': waiting, 'clear_beside_sealed': both, 'not_opening': broken, 'code_sealed': code,
            'meta_sealed': sum(1 for p in metas if os.path.isfile(_meta_sealed(p) + SUFFIX)),
            'meta_waiting': [os.path.relpath(p, root).replace(os.sep, '/') for p in metas if _meta_waiting(p)]}
-    row = _row_at(root)
+    if row is False:                                    # (`row`: the look of a caller that has one - a command's, a writer's in its turn)
+        row = _row_at(root)
     if row is not None and strict(row):
         out['sealed_only'] = True
         if key:
@@ -1510,7 +1745,7 @@ def _list_report(row, L, found):
     return rep
 
 
-def seal_repository(root, key, remove_plain = True, progress = None, take_clear = False, anew = False):
+def seal_repository(root, key, remove_plain = True, progress = None, take_clear = False, anew = False, asked = None):
     """Every file of plan(root) sealed with the repository key (bound to its place); the plain file removed when
     the sealed one opened back to the same bytes. A file sealed already and unchanged is not touched. A sealed-only
     repository: its first sealing writes its sealed list (everything there now - the holder's word for it); later the
@@ -1525,6 +1760,7 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
     done = 0
     items = plan(root)
     row = _row_at(root)
+    _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
     L = sealed_list(row, key) if st else None
     if L is not None and L.get('open'):
@@ -1615,7 +1851,7 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
             progress(i + 1, len(items))
     if st:
         if L is None:
-            write_sealed_list(root, key)
+            _list_of_now(root, row, key)
         elif hashes or renewed:
             with _list_lock:
                 L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
@@ -1630,22 +1866,24 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
     return done
 
 
-def not_vouched(root, key):
+def not_vouched(root, key, row = False):
     """What a sealed-only repository holds that its sealed list does not vouch for, as counts: {} when it is what the
     list says (or the repository is not sealed-only), else {'no_list': 1} - no list that opens, WHATEVER else the
     folder holds: sealed files or none, clear files or none - or the words of status() that are not empty
-    ('not_listed', 'other_bytes', 'waiting', 'meta_waiting', 'meta_not_vouched', 'meta_changed')."""
-    row = _row_at(root)
+    ('not_listed', 'other_bytes', 'waiting', 'meta_waiting', 'meta_not_vouched', 'meta_changed'). `row`: the look at
+    the folder's _cmr.yaml of a caller that has one (the file is not read a second time then)."""
+    if row is False:
+        row = _row_at(root)
     if row is None or not strict(row):
         return {}
-    st = status(root, key)
+    st = status(root, key, row)
     if st.get('list') is None:
         return {'no_list': 1}
     words = ('not_listed', 'other_bytes', 'waiting', 'meta_waiting', 'meta_not_vouched', 'meta_changed')
     return {w: len(st[w]) for w in words if st.get(w)}
 
 
-def unseal_repository(root, key):
+def unseal_repository(root, key, asked = None):
     """Every sealed file of a repository written back in clear. Nothing is written until everything was looked at:
     a sealed-only repository is what its sealed list vouches for (what the list does not name was never read, and
     does not become the repository's own content now) - one whose list is not there, or does not open, is not
@@ -1654,8 +1892,9 @@ def unseal_repository(root, key):
     key, no clear file stands in its place."""
     S = sodium()
     row = _row_at(root)
+    _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
-    odd = not_vouched(root, key)
+    odd = not_vouched(root, key, row)
     if 'no_list' in odd:
         raise Refused('the sealed list of this sealed-only repository is not there or does not open: nothing of it '
                       'counts, nothing written back - protect first: it says what it needs (a look at what the folder '
@@ -1743,7 +1982,7 @@ def move_refused(src, dst):
     if not sealed:
         return None
     k = keys() or {}
-    key = k.get(row['uid'])
+    key = _key(k, row)
     if not key:
         return ('"%s" holds sealed files of the protected repository %s, and this call does not hold its key'
                 % (os.path.basename(src), row['alias']))
@@ -1752,7 +1991,8 @@ def move_refused(src, dst):
         return ('"%s" holds %d sealed file%s of the protected repository %s: an artifact is not moved or copied out of '
                 'a protected repository into one that is not protected (its files would be written in clear there)'
                 % (os.path.basename(src), len(sealed), '' if len(sealed) == 1 else 's', row['alias']))
-    if to['uid'] != row['uid'] and not k.get(to['uid']):
+    if to.get('strange') or (to['uid'] != row['uid'] and not k.get(to['uid'])):
+        # (a folder that is not as the home registered it: no call holds its key - _key)
         return ('"%s" goes into the protected repository %s, and this call does not hold its key'
                 % (os.path.basename(src), to['alias']))
     L = None
@@ -1787,7 +2027,7 @@ def moved(src, dst, copy = False):
         return 0
     to = row_of(dst)
     k = keys() or {}
-    key, key_to = k.get(row['uid']), (k.get(to['uid']) if to is not None else None)
+    key, key_to = _key(k, row), _key(k, to)
     if not key or not key_to:
         raise Refused('%s: its sealed files are not sealed again without the keys of where it was and where it is' % dst)
     S = sodium()
@@ -1878,6 +2118,7 @@ def open_key_file_with_team(root, team_key):
 # the owner's machine: keys that open by themselves (CMETA_PROTECTION_AUTO=yes, a command line only)
 
 _machine = {}
+_said_strange = set()                                   # the folders that machine_keys said are not as registered (once per process)
 
 PINS = 'protection-pins'
 
@@ -2179,6 +2420,14 @@ def machine_keys(cm):
         say_no_sodium()
         return out
     for r in rows():
+        if r.get('strange'):
+            # (not as the home registered it: no key is opened there, and nothing is kept of one)
+            if r['cmp'] not in _said_strange:
+                _said_strange.add(r['cmp'])
+                print('cMeta warning: the protected repository in %s stays locked - %s' % (r['root'], not_as_registered(
+                    r['uid'], TWICE if r.get('twice') else r['registered']).replace('nothing is done in this folder, and no key is opened',
+                                                       'nothing of it is opened')), flush = True)
+            continue
         if r['uid'] in _machine:
             if _machine[r['uid']]:
                 out[r['uid']] = _machine[r['uid']]

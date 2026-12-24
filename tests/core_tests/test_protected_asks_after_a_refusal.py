@@ -197,8 +197,9 @@ def test_the_printed_command_names_the_folders_line_and_the_note_and_works_as_pr
     home, team, people = make(tmp_path)
     soft = add_other(home, tmp_path, name = 'r-soft', uid = SOFT_UID, strict = False)
     unprotect(home)                                       # inside a round trip: the folder's line AND a note are there
-    put(team, files_of(soft))                             # the OWNER gives the folder to a repository that is not to be sealed-only
+    put(team, files_of(soft))                             # the OWNER gives the folder to a repository that is not to be sealed-only:
     artifact_line(team, 'r-team', SOFT_UID)               # (the name as the home knows it)
+    M.given_to(home, team, 'r-soft')                      # its first folder unplugged, the folder's new UID taken by the home
     a = asked(home, 'protection', 'protect', 'r-team', '--unattended')
     words, kinds = hand_of(a['error'])
     assert a['rc'] != 0 and words, a

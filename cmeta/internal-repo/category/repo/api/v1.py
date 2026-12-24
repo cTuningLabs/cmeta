@@ -2736,8 +2736,19 @@ class Category(InitCategory):
         why = repos.managing_refused()
         if why: return {'return':1, 'error':why}
 
-        if repos.scoped:
-            return {'return':1, 'error':'the name a folder is registered with is changed from a shell, or by a call without a scope'}
+        # (what somebody GAVE the call: a scope - hide_repos, a clearance, a named grant, a default label
+        # (Repos.given) - or keys (a server's call for a person; a shell has none, or the machine's own). The
+        # registered name decides what opens in a folder: it is changed by the machine's own hands. Repos.scoped
+        # also counts a protected repository that is locked for the call, or sealed-only - records are hidden
+        # there too -, which a shell has as well: that is no scope of a call, and it does not keep a holder from
+        # giving a folder its new name)
+        from cmeta import protected as _pr
+
+        if not hasattr(repos, 'given') or not hasattr(_pr, 'keys_handed'):
+            return {'return':1, 'error':'this server runs an engine core older than this command: restart it'}
+
+        if repos.given or _pr.keys_handed():
+            return {'return':1, 'error':'the name a folder is registered with is changed from a shell, or by a call without a scope and with no keys handed to it'}
 
         if len(paths) != 1:
             return {'return':1, 'error':f'--take_identity is for one repository: name it ({len(paths)} match)'}
@@ -3034,6 +3045,16 @@ class Category(InitCategory):
                 if not d.get('identical') or d['category'] in ('category', 'repo'):
                     continue
 
+                # (never for a copy in a folder that is not the repository this home registered it as: what lies
+                # there may be a copy that somebody put into the folder, and the left-out one the other
+                # repository's own artifact)
+                why = self._kept_in_a_strange_folder(d)
+                if why:
+                    settled.append({'uid': d['uid'], 'action': 'left where it is: ' + why, 'folder': d['left_out'], 'to': ''})
+                    if con:
+                        print (f'{d["left_out"]}: left where it is - {why}')
+                    continue
+
                 rr = self._to_trash(d['left_out'], d, con)
                 if rr['return']>0: return rr
 
@@ -3048,7 +3069,8 @@ class Category(InitCategory):
             duplicates = r['duplicates']
 
             if con:
-                print (f'{len(settled)} identical left-out cop{"y" if len(settled) == 1 else "ies"} moved to the trash')
+                moved = len([s for s in settled if s['to']])
+                print (f'{moved} identical left-out cop{"y" if moved == 1 else "ies"} moved to the trash')
 
         if con:
             by_alias = len([d for d in duplicates if d.get('what') == 'alias'])
@@ -3153,6 +3175,25 @@ class Category(InitCategory):
 
         return lines
 
+    def _kept_in_a_strange_folder(self, d):
+        """'' or why a pair of `duplicates` is not settled unasked: the copy in the index lies in a folder that is not
+        the repository this home registered it as (cmeta/protected.py: the line `artifact:` of its _cmr.yaml names
+        another UID now, or the home's list names the folder twice) - or that could not be read at this moment."""
+        from cmeta import protected as _pr
+
+        asked = getattr(_pr, 'not_as_registered_at', None)
+        v = asked(d['kept']) if asked is not None else False
+
+        if v is None:
+            return 'whether the folder of the copy in the index is the repository this home registered it as could not be read at this moment'
+
+        if v:
+            return ('the copy in the index lies in a folder that is not the repository this home registered it as (the line '
+                    '"artifact:" of its _cmr.yaml names another UID now, or the home\'s list names the folder twice): look '
+                    'at that folder first - cx protection status, cx repo list')
+
+        return ''
+
     def _fix(self, ctx):
         """--fix: a question per UID, the answer done at once, the repositories concerned indexed again (see `duplicates_`)."""
         settled, skipped, asked, stopped = [], [], set(), False
@@ -3181,8 +3222,15 @@ class Category(InitCategory):
             if d['category'] == 'category':
                 default = 's'
 
+            # (the copy in the index lies in a folder that is not as this home registered it: Enter skips it too)
+            why = self._kept_in_a_strange_folder(d)
+            if why:
+                default = 's'
+
             print ('')
             print ('\n'.join(self._describe(d, f'{len(asked)}.')))
+            if why:
+                print (f'   NOTE: {why}')
             print ('   n  give the copy left out a new UID: both stay, as two artifacts' +
                    (' (two categories of one name: an ambiguity at every use of the name)' if d['category'] == 'category' else ''))
             print ('   r  move the copy left out to the trash of this machine')

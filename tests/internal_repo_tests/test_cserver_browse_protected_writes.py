@@ -244,6 +244,39 @@ def test_load_files_gives_nothing_of_it_to_a_call_without_the_key(story):
     assert not ((r.get('loaded_files') or {}).get('_desc') or {}).get('data')
 
 
+AGAIN = '''
+import importlib.util, os
+spec = importlib.util.spec_from_file_location('the_page', os.path.join(os.environ['CMETA_INTERNAL_REPO_PATH'], 'category', 'cserver.browse', 'api', 'v1.py'))
+page = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(page)
+web(native_action = 'reload')
+print('ANSWER ' + json.dumps({'keys': len(keys),
+                              'guard': [bool(page._protected_refused(None, u)) for u in ('1b2c3d4e5f607182', 'c3d4e5f607182930', '2c3d4e5f60718293')],
+                              'create': web(native_action = 'create', cat = 'demo.gpu', repo = 'r-team', alias = 'made-by-the-page-2', tags = 'demo')}))
+'''
+
+
+def test_the_page_writes_nothing_there_when_somebody_changed_the_line_that_names_the_repository(story):
+    """A folder is the repository that the home registered it as: the page knows a repository by the UID of an
+    index record - the registered one -, whatever the line `artifact:` of its _cmr.yaml says now. (Such a folder is
+    locked for every call, so the page does not show it at all; its guard of protected repositories knows it too.)"""
+    home, team = story['home'], story['team']
+    cmr = team / '_cmr.yaml'
+    was = cmr.read_bytes()
+    assert was.count(b'r-team,1b2c3d4e5f607182') == 1
+    try:
+        cmr.write_bytes(was.replace(b'r-team,1b2c3d4e5f607182', b'r-team,c3d4e5f607182930'))      # somebody who writes the folder
+        rc, out = home.run(['-c', PROBE.split("web(native_action = 'reload')")[0] + AGAIN])
+        assert rc == 0 and 'ANSWER ' in out, out[-2000:]
+        a = json.loads(out.rsplit('ANSWER ', 1)[1].splitlines()[0])
+        assert a['keys'] == 0 and (a['create'] or {}).get('error'), a
+        assert not (team / 'demo.gpu' / 'made-by-the-page-2').exists()
+        # the guard: by the UID that the home registered the folder with, by the one its file names; not for another repository
+        assert a['guard'] == [True, True, False], a
+    finally:
+        cmr.write_bytes(was)
+
+
 def test_load_files_reads_a_plain_file_as_ever(story):
     rc, r = story['load_open']
     assert rc == 0 and ((r.get('loaded_files') or {}).get('_desc') or {}).get('data') == {'about': 'what pub-b is about'}, r

@@ -18,7 +18,14 @@ All notable changes to cMeta are documented here, newest first.
   says what it needs. Dated records (`ck/<YYYYMMDD>/`) of any artifact are read as of a date (`entries`,
   `records`, the word `as_at` of a request; experimental). Without libsodium everything works as before and
   protected repositories stay locked; a repository that is not protected, and a home that has none, behave as
-  before. `cmeta/protected.py` (new), `core.py`, `repos.py`, `category_api_v1.py`, `utils/files.py`, the categories
+  before. A folder is the repository that the home registered it as: where its `_cmr.yaml` names another
+  UID - or the home's list names the folder twice, under two names -, `protect`, `unprotect`, `readers` and
+  `status --open` do nothing there (one look at the file, before a key is opened; a file that cannot be read then
+  refuses) and what it holds opens for nobody. `cx repo reindex <folder> --take_identity` is for a shell: refused
+  for a call that was given a scope or handed keys, and no longer refused only because a protected repository of
+  the home is locked or sealed-only. `cx repo duplicates` moves no artifact to the trash unasked for a copy in a
+  folder that is not as registered. A `_cmr.yaml` that is no UTF-8 no longer stops the protection commands of the
+  home. `cmeta/protected.py` (new), `core.py`, `repos.py`, `category_api_v1.py`, `utils/files.py`, the categories
   `protection`, `cserver.browse` and `cserver.cref`; docs: `docs/protected-repositories.md`; tests:
   `test_protected_*.py`, `test_cserver_browse_protected*.py`.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**

@@ -112,10 +112,26 @@ that no key vouches for. It then does nothing, says what it found, and names wha
 | the word `sealed_only`, or the whole block, taken out of `_cmr.yaml` | puts it back, stays sealed-only | nothing |
 | the sealed list gone, not opening, or saying "written back" with no note of this machine that counts | nothing | `protect --take_clear` |
 | the key file gone | nothing | put it back; or a new key: `protect --for=<key> --take_clear` |
-| a key file of another key, or another UID in `_cmr.yaml` (for another UID, before any key is opened) | nothing | put it back; or `protect --take_clear` when what is there belongs there |
+| a key file of another key, or another UID in `_cmr.yaml` (for another UID, before any key is opened) | nothing | put it back; or `protect --take_clear` when what is there belongs there (for another UID: only where the home has taken it as the folder's name - below) |
 | the folder was given to **another** repository, one that is not to be sealed-only | nothing, and it prints the one command that empties what this machine remembers of the folder | run that command, then `protect` |
 
-`unprotect` writes nothing back in these cases either, and names `protect` - nor does it write a sealed-only
+One more thing is the home's own, for **every** repository, protected or not yet, remembered or not: the name that
+the cMeta home **registered** each folder with (its list of repositories, `repos.json` - the home's file, not the
+folder's). A folder is the repository it was registered as. Where the line `artifact:` of its `_cmr.yaml` names
+another UID - a made-up one, or the UID of another repository that somebody copied into the folder whole, with its
+key file -, `protect`, `unprotect`, `readers` and `status --open` do nothing in the folder, with or without
+`--take_clear`, and what the folder holds opens for nobody; `status` says `not as registered`. The commands ask one
+look at the file, before any key is opened: a file that cannot be read at that moment refuses too ("again in a
+moment"), and what a command keeps of a key is kept under the UID that it asked about; a line - or the word
+`sealed_only` - that somebody changes while a command runs stops the command before it seals or writes anything back
+("changed while this command ran"). The same holds for a folder
+that the home's list names twice under two names - plugged a second time under another way to write its path -:
+unplug the line that is not the repository's. Otherwise: look at what the folder holds, then put the line back. When
+you gave the folder to another repository yourself, let the home take its new name first, from a shell:
+`cx repo reindex <folder> --take_identity` (a repository of that name that is plugged in another folder is unplugged
+first; a call that was given a scope or handed keys - a server's - is refused).
+
+In the cases of the table `unprotect` writes nothing back either, and names `protect` - nor does it write a sealed-only
 repository back whose sealed list is gone, whatever else its folder holds. `cx protection status <repository>` says
 what this machine remembers (`remembered sealed only`, `written back here`, `note used up`) and names the lines. A line of that
 memory that a hand damaged is named by the commands, with the command that empties it.
@@ -171,6 +187,19 @@ answers it. This part is experimental: its words may still change before the rel
   stops `protect` and `unprotect` instead). A folder that its owner moved, or plugged again at another path, is
   another folder for the memory; the key of its repository is remembered still.
 - Between your `unprotect` and your `protect`, whatever is in the folder is taken as the repository.
+- A folder is the repository that the home registered it as (section 5). That does not reach: the home's own
+  repository `local` and a line of the list written by hand, which have no registered name; whoever writes the
+  home's folder, who writes the list (a repository that holds the home inside its own folder is one); a folder that
+  you unplug and plug again, or give its new name (`--take_identity`), after a copy came - the home then registers
+  what the file says, so look first; a server that hands a visitor's `repo` commands on with no write scope (such a
+  call may unplug and plug); and a copy of another repository's key file and sealed files put into a folder that
+  keeps its **own** line `artifact:`, on a machine that has not pinned the key of that folder yet - a plain
+  repository that was never protected there is one: what the copy holds is then read through that folder by a call
+  that holds this machine's keys.
+- `cx repo duplicates` settles no pair unasked whose copy in the index lies in a folder that is not as registered
+  (the other repository's own artifact is not moved to the trash for a copy). Until such a folder is put right, an
+  artifact whose UID a copy in an earlier folder of the list carries is not found; one index run after the cure
+  finds it again.
 - Not there yet: a new repository key with everything sealed again in one command; writing into a protected
   repository through a server's API.
 

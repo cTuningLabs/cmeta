@@ -639,7 +639,7 @@ def _opened_items(items):
     for it in items:
         if it.get('cat') != 'repo' and it.get('repo_uid') and it.get('path'):
             row = _pr.row_of(it['path'])
-            key = k.get(row['uid']) if row is not None else None
+            key = _pr.key_of(row) if row is not None else None      # (none in a folder that is not as the home registered it)
             if key:
                 try:
                     m = _pr._full_meta(row, key, it['path'])
@@ -1174,7 +1174,7 @@ def _protected_read(items):
     by_repo = {}
     for it in items:
         r = _pr.row_of(it['path'])
-        if r is not None and r['uid'] in k:
+        if r is not None and _pr.key_of(r):                 # (none in a folder that is not as the home registered it)
             by_repo.setdefault(r['uid'], []).append(it)
     out, raw, mine = {}, {}, set()
     for ruid, its in by_repo.items():
@@ -1379,7 +1379,9 @@ def _protected_refused(alias, uid=None):
         return ''
     u, a = str(uid or '').strip().lower(), str(alias or '').strip().lower()
     for r in _pr.rows():
-        if (r['uid'] == u) if u else (bool(a) and str(r.get('alias') or '').lower() == a):
+        # (the UID that the folder's file names, or the one that the home registered the folder with - the one an
+        # index record carries: a line "artifact:" that somebody changed does not make the page write there)
+        if (u in (r['uid'], r.get('registered'))) if u else (bool(a) and str(r.get('alias') or '').lower() == a):
             return 'a protected repository: this page writes plain files, and nothing in clear goes there - change it ' \
                    'on a machine that holds its key'
     return ''

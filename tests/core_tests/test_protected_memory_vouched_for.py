@@ -54,6 +54,7 @@ M = _load('protected_machine_remembers_2', 'test_protected_machine_remembers.py'
 make, brief, note, routine, clear_block = R.make, R.brief, R.note, R.routine, R.clear_block
 files_of, put, with_a_planted_file, refused, unprotect, status, by_hand, add_other = (
     M.files_of, M.put, M.with_a_planted_file, M.refused, M.unprotect, M.status, M.by_hand, M.add_other)
+AS_REGISTERED, given_to = M.AS_REGISTERED, M.given_to
 V1, V2, PLANTED = A.V1, A.V2, A.PLANTED
 TEAM_UID, TWIN_UID, OTHER_UID, SOFT_UID = R.TEAM_UID, R.TWIN_UID, M.OTHER_UID, '6a7b8c9d0e1f2a3b'
 PLANT, KEY_FILE, LIST_FILE = M.PLANT, M.KEY_FILE, M.LIST_FILE
@@ -121,7 +122,7 @@ def and_then_the_line(root, readers, key):
 
 pr.write_key_file = and_then_the_line
 r = cm.access({'category': 'protection', 'command': 'protect', 'arg1': sys.argv[1], 'for': 't-machine', 'take_clear': True, 'con': False})
-sys.stdout.write('MEANWHILE %d' % r.get('return', -1))
+sys.stdout.write('MEANWHILE %d %s' % (r.get('return', -1), r.get('error') or ''))
 '''
 
 
@@ -251,14 +252,21 @@ def test_a_uid_line_changed_while_the_new_key_is_made_moves_no_pin_of_another_fo
     twin = a_twin(home, tmp_path, team)
     (team / KEY_FILE).unlink()
     no_block(team)
-    # the line says the folder's own UID when the command looks at it, and the twin's a moment later
+    # the line says the folder's own UID when the command looks at it, and the twin's a moment later: the new key is
+    # made and pinned under the UID that the command asked about, and the sealing - which looks at the file itself -
+    # stops and says that the line changed (nothing is sealed, or put into a list, under the other UID)
+    listed = (team / LIST_FILE).read_bytes()              # (the list of before the key file was taken away)
     out = home.run(['-c', LINE_CHANGED_MEANWHILE, 'r-team', 'r-team', TWIN_UID])[1]
-    assert 'MEANWHILE 0' in out, out[-600:]
+    assert 'MEANWHILE 1 ' in out and 'changed while this command ran' in out and TWIN_UID in out, out[-600:]
     assert TWIN_UID in (team / '_cmr.yaml').read_text(encoding = 'utf-8')     # (the line was changed while the command ran)
+    assert (team / LIST_FILE).read_bytes() == listed, 'a list was written under the UID that the line named by then'
     artifact_line(team, 'r-team', TEAM_UID)               # (two folders that say one UID: the first answers a reader - the line put back)
     b = routine(home, 'r-twin')                           # the new pin went under the UID that the machine REMEMBERED
     assert b['rc'] == 0 and home.read(twin / 'demo.person' / 'p1' / '_desc.yaml').endswith('READ ' + V1), (
         'the pin of the other folder of the same key was replaced: %s' % b['tail'][-300:])
+    c = by_hand(home, 'r-team', '--unattended', '--take_clear')       # the folder's own repository, with its new key: on the holder's word
+    assert c['rc'] == 0 and c['sealed_only'] is True, c
+    assert routine(home)['rc'] == 0
 
 
 def test_the_uid_of_another_repository_in_a_folder_whose_key_file_is_gone_changes_nothing_for_that_repository(tmp_path):
@@ -278,16 +286,27 @@ def test_another_uid_in_a_remembered_folder_is_asked_about_before_a_key_is_opene
     twin = a_twin(home, tmp_path, team)
     in_the_twin = files_of(twin)
     put(team, in_the_twin)                                # the same key, ANOTHER repository by its UID line
-    a = routine(home)
-    assert refused(a) and 'another UID' in a['tail'] and 'no key is opened' in a['tail'] and HAND.search(a['tail']), a
+    # What a folder is, is the home's word: while the line names another UID than the home registered the folder
+    # with, nothing is done here and no key is opened - with or without the holder's word.
+    for a in (routine(home), routine(home, 'r-team', '--take_clear'), unprotect_answer(home)):
+        assert a['rc'] != 0 and 'another UID' in a['tail'] and 'no key is opened' in a['tail'] and AS_REGISTERED in a['tail'], a
+        assert files_of(team) == in_the_twin
     st = status(home)                                     # (said with no key)
+    assert st['status'].get('remembered_other_uid') is True and st['status'].get('not_as_registered') is True, st
+    # The holder gives the folder to the twin (its first folder unplugged, the folder's new name taken by the home).
+    # This machine remembers ANOTHER repository in the folder: asked about, as before, before a key is opened.
+    given_to(home, team, 'r-twin')
+    a = routine(home, 'r-twin')
+    assert refused(a) and 'another UID' in a['tail'] and 'no key is opened' in a['tail'] and HAND.search(a['tail']), a
+    st = status(home, 'r-twin')                           # (said with no key)
     assert st['status'].get('remembered_other_uid') is True and 'ANOTHER UID' in st['tail'], st
-    u = unprotect_answer(home)
+    assert not st['status'].get('not_as_registered'), st
+    u = unprotect_answer(home, 'r-twin')
     assert u['rc'] != 0 and 'another UID' in u['tail'] and files_of(team) == in_the_twin, u
-    rc, answer, out = home.answer('protection', 'protect', 'r-team', '--unattended', '--take_clear')
+    rc, answer, out = home.answer('protection', 'protect', 'r-twin', '--unattended', '--take_clear')
     assert rc == 0 and answer.get('sealed_only') is True, out[-600:]
     assert any('ANOTHER UID' in t for t in answer.get('taken_on_word') or []) and 'on your word (--take_clear) - ANOTHER UID' in out, out[-800:]
-    assert not status(home)['status'].get('remembered_other_uid') and routine(home)['rc'] == 0
+    assert not status(home, 'r-twin')['status'].get('remembered_other_uid') and routine(home, 'r-twin')['rc'] == 0
 
 
 def test_another_key_under_the_folder_s_own_uid_is_asked_about_once_its_pin_is_out(tmp_path):
@@ -395,10 +414,18 @@ def test_unprotect_asks_about_another_repository_in_a_remembered_folder_as_prote
     theirs = files_of(other)
     put(team, theirs)                                     # the folder holds the other sealed-only repository, whole
     before = A.memory(home)
+    # (somebody who writes the folder: the home did not register it as that repository - no key is opened)
     a = unprotect_answer(home)
-    assert a['rc'] != 0 and 'ANOTHER sealed-only repository' in a['tail'] and 'cx protection protect r-team' in a['tail'], a
-    assert HAND.search(a['tail']) and files_of(team) == theirs and A.memory(home) == before, a
+    assert a['rc'] != 0 and AS_REGISTERED in a['tail'] and 'no key is opened' in a['tail'], a
+    assert files_of(team) == theirs and A.memory(home) == before, a
     b = routine(home)
+    assert b['rc'] != 0 and AS_REGISTERED in b['tail'] and files_of(team) == theirs and A.memory(home) == before, b
+    # the holder moved it here: this machine remembers ANOTHER repository in the folder, and asks as protect does
+    given_to(home, team, 'r-other')
+    a = unprotect_answer(home, 'r-other')
+    assert a['rc'] != 0 and 'ANOTHER sealed-only repository' in a['tail'] and 'cx protection protect r-other' in a['tail'], a
+    assert HAND.search(a['tail']) and files_of(team) == theirs and A.memory(home) == before, a
+    b = routine(home, 'r-other')
     assert refused(b) and files_of(team) == theirs, b
 
 
@@ -483,22 +510,25 @@ def test_a_memory_that_cannot_be_read_after_the_key_was_opened_stops_protect(tmp
 def test_the_line_to_empty_is_named_as_a_command_that_works_when_it_is_copied(tmp_path):
     home, team, people = make(tmp_path)
     soft = add_other(home, tmp_path, name = 'r-soft', uid = SOFT_UID, strict = False)
-    put(team, files_of(soft))                             # the owner gives the folder to a repository that is NOT to be sealed-only
-    st = status(home)
-    assert (pr.KNOWN_AT + R.note_name(home)) in st['tail'], 'status does not name the line of this folder: %s' % st['tail'][-600:]
-    a = routine(home)
-    u = unprotect_answer(home)
+    line_of_the_folder = pr.KNOWN_AT + R.note_name(home)
+    theirs = files_of(soft)                               # the owner gives the folder to a repository that is NOT to be sealed-only:
+    put(team, theirs)
+    given_to(home, team, 'r-soft')                        # (its first folder unplugged, the folder's new name taken by the home)
+    st = status(home, 'r-soft')
+    assert line_of_the_folder in st['tail'], 'status does not name the line of this folder: %s' % st['tail'][-600:]
+    a = routine(home, 'r-soft')
+    u = unprotect_answer(home, 'r-soft')
     assert a['rc'] != 0 and u['rc'] != 0, (a, u)
     for said in (a, u):
         named = HAND.search(said['tail'])
-        assert named and named.group(2) == pr.KNOWN_AT + R.note_name(home), said['tail'][-600:]
+        assert named and named.group(2) == line_of_the_folder, said['tail'][-600:]
         assert named.group(3) == ' ', 'the command is the last word of the sentence: a "!" would be copied with it'
     named = HAND.search(a['tail'])
     assert home.cx('config', 'set', named.group(1), '--meta.%s=' % named.group(2))[0] == 0     # as printed
     assert A.memory(home) == {'read': True, 'key': 1, 'at': 0}
-    b = routine(home)
+    b = routine(home, 'r-soft')
     assert b['rc'] == 0 and b['sealed_only'] is False, 'the folder is still remembered after its line was emptied: %s' % b['tail'][-300:]
-    assert unprotect_answer(home)['rc'] == 0 and routine(home)['rc'] == 0
+    assert unprotect_answer(home, 'r-soft')['rc'] == 0 and routine(home, 'r-soft')['rc'] == 0
 
 
 def test_protect_says_what_take_clear_was_taken_for(tmp_path):
@@ -514,11 +544,15 @@ def test_protect_says_what_take_clear_was_taken_for(tmp_path):
     assert 'on your word (--take_clear) - no sealed list was in the folder' in out
     (team / LIST_FILE).unlink()
     put(team, theirs)                                     # ... then the other repository, whole, before the holder says the word again
-    rc, answer, out = home.answer('protection', 'protect', 'r-team', '--unattended', '--take_clear')
+    # (the word is not taken while the line names another UID than the home registered the folder with)
+    t = brief(home.answer('protection', 'protect', 'r-team', '--unattended', '--take_clear'))
+    assert t['rc'] != 0 and AS_REGISTERED in t['tail'] and files_of(team) == theirs, t
+    given_to(home, team, 'r-other')                       # the holder looked: this folder IS that repository now
+    rc, answer, out = home.answer('protection', 'protect', 'r-other', '--unattended', '--take_clear')
     assert rc == 0 and answer.get('sealed_only') is True, out[-600:]
     took = ' | '.join(answer.get('taken_on_word') or [])
     assert 'ANOTHER key' in took and 'ANOTHER UID' in took, 'the word was taken for another repository and nothing says so: %s' % out[-800:]
-    rc, answer, out = home.answer('protection', 'protect', 'r-team', '--unattended')
+    rc, answer, out = home.answer('protection', 'protect', 'r-other', '--unattended')
     assert rc == 0 and answer.get('taken_on_word') == [], out[-400:]
 
 
