@@ -69,6 +69,29 @@ def takes_the_word_out(f):
     return wrapper
 
 
+class HasKeys:
+    """A request of a class that has what a dictionary has - it hands everything on to the dictionary that it holds -
+    and is no mapping by its class."""
+    def __init__(self, words):
+        self.words = dict(words)
+    def __getattr__(self, name):
+        if name == 'words':
+            raise AttributeError(name)
+        return getattr(self.words, name)
+    def __getitem__(self, k):
+        return self.words[k]
+    def __setitem__(self, k, v):
+        self.words[k] = v
+    def __delitem__(self, k):
+        del self.words[k]
+    def __contains__(self, k):
+        return k in self.words
+    def __iter__(self):
+        return iter(self.words)
+    def __len__(self):
+        return len(self.words)
+
+
 class Category(InitCategory):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, module_file_path = __file__, **kwargs)
@@ -127,6 +150,22 @@ class Category(InitCategory):
             got['the thread own word ran'] = r.get('return') == 0
             got['the thread own word got'] = r.get('got')
             got['the thread own word today'] = r.get('today')
+            # (a word of its own that IS a day: an ordinary word there too - it dates nothing)
+            r = self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': '2019-01-01', 'con': False})
+            got['the thread own day got'] = r.get('got')
+            got['the thread own day today'] = r.get('today')
+            # (a request that is a mapping and no dictionary, with an EMPTY set of keys: read as a dictionary there too)
+            import collections
+            r = self.cm.access(collections.UserDict({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+            got['the thread mapping ran'] = r.get('return') == 0
+            got['the thread mapping order'] = r.get('order')
+            # (... and a request of a class that only has what a dictionary has)
+            try:
+                r = self.cm.access(HasKeys({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+                got['the thread class ran'] = r.get('return') == 0
+                got['the thread class order'] = r.get('order')
+            except Exception as e:
+                got['the thread class ran'] = 'raised ' + type(e).__name__
 
         t = threading.Thread(target = work)
         t.start()
@@ -149,6 +188,14 @@ class Category(InitCategory):
         # that is a day dates nothing)
         n = self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': 'whenever', 'con': False})
         d = self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': '2019-01-01', 'con': False})
+        # (a nested request that is a mapping and no dictionary, with an EMPTY set of keys: read as a dictionary)
+        import collections
+        m = self.cm.access(collections.UserDict({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+        # (... and one of a class that only has what a dictionary has)
+        try:
+            k = self.cm.access(HasKeys({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+        except Exception as e:
+            k = {'return': 'raised ' + type(e).__name__}
         kept = None
         if os.path.isfile('cmeta-repro-input.json'):
             with open('cmeta-repro-input.json', encoding = 'utf-8') as f:
@@ -161,7 +208,9 @@ class Category(InitCategory):
                 'nested file holds': (kept or {}).get('as_at'), 'nested file first': (kept or {}).get('first'),
                 'nested no command says': str(e.get('error')),
                 'nested own word ran': n.get('return') == 0, 'nested own word got': n.get('got'), 'nested own word today': n.get('today'),
-                'nested own day got': d.get('got'), 'nested own day today': d.get('today')}
+                'nested own day got': d.get('got'), 'nested own day today': d.get('today'),
+                'nested mapping ran': m.get('return') == 0, 'nested mapping order': m.get('order'),
+                'nested class ran': k.get('return') == 0, 'nested class order': k.get('order')}
 '''.replace('@ANNOTATION@', ANNOTATION)
 
 META = '''artifact: demo.shape,3d4e5f6071829304
@@ -268,6 +317,123 @@ r = cm.access({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'as_a
 out['an empty word'] = [r.get('return'), r.get('got'), r.get('order'), r.get('today')]
 out['after an empty word'] = pr.as_at()
 
+# a request that is a mapping and no dictionary: read as a dictionary - with the word of the keys, with the date
+# word, with neither (an EMPTY set of keys is handed: no key is made, read or printed). The day is the story's TYPED.
+import collections.abc
+import types
+
+
+class OwnMapping(collections.abc.Mapping):
+    """A mapping of a class of its own: no dictionary, no UserDict."""
+    def __init__(self, words):
+        self.words = dict(words)
+    def __getitem__(self, k):
+        return self.words[k]
+    def __iter__(self):
+        return iter(self.words)
+    def __len__(self):
+        return len(self.words)
+
+
+class LikeOne:
+    """A class that can do what a dictionary can - keys(), copy(), get(), [], in: it hands everything on to the
+    dictionary that it holds - and is no mapping by its class."""
+    def __init__(self, words):
+        self.words = dict(words)
+    def __getattr__(self, name):
+        if name == 'words':
+            raise AttributeError(name)
+        return getattr(self.words, name)
+    def __getitem__(self, k):
+        return self.words[k]
+    def __setitem__(self, k, v):
+        self.words[k] = v
+    def __delitem__(self, k):
+        del self.words[k]
+    def __contains__(self, k):
+        return k in self.words
+    def __iter__(self):
+        return iter(self.words)
+    def __len__(self):
+        return len(self.words)
+
+
+OTHER_KINDS = (('UserDict', collections.UserDict), ('mapping proxy', types.MappingProxyType),
+               ('a mapping of a class of its own', OwnMapping), ('a class with keys() that is no mapping', LikeOne))
+out['a mapping'] = []
+for kind, make in OTHER_KINDS:
+    seen = [kind]
+    try:
+        r = cm.access(make({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+        seen += [r.get('return'), r.get('order'), pr.keys() is None]
+        r = cm.access(make({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'as_at': '2020-06-20', 'last': 2, 'con': False}))
+        seen += [r.get('got'), r.get('order'), r.get('today'), pr.as_at() is None]
+        r = cm.access(make({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'con': False}))
+        seen += [r.get('return'), r.get('order')]
+    except Exception as e:
+        seen += ['raised ' + type(e).__name__]
+    out['a mapping'].append(seen)
+
+
+class CannotSay(collections.UserDict):
+    """A mapping that cannot say which words it holds."""
+    def __contains__(self, k):
+        raise RuntimeError('made up: this request cannot say what it holds')
+
+
+try:
+    r = cm.access(CannotSay({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+    out['a mapping that cannot say'] = [r.get('return'), r.get('order'), pr.keys() is None]
+except Exception as e:
+    out['a mapping that cannot say'] = ['raised %%s' %% type(e).__name__, None, pr.keys() is None]
+
+class CannotBeRead(collections.UserDict):
+    """A mapping that cannot be read as a dictionary - its keys() raises; whatever else is asked of it works (a
+    request that went on as this object would be answered, with the word of the keys among its words)."""
+    def keys(self):
+        raise RuntimeError('made up: this request cannot be read')
+
+
+try:
+    r = cm.access(CannotBeRead({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+    out['a mapping that cannot be read'] = ['answered %%s' %% r.get('return'), r.get('order'), pr.keys() is None, pr.as_at() is None]
+except RuntimeError as e:
+    out['a mapping that cannot be read'] = ['raised: %%s' %% e, None, pr.keys() is None, pr.as_at() is None]
+
+
+class KeysIsNoMethod(collections.UserDict):
+    """A request whose `keys` is a list and no method: nothing reads it as a dictionary; whatever else is asked of
+    it works."""
+    keys = ['category', 'command']
+
+
+try:
+    r = cm.access(KeysIsNoMethod({'category': 'demo.shape', 'command': 'anyword', 'first': 1, pr.WORD: {}, 'con': False}))
+    out['keys that is no method'] = ['answered ' + str(r.get('return')), r.get('order'), pr.keys() is None, pr.as_at() is None]
+except Exception as e:
+    out['keys that is no method'] = ['raised ' + type(e).__name__, None, pr.keys() is None, pr.as_at() is None]
+r = cm.access({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'con': False})
+out['after keys that is no method'] = [r.get('return'), r.get('order')]
+
+# the scope of a call: read out of a request that is a mapping as out of a dictionary. The repository of the made-up
+# category is hidden for the call - the category is not found -, and the next call, with no scope, finds it again
+out['a scope'] = []
+for kind, make in (('dictionary', dict), ('ChainMap', lambda d: collections.ChainMap({}, d))) + OTHER_KINDS:
+    seen = [kind]
+    try:
+        r = cm.access(make({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'hide_repos': 'r-pub', 'con': False}))
+        seen += [r.get('return'), str(r.get('error'))[:200]]
+        r = cm.access(make({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'con': False}))
+        seen += [r.get('return'), r.get('order')]
+        # (a clearance that is none is refused - whatever kind of request names it -, and the next call runs)
+        r = cm.access(make({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'clearance': 'no such clearance', 'con': False}))
+        seen += [r.get('return'), str(r.get('error'))[:200]]
+        r = cm.access(make({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'con': False}))
+        seen += [r.get('return'), r.get('order')]
+    except Exception as e:
+        seen += ['raised ' + type(e).__name__]
+    out['a scope'].append(seen)
+
 # a date word that is refused, alone and beside (an empty set of) keys; a word of keys that is refused, alone and
 # beside such a date word (no key is made, read or printed)
 r = cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': 'not a day', 'con': False})
@@ -287,7 +453,10 @@ SHOWN = ('got', 'type', 'order', 'today', 'the wrapper got', 'nested any word go
          'the thread got', 'the origin holds', 'nested origin got', 'nested origin holds', 'nested wrapped named got', 'nested file is there',
          'nested file holds', 'nested file first', 'nested no command says', 'error',
          'the thread today', 'the thread own word ran', 'the thread own word got', 'the thread own word today',
-         'nested own word ran', 'nested own word got', 'nested own word today', 'nested own day got', 'nested own day today')
+         'nested own word ran', 'nested own word got', 'nested own word today', 'nested own day got', 'nested own day today',
+         'the thread own day got', 'the thread own day today', 'the thread mapping ran', 'the thread mapping order',
+         'nested mapping ran', 'nested mapping order', 'nested class ran', 'nested class order', 'the thread class ran',
+         'the thread class order')
 
 
 def write(path, text):
@@ -385,7 +554,9 @@ def story(tmp_path_factory):
                  'no command, a request of another class', 'a word that raises', 'after a word that raises',
                  'a refused word alone', 'a refused word beside keys', 'after a refused word beside keys', 'refused keys alone',
                  'two refused words', 'after two refused words',
-                 'a word whose text raises', 'after a word whose text raises', 'an empty word', 'after an empty word'):
+                 'a word whose text raises', 'after a word whose text raises', 'an empty word', 'after an empty word',
+                 'a mapping', 'a mapping that cannot say', 'a mapping that cannot be read', 'a scope',
+                 'keys that is no method', 'after keys that is no method'):
         s[name] = shown(py[name])
     return s
 
@@ -489,6 +660,7 @@ def test_in_a_thread_a_word_stays_an_ordinary_word_and_no_date_is_set(story, way
     assert r.get('the thread today') not in (None, RUN), r
     assert r.get('the thread own word ran') is True and r.get('the thread own word got') == 'whenever', r
     assert r.get('the thread own word today') == r.get('the thread today'), r
+    assert r.get('the thread own day got') == '2019-01-01' and r.get('the thread own day today') == r.get('the thread today'), r
 
 
 @WAYS
@@ -547,6 +719,59 @@ def test_an_empty_word_arrives_as_it_is_and_no_date_is_set(story):
     r = story['an empty word']
     assert r[:3] == [0, '', ['first', 'as_at']] and r[3] not in (None, RUN), r
     assert story['after an empty word'] is None, story['after an empty word']
+
+
+def test_a_request_that_is_a_mapping_and_no_dictionary_is_read_as_a_dictionary(story):
+    # (the word of the keys never reaches a command as an ordinary word, and no key outlives the call; the date word
+    # dates the call as it does in a dictionary; a mapping that names neither runs as a dictionary does. A mapping
+    # of the standard library, one of a class of its own, and a class that only has what a dictionary has)
+    assert [seen[0] for seen in story['a mapping']] == ['UserDict', 'mapping proxy', 'a mapping of a class of its own',
+                                                        'a class with keys() that is no mapping'], story['a mapping']
+    for seen in story['a mapping']:
+        assert seen[1:4] == [0, ['first'], True], seen
+        assert seen[4:8] == [TYPED, ['first', 'as_at', 'last'], RUN, True], seen
+        assert seen[8:] == [0, ['first']], seen
+
+
+def test_a_mapping_that_cannot_say_which_words_it_holds_is_read_as_a_dictionary_too(story):
+    assert story['a mapping that cannot say'] == [0, ['first'], True], story['a mapping that cannot say']
+
+
+def test_a_mapping_that_cannot_be_read_as_a_dictionary_raises_at_the_door_and_leaves_nothing_behind(story):
+    # (it does not go on as the object that it is, with the word of the keys among the words of the command)
+    seen = story['a mapping that cannot be read']
+    assert seen[0] == 'raised: made up: this request cannot be read' and seen[2:] == [True, True], seen
+
+
+def test_a_request_whose_keys_is_no_method_raises_at_the_door_leaves_nothing_behind_and_the_next_call_runs(story):
+    # (it has `keys` and cannot be read as a dictionary: it does not pass the door as the object that it is)
+    assert story['keys that is no method'] == ['raised TypeError', None, True, True], story['keys that is no method']
+    assert story['after keys that is no method'] == [0, ['first']], story['after keys that is no method']
+
+
+def test_the_scope_of_a_call_is_read_out_of_a_request_that_is_a_mapping_as_out_of_a_dictionary(story):
+    # (a call that names a scope never runs without it: hide_repos, and with it the clearance, the repositories that
+    # a call may read or write and the label of what has none are read where the keys and the date word are)
+    assert [seen[0] for seen in story['a scope']] == ['dictionary', 'ChainMap', 'UserDict', 'mapping proxy', 'a mapping of a class of its own',
+                                                      'a class with keys() that is no mapping'], story['a scope']
+    said = story['a scope'][0]
+    assert said[5] not in (0, None) and 'unknown clearance "no such clearance"' in said[6], said
+    for seen in story['a scope']:
+        assert seen[1] not in (0, None) and 'demo.shape' in seen[2] and 'not found' in seen[2], seen
+        assert seen[3:5] == [0, ['first']], seen
+        assert seen[5:7] == said[5:7] and seen[7:] == [0, ['first']], seen
+
+
+@WAYS
+def test_a_mapping_in_a_nested_call_and_in_a_thread_is_read_as_a_dictionary_too(story, way):
+    # (the door is the door of every call - the outermost one, one that a command makes, one of another thread)
+    # (for a mapping of the standard library, and for a class that only has what a dictionary has)
+    r = story[way]['callsothers']
+    assert r.get('nested mapping ran') is True and r.get('nested mapping order') == ['first'], r
+    assert r.get('nested class ran') is True and r.get('nested class order') == ['first'], r
+    r = story[way]['threadinside']
+    assert r.get('the thread mapping ran') is True and r.get('the thread mapping order') == ['first'], r
+    assert r.get('the thread class ran') is True and r.get('the thread class order') == ['first'], r
 
 
 def test_a_word_that_is_refused_beside_keys_leaves_no_key_and_no_date_behind(story):

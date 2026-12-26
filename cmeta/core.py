@@ -618,6 +618,16 @@ class CMeta:
         from . import protected as _pr
         home = _pr.home_of(self)
         keys_set = date_set = False
+        if not isinstance(request, dict) and hasattr(request, 'keys'):
+            # A request that is no dictionary and holds its words as one does - a mapping of another kind
+            # (collections.UserDict, a ChainMap, a mapping proxy, a class of its own), or any class that has
+            # keys() - is read as a dictionary from here on: the word of the keys, the date word (below) and the
+            # scope of the call (hide_repos, clearance, allow_repos, write_repos, default_sensitivity:
+            # _access_scoped) are taken out of a dictionary alone. The word of the keys must never reach a command
+            # as an ordinary word, and a call that names a scope must never run without it. A request that has
+            # keys() and cannot be read as a dictionary raises here, before anything is set - as a request that is
+            # no mapping at all does further down.
+            request = dict(request)
         if isinstance(request, dict):
             # The date word of the outermost call is READ first - a word of a request is one of its keys - and its
             # place among the words is worked out: what can raise here (a word whose comparison or text raises, a
