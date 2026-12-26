@@ -1029,6 +1029,122 @@ def prefer_speed():
         return False
 
 
+def script_env_line(
+    name: str,  # The variable.
+    value: str,  # Its value; with packed, the part in front of the variable's own value before.
+    packed: bool = False,  # The value ends with the variable's own value before (written %NAME% / ${NAME}).
+    windows: bool = None,  # A .bat (True) or a .sh (False); None: this system's kind.
+):
+    """
+        The line of a script that sets a variable, its value quoted for the script's shell so that it keeps its
+        text: set "NAME=VALUE" with each "%" doubled in a .bat (the quotes protect & | < > ^); export NAME='VALUE'
+        in a .sh (nothing in single quotes is expanded: $, `, \\, " stay as they are).
+
+        Returns:
+            str: The line, without its end of line.
+    """
+
+    if windows is None:
+        windows = os.name == 'nt'
+
+    value = '' if value is None else str(value)
+
+    if windows:
+        text = value.replace('%', '%%')
+        if packed:
+            text += f'%{name}%'
+        return f'set "{name}={text}"'
+
+    import shlex
+
+    text = shlex.quote(value) if value != '' or not packed else ''
+    if packed:
+        text += '"${' + name + '}"'
+    return f'export {name}={text}'
+
+
+def open_interactive_shell(
+    env: dict,  # The variables of the shell.
+    prompt: str = '',  # A mark in front of its prompt ("cmeta" gives "(cmeta) "); empty: the shell as it is.
+    with_error: bool = False,  # Return (exit code, error text) instead of the exit code alone.
+):
+    """
+        An interactive shell of this system in the current folder with these variables: cmd.exe on Windows, $SHELL
+        (else /bin/sh) elsewhere. With a prompt mark: cmd.exe gets PROMPT, bash a start-up file that reads
+        ~/.bashrc first, zsh a ZDOTDIR whose files read the user's own first, another shell PS1; and CMETA_SHELL. A
+        POSIX shell is then started with -i: interactive (its start-up files, its prompt) even when its input is not a
+        terminal.
+
+        Returns:
+            int: The shell's exit code (-1 when it could not be started); with with_error, (code, error text).
+    """
+
+    import subprocess
+    import tempfile
+    import shutil
+
+    env = dict(env or {})
+    folder = None
+
+    if os.name == 'nt':
+        shell_cmd = ['cmd.exe']
+        if prompt:
+            env['CMETA_SHELL'] = prompt
+            env['PROMPT'] = '(' + prompt.replace('$', '$$') + ') ' + env.get('PROMPT', '$P$G')
+    else:
+        shell = os.environ.get('SHELL', '/bin/sh')
+        shell_cmd = [shell]
+        if prompt:
+            env['CMETA_SHELL'] = prompt
+            mark = '(' + prompt + ') '
+            quoted = mark.replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('`', '\\`')
+            name = os.path.basename(shell)
+            try:
+                if name == 'bash':
+                    folder = tempfile.mkdtemp(prefix = 'cmeta-shell-')
+                    rc = os.path.join(folder, 'bashrc')
+                    with open(rc, 'w', encoding = 'utf-8', newline = '\n') as f:
+                        # what an interactive bash reads by itself (--rcfile replaces both)
+                        f.write('[ -f /etc/bash.bashrc ] && . /etc/bash.bashrc\n')
+                        f.write('[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n')
+                        f.write(f'PS1="{quoted}${{PS1}}"\n')
+                    shell_cmd = [shell, '--rcfile', rc, '-i']
+                elif name == 'zsh':
+                    folder = tempfile.mkdtemp(prefix = 'cmeta-shell-')
+                    with open(os.path.join(folder, '.zshenv'), 'w', encoding = 'utf-8', newline = '\n') as f:
+                        f.write('[ -f "$HOME/.zshenv" ] && . "$HOME/.zshenv"\n')
+                    with open(os.path.join(folder, '.zshrc'), 'w', encoding = 'utf-8', newline = '\n') as f:
+                        f.write('ZDOTDIR="$HOME"\n[ -f "$HOME/.zshrc" ] && . "$HOME/.zshrc"\n')
+                        f.write(f'PROMPT="{quoted}${{PROMPT}}"\n')
+                    env['ZDOTDIR'] = folder
+                    shell_cmd = [shell, '-i']
+                else:
+                    env['PS1'] = mark + env.get('PS1', '$ ')
+                    shell_cmd = [shell, '-i']
+            except OSError:
+                env['PS1'] = mark + env.get('PS1', '$ ')
+
+    import sys
+
+    # what this process printed comes before what the shell prints
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+
+    code, error = -1, ''
+    try:
+        code = subprocess.run(shell_cmd, env = env).returncode
+    except OSError as e:
+        error = f'the shell {shell_cmd[0]} could not be started: {e}'
+    finally:
+        if folder:
+            shutil.rmtree(folder, ignore_errors = True)
+
+    return (code, error) if with_error else code
+
+
 def run(
     cmd: str,  # Command to execute.
     cmds: list = None,  # Command to execute.
@@ -1062,6 +1178,8 @@ def run(
                                             # substitute it with new:${key}
     print_env_with_os_sep_on_new_lines: bool = True, # If True, separate env print with os sep on new lines
     skip_print_env: bool = False, # If True, skip printing ENV even in verbose
+    open_shell_instead: bool = False, # Open an interactive shell INSTEAD of running the commands (they are printed).
+    shell_prompt: str = '', # A mark in front of the prompt of a shell opened by open_shell* (e.g. "cmeta").
 ):
     """
         Run CMD with environment.
@@ -1096,11 +1214,22 @@ def run(
             print_env_keys (list): Environment variable keys to print after execution.
             print_extra_line (bool): If True, print an extra blank line in console output.
             print_cur_dir (bool): If True, print current directory before running command.
-            open_shell (bool): Open an interactive shell instead of running a command.
+            open_shell (bool): Open an interactive shell with the command's variables, in its folder, BEFORE the
+                command; when the shell exits, the command runs as usual (unless skip_run).
             open_shell_after (bool): Open an interactive shell after the command finishes.
             pack_existing_env_values (bool): Replace repeated existing environment values with variable references.
             print_env_with_os_sep_on_new_lines (bool): Print path-like environment values one entry per line.
             skip_print_env (bool): Suppress environment output even in verbose mode.
+            open_shell_instead (bool): Open an interactive shell with the command's variables, in its folder,
+                INSTEAD of running the commands: they are printed first, nothing else runs. The returncode is
+                the shell's exit code ('shell': True in the result).
+            shell_prompt (str): A mark put in front of the prompt of a shell that open_shell, open_shell_after or
+                open_shell_instead opens: "(<mark>) " (cmd.exe: PROMPT; bash and zsh: after their own start-up
+                files; another shell: PS1). The shell also gets CMETA_SHELL=<mark>. Empty: the shell as it is.
+
+            A script that save_script writes sets each variable with its value quoted for its shell
+            (set "K=V" with "%" doubled in a .bat; export K='V' in a .sh), so that a value with a space, a
+            quote, "&", "|", "<", ">", "^", "%" or "$" keeps its text.
 
         Returns:
             dict: Unified output with 'return', 'returncode', 'stdout', 'stderr'; with a timeout also
@@ -1208,6 +1337,8 @@ def run(
     env2 = '%' if platform.system() == "Windows" else '}'
 
     print_env = {}
+    # What a saved script sets: the value, and whether its end is the variable's own value before (packed)
+    script_env = {}
     if print_env_keys is None:
         print_env_keys = cur_env.keys()
 
@@ -1215,10 +1346,12 @@ def run(
         if k in cur_env:
             v = str(cur_env[k])
             if k not in os_env or str(os_env[k]) != str(v):
+               script_env[k] = (v, False)
                if pack_existing_env_values and k in os_env:
                   vv = str(os_env[k])
                   j = v.find(vv)
                   if j>=0:
+                     script_env[k] = (v[:j], True)
                      v = v[:j] + env1 + k + env2
                print_env[k] = v
 
@@ -1258,14 +1391,8 @@ def run(
                     print(f'{space}ENV {k}={vx}')
 
             if save_script != '':
-                if os.name == 'nt':
-                    x = 'set'
-                    vv = v
-                else:
-                    x = 'export'
-                    vv = v if ' ' not in v else '"' + v + '"'
-
-                script += f'{x} {k}={vv}\n'
+                value, packed = script_env.get(k, (v, False))
+                script += script_env_line(k, value, packed) + '\n'
 
         if save_script != '':
             script += '\n'
@@ -1334,12 +1461,7 @@ def run(
             print (f'{space}INFO: Opening shell for testing and debugging. Exiting shell will resume cMeta workflow execution:')
             print ('')
 
-        if is_windows:
-            shell_cmd = ["cmd.exe"]
-        else:
-            shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
-
-        subprocess.run(shell_cmd, env = cur_env)
+        open_interactive_shell(cur_env, shell_prompt)
 
         if con:
             print ('')
@@ -1350,7 +1472,32 @@ def run(
 
     returncode = 0
 
-    if not skip_run:
+    if open_shell_instead:
+        # A shell INSTEAD of the commands: they are printed, the person runs them (or anything else) and the
+        # shell's exit code is the returncode
+        if con:
+            print ('')
+            print (f'{space}INFO: a shell instead of the command(s) below, with their variables, in {cur_dir2}:')
+            for _cmd in cmds:
+                print (f'{space}  {_cmd}')
+            print (f'{space}INFO: exit the shell to go on (its exit code is taken as the return code)')
+            print ('')
+
+        returncode, error = open_interactive_shell(cur_env, shell_prompt, with_error = True)
+
+        if con:
+            print ('')
+            print (f'{space}INFO: back from the shell (exit code {returncode})')
+            print ('')
+
+        _result['returncode'] = returncode
+        _result['stdout'] = ''
+        _result['stderr'] = error
+        _result['cur_env'] = cur_env
+        _result['cmd'] = cmds[-1] if cmds else ''
+        _result['shell'] = True
+
+    elif not skip_run:
         for _cmd in cmds:
             if con and (verbose or print_cmd):
                 print (f'{space}{text_cmd} {_cmd}')
@@ -1449,12 +1596,7 @@ def run(
             print (f'{space}INFO: Opening shell for testing and debugging. Exiting shell will resume cMeta workflow execution:')
             print ('')
 
-        if is_windows:
-            shell_cmd = ["cmd.exe"]
-        else:
-            shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
-
-        subprocess.run(shell_cmd, env = cur_env)
+        open_interactive_shell(cur_env, shell_prompt)
 
         if con:
             print ('')

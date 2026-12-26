@@ -3,6 +3,15 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.49.0.1)
+- **`utils.sys.run`: a script for a person, and a shell instead of the commands.** `save_script` writes each variable
+  with its value quoted for its shell (`set "K=V"` with `%` doubled in a .bat, `export K='V'` in a .sh): a value with a
+  space, a quote, `& | < > ^ % $` or a backquote keeps its text (before: `set K=V`, and `"V"` on POSIX only for a
+  space). `open_shell_instead` opens the shell INSTEAD of the commands (they are printed; its exit code is the
+  returncode); `shell_prompt` marks the prompt of any shell it opens (cmd.exe `PROMPT`, bash and zsh after their own
+  start-up files, else `PS1`) and sets `CMETA_SHELL`; `open_shell` and `open_shell_after` without it open the shell as
+  before, and the docstring of `open_shell` says what it does (the shell BEFORE the command, which then runs). New
+  helpers `script_env_line` and `open_interactive_shell`. Used by the task `cmd` of cmeta-aops for `--cmd_prepare` /
+  `--cmd_shell`. Tests: `tests/core_tests/test_utils_sys_run_script_and_shell.py`.
 - **Protected repositories: a repository whose files the engine seals and opens by itself.** `cx protection protect
   <repository> --for=<key>` seals every file of its artifacts with a key of the repository's own (`<file>.fpk`, bound
   to its place; the key itself sealed for the readers in `_cmr.protected.fpk`); `unprotect` writes them back for a
