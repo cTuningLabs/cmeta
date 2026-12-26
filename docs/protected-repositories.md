@@ -170,10 +170,17 @@ pr.entries(artifact_path)                  # its dated entries, oldest first
 pr.records(artifact_path, '20270301')      # each record as it was known on that date
 ```
 
-A request may carry the date of the run (`as_at`): it holds for that call and every call it makes, and `pr.today()`
-answers it. The command of that call still receives the word as its caller wrote it, where it can take it (it names
-`as_at`, or takes any word, or one dictionary); a command that it calls receives the date only where it names
-`as_at` and its caller named none. This part is experimental: its words may still change before the release.
+A request may carry the date of the run (`as_at`): the word of the outermost call of a process's main thread sets
+it - a command line, a server's call for a page -, it holds for that call and every call it makes in that thread,
+and `pr.today()` answers it. A word that is not a date is an error, said before the command runs (an empty word, or
+none, asks for no date). The command of that call still receives the word as its caller wrote it - the same value,
+at the same place among its words - where it can take it (it names `as_at`, or takes any word, or one dictionary),
+and what is kept of the call for a replay (`--repro`, the `origin` of the context) holds it too - the word as it
+was written: a replay holds the same word. A command that it calls receives the date (as `YYYYMMDD`) only where it names
+`as_at` and its caller named none - and not in the categories that manage the home itself (`config`, `repo`,
+`cache`, `category`, `protection`, `protection.key`, `tmp`, `log`, `index`: they run now). In another thread the
+word stays an ordinary word of its request, and no date is set. This part is experimental: its words may still
+change before the release.
 
 ## 9. What it does not do
 

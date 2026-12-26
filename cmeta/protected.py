@@ -611,8 +611,8 @@ def as_at():
 
 
 def set_typed(value):
-    """(the depth of the outermost call, the word `as_at` as its request carried it) - or None. Returns what was
-    set before."""
+    """(the depth of the outermost call, the word `as_at` as its request carried it, the names of the words that
+    followed it there) - or None. Returns what was set before."""
     prev = getattr(_tls, 'typed', None)
     _tls.typed = value
     return prev
@@ -623,6 +623,13 @@ def typed_here():
     in a nested call, in another thread, and where the outermost call named no date."""
     t = getattr(_tls, 'typed', None)
     return t[1] if t is not None and t[0] == getattr(_tls, 'depth', 0) else None
+
+
+def typed_after():
+    """The names of the words that followed `as_at` in the request of the outermost call - its place among them -,
+    for the command of that call alone (as typed_here); none elsewhere."""
+    t = getattr(_tls, 'typed', None)
+    return t[2] if t is not None and len(t) > 2 and t[0] == getattr(_tls, 'depth', 0) else ()
 
 
 def set_date(value):

@@ -12,6 +12,7 @@ import os
 import sys
 import time
 import inspect
+import functools
 
 from typing import Dict, Any, List, Optional
 from pathlib import Path
@@ -35,41 +36,61 @@ def _run_date():
     return _pr.as_at()
 
 
-_takes = {}
+@functools.lru_cache(maxsize=512)
+def _names_as_at(func):
+    try:
+        # (the annotations are not worked out: one that names nothing defined at run time must not stop the call)
+        return 'as_at' in inspect.signature(func, **utils.cli._SIGNATURE_ARGS).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+@functools.lru_cache(maxsize=512)
+def _has_any_word(func):
+    try:
+        # (asked of the function that is CALLED: behind functools.wraps the wrapper answers for itself)
+        return any(p.kind is inspect.Parameter.VAR_KEYWORD
+                   for p in inspect.signature(func, follow_wrapped=False, **utils.cli._SIGNATURE_ARGS).parameters.values())
+    except (TypeError, ValueError):
+        return False
 
 
 def _takes_as_at(func):
-    """Whether a command function names a parameter as_at (kept per function)."""
-    key = getattr(func, '__func__', func)
-    v = _takes.get(key)
-    if v is None:
-        try:
-            v = 'as_at' in inspect.signature(func).parameters
-        except (TypeError, ValueError):
-            v = False
-        _takes[key] = v
-    return v
-
-
-_takes_any = {}
+    """Whether a command function names a parameter as_at (kept for the last 512 functions asked)."""
+    try:
+        return _names_as_at(getattr(func, '__func__', func))
+    except TypeError:
+        return False       # (a callable that cannot be kept: it has no signature to read either)
 
 
 def _takes_any_word(func):
-    """Whether a command function takes any word (**kwargs) (kept per function)."""
-    key = getattr(func, '__func__', func)
-    v = _takes_any.get(key)
-    if v is None:
-        try:
-            v = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in inspect.signature(func).parameters.values())
-        except (TypeError, ValueError):
-            v = False
-        _takes_any[key] = v
-    return v
+    """Whether a command function takes any word (**kwargs) (kept for the last 512 functions asked)."""
+    try:
+        return _has_any_word(getattr(func, '__func__', func))
+    except TypeError:
+        return False
 
 
 def _typed_date():
     from . import protected as _pr
     return _pr.typed_here()
+
+
+def _word_back(words, word):
+    """The word `as_at` of the outermost call put back among `words` at the place where its caller wrote it: before
+    the first of the words that followed it in the request and that is still among them (the context that the engine
+    adds counts as one that followed) - else at their end."""
+    from . import protected as _pr
+    at = next((name for name in _pr.typed_after() if name in words), None)
+    if at is None:
+        words['as_at'] = word
+        return
+    rest = list(words.items())
+    words.clear()
+    for name, value in rest:
+        if name == at:
+            words['as_at'] = word
+        words[name] = value
 
 class CMeta:
     """A common meta system to manage and reuse common artifacts and their automations."""
@@ -632,14 +653,21 @@ class CMeta:
                     if keys_set:
                         _pr.set_keys(saved_keys)
                     return {'return': 1, 'error': str(e)}
-                saved_date, date_set = _pr.set_date(nd), True
+                # (its place among the words: the ones that followed it - and the context, which the engine puts
+                # behind the words of a request that hands none. Worked out BEFORE the date of the run is set:
+                # nothing between that and the `try` below raises, so that a date never outlives its call - also
+                # for a request whose get() answers for a word that is not among its keys)
+                names = list(request)
+                at = names.index(_pr.DATE_WORD) if _pr.DATE_WORD in names else len(names)
+                after = names[at + 1:] + ([] if 'ctx' in names else ['ctx'])
                 request = dict(request)
                 request.pop(_pr.DATE_WORD, None)
+                saved_date, date_set = _pr.set_date(nd), True
 
         depth = _pr.enter()
         if date_set:
             # (the word as the caller wrote it, for the command of THIS call: it gets it back where it can take it)
-            saved_typed = _pr.set_typed((depth + 1, d))
+            saved_typed = _pr.set_typed((depth + 1, d, after))
         try:
             return self._access_scoped(request)
         finally:
@@ -763,6 +791,13 @@ class CMeta:
 
             origin['params'] = request
 
+            # (the word `as_at` of a dated call left the request: what the call WAS is kept with the word - a replay
+            # that is made from it holds the same word)
+            typed_word = _typed_date()
+            if typed_word is not None and 'as_at' not in request:
+                origin['params'] = dict(request)
+                _word_back(origin['params'], typed_word)
+
             ctx['origin'] = origin
 
         inside_cli = 'cli' in ctx.get('origin',{})
@@ -811,6 +846,10 @@ class CMeta:
                     if self.catch_error(r): return r
 
             request_copy = request.copy()
+
+            typed_word = _typed_date()
+            if typed_word is not None and 'as_at' not in request_copy:
+                _word_back(request_copy, typed_word)            # (the replay of a dated call holds the same word)
 
             # Clean repro request to avoid overwriting reproducibility files
             x_cmd = request_copy.get('_cli', {}).get('cmd',{})
@@ -1123,7 +1162,11 @@ class CMeta:
                         caller = os.path.basename(sys.executable) + f" -m {__package__}"
 
                     if not con:
-                        return self.error(f'"command" key is missing in the request {request}')
+                        # (the request as its caller wrote it: with the word `as_at` of a dated call)
+                        shown, typed_word = dict(request), _typed_date()
+                        if typed_word is not None and 'as_at' not in shown:
+                            _word_back(shown, typed_word)
+                        return self.error(f'"command" key is missing in the request {shown}')
 
                     else:
                         if not control_params.get('help', False):
@@ -1242,6 +1285,19 @@ class CMeta:
                     result['help'] = help_text
 
                 else:
+                    keyword_style = command_func_name.endswith('_') and not command_func_name.endswith('__')
+
+                    # The word `as_at` of the OUTERMOST call became the date of the run (cmeta/protected.py) and left
+                    # the request. The command of that call gets it back as its caller wrote it - the same value, at
+                    # the same place among its words - where it can take it: it names `as_at`, or takes any word
+                    # (**kwargs), or takes one dictionary, as before there was a date of a run; a command that takes
+                    # no such word gets nothing. It is back before the words are logged, and before the words of a
+                    # command line are read by what the command's category describes
+                    typed = _typed_date()
+                    if typed is not None and 'as_at' not in command_params \
+                            and (not keyword_style or _takes_as_at(func) or _takes_any_word(func)):
+                        _word_back(command_params, typed)
+
                     if self_debug:
                         r = utils.sys.find_func_definition(category_api_code, command_func_name)
                         if self.catch_error(r): return r
@@ -1255,8 +1311,6 @@ class CMeta:
 
                     # The text after "--" reaches a command as "unparsed": a keyword-style function without such a
                     # parameter (and without **kwargs) cannot take it - say so in words, not with Python's TypeError
-                    keyword_style = command_func_name.endswith('_') and not command_func_name.endswith('__')
-
                     if keyword_style and 'unparsed' in command_params:
                         try:
                             takes_unparsed = any(p.name == 'unparsed' or p.kind == inspect.Parameter.VAR_KEYWORD
@@ -1294,17 +1348,9 @@ class CMeta:
 
                             return self.error(f"{r['error']}\n\nRerun with {extra_flags_help}--help to view API usage and options")
 
-                    # The word `as_at` of the OUTERMOST call became the date of the run (cmeta/protected.py) and left
-                    # the request. The command of that call gets it back as its caller wrote it, where it can take
-                    # it - it names `as_at`, or takes any word (**kwargs), or takes one dictionary -, as before there
-                    # was a date of a run; a command that takes no such word gets nothing.
                     # The date of the run reaches a NESTED command that takes `as_at` and names none (and the calls
                     # that manage the home run now)
-                    typed = _typed_date()
-                    if typed is not None and 'as_at' not in command_params \
-                            and (not keyword_style or _takes_as_at(func) or _takes_any_word(func)):
-                        command_params['as_at'] = typed
-                    elif keyword_style and 'as_at' not in command_params and _run_date() is not None \
+                    if typed is None and keyword_style and 'as_at' not in command_params and _run_date() is not None \
                             and str(category_obj or '').split(',')[0].split('::')[-1].strip().lower() not in _pr_NOW and _takes_as_at(func):
                         command_params['as_at'] = _run_date()
 
