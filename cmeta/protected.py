@@ -610,6 +610,21 @@ def as_at():
     return getattr(_tls, 'date', None)
 
 
+def set_typed(value):
+    """(the depth of the outermost call, the word `as_at` as its request carried it) - or None. Returns what was
+    set before."""
+    prev = getattr(_tls, 'typed', None)
+    _tls.typed = value
+    return prev
+
+
+def typed_here():
+    """The word `as_at` as the request of the outermost call carried it - for the command of THAT call alone: None
+    in a nested call, in another thread, and where the outermost call named no date."""
+    t = getattr(_tls, 'typed', None)
+    return t[1] if t is not None and t[0] == getattr(_tls, 'depth', 0) else None
+
+
 def set_date(value):
     prev = getattr(_tls, 'date', None)
     _tls.date = value

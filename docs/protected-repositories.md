@@ -171,7 +171,9 @@ pr.records(artifact_path, '20270301')      # each record as it was known on that
 ```
 
 A request may carry the date of the run (`as_at`): it holds for that call and every call it makes, and `pr.today()`
-answers it. This part is experimental: its words may still change before the release.
+answers it. The command of that call still receives the word as its caller wrote it, where it can take it (it names
+`as_at`, or takes any word, or one dictionary); a command that it calls receives the date only where it names
+`as_at` and its caller named none. This part is experimental: its words may still change before the release.
 
 ## 9. What it does not do
 

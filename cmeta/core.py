@@ -50,6 +50,27 @@ def _takes_as_at(func):
         _takes[key] = v
     return v
 
+
+_takes_any = {}
+
+
+def _takes_any_word(func):
+    """Whether a command function takes any word (**kwargs) (kept per function)."""
+    key = getattr(func, '__func__', func)
+    v = _takes_any.get(key)
+    if v is None:
+        try:
+            v = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in inspect.signature(func).parameters.values())
+        except (TypeError, ValueError):
+            v = False
+        _takes_any[key] = v
+    return v
+
+
+def _typed_date():
+    from . import protected as _pr
+    return _pr.typed_here()
+
 class CMeta:
     """A common meta system to manage and reuse common artifacts and their automations."""
     
@@ -616,6 +637,9 @@ class CMeta:
                 request.pop(_pr.DATE_WORD, None)
 
         depth = _pr.enter()
+        if date_set:
+            # (the word as the caller wrote it, for the command of THIS call: it gets it back where it can take it)
+            saved_typed = _pr.set_typed((depth + 1, d))
         try:
             return self._access_scoped(request)
         finally:
@@ -623,6 +647,7 @@ class CMeta:
             if keys_set:
                 _pr.set_keys(saved_keys)
             if date_set:
+                _pr.set_typed(saved_typed)
                 _pr.set_date(saved_date)
 
     def _access_scoped(
@@ -1269,9 +1294,17 @@ class CMeta:
 
                             return self.error(f"{r['error']}\n\nRerun with {extra_flags_help}--help to view API usage and options")
 
-                    # The date of the run (cmeta/protected.py) reaches a nested command that takes `as_at` and names
-                    # none - a command that takes no such word gets nothing (and the calls that manage the home run now)
-                    if keyword_style and 'as_at' not in command_params and _run_date() is not None \
+                    # The word `as_at` of the OUTERMOST call became the date of the run (cmeta/protected.py) and left
+                    # the request. The command of that call gets it back as its caller wrote it, where it can take
+                    # it - it names `as_at`, or takes any word (**kwargs), or takes one dictionary -, as before there
+                    # was a date of a run; a command that takes no such word gets nothing.
+                    # The date of the run reaches a NESTED command that takes `as_at` and names none (and the calls
+                    # that manage the home run now)
+                    typed = _typed_date()
+                    if typed is not None and 'as_at' not in command_params \
+                            and (not keyword_style or _takes_as_at(func) or _takes_any_word(func)):
+                        command_params['as_at'] = typed
+                    elif keyword_style and 'as_at' not in command_params and _run_date() is not None \
                             and str(category_obj or '').split(',')[0].split('::')[-1].strip().lower() not in _pr_NOW and _takes_as_at(func):
                         command_params['as_at'] = _run_date()
 

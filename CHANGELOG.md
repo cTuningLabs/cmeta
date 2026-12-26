@@ -16,7 +16,8 @@ All notable changes to cMeta are documented here, newest first.
   the pin of each repository key it opened, a note of its unprotect, and what it sealed as sealed-only: `protect`
   there cannot be made to end less strict by somebody who writes the folder and holds no key - it does nothing and
   says what it needs. Dated records (`ck/<YYYYMMDD>/`) of any artifact are read as of a date (`entries`,
-  `records`, the word `as_at` of a request; experimental). Without libsodium everything works as before and
+  `records`, the word `as_at` of a request; experimental - the command of the call still receives the word as its
+  caller wrote it, also one that takes any word or one dictionary). Without libsodium everything works as before and
   protected repositories stay locked; a repository that is not protected, and a home that has none, behave as
   before. A folder is the repository that the home registered it as: where its `_cmr.yaml` names another
   UID - or the home's list names the folder twice, under two names -, `protect`, `unprotect`, `readers` and
