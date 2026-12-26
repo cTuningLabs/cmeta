@@ -121,6 +121,12 @@ class Category(InitCategory):
             r = self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'con': False})
             got['the thread ran'] = r.get('return') == 0
             got['the thread got'] = r.get('got')
+            got['the thread today'] = r.get('today')
+            # (a word of its own that is no day: in a thread it is an ordinary word of its request)
+            r = self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': 'whenever', 'con': False})
+            got['the thread own word ran'] = r.get('return') == 0
+            got['the thread own word got'] = r.get('got')
+            got['the thread own word today'] = r.get('today')
 
         t = threading.Thread(target = work)
         t.start()
@@ -138,6 +144,11 @@ class Category(InitCategory):
         o = self.cm.access({'category': 'demo.shape', 'command': 'origin', 'con': False})
         w = self.cm.access({'category': 'demo.shape', 'command': 'wrappednamed', 'con': False})
         self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'repro': True, 'con': False})
+        e = self.cm.access({'category': 'demo.shape', 'first': 1, 'con': False})
+        # (nested requests with a word of their own: an ordinary word there - one that is no day is not refused, one
+        # that is a day dates nothing)
+        n = self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': 'whenever', 'con': False})
+        d = self.cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': '2019-01-01', 'con': False})
         kept = None
         if os.path.isfile('cmeta-repro-input.json'):
             with open('cmeta-repro-input.json', encoding = 'utf-8') as f:
@@ -147,7 +158,10 @@ class Category(InitCategory):
                     os.remove(name)
         return {'return': 0, 'got': q.get('as_at'), 'nested origin got': o.get('got'), 'nested origin holds': o.get('the origin holds'),
                 'nested wrapped named got': w.get('got'), 'nested file is there': kept is not None,
-                'nested file holds': (kept or {}).get('as_at'), 'nested file first': (kept or {}).get('first')}
+                'nested file holds': (kept or {}).get('as_at'), 'nested file first': (kept or {}).get('first'),
+                'nested no command says': str(e.get('error')),
+                'nested own word ran': n.get('return') == 0, 'nested own word got': n.get('got'), 'nested own word today': n.get('today'),
+                'nested own day got': d.get('got'), 'nested own day today': d.get('today')}
 '''.replace('@ANNOTATION@', ANNOTATION)
 
 META = '''artifact: demo.shape,3d4e5f6071829304
@@ -210,18 +224,70 @@ class Odd(dict):
 
 
 try:
-    r = cm.access(Odd({'category': 'demo.shape', 'command': 'anyword', 'con': False}))
-    out['an odd request'] = 'answered %%s, today %%s' %% (r.get('return'), r.get('today'))
+    r = cm.access(Odd({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'con': False}))
+    out['an odd request'] = 'answered %%s, got %%s, order %%s, dated %%s' %% (r.get('return'), r.get('got'), r.get('order'), r.get('today') == %r)
 except Exception as e:
     out['an odd request'] = 'raised %%s' %% type(e).__name__
 out['after the odd request, the date of the run'] = pr.as_at()
 out['after the odd request, a call without the word'] = cm.access({'category': 'demo.shape', 'command': 'named', 'con': False})
+
+import collections
+out['no command, a request of another class'] = cm.access(collections.OrderedDict([('category', 'demo.shape'), ('first', 1), ('con', False)]))
+
+
+class Raises:
+    """A word whose comparison raises."""
+    def __eq__(self, other):
+        raise RuntimeError('made up: this word cannot be compared')
+
+
+# (an EMPTY set of keys is handed: no key is made, read or printed)
+try:
+    r = cm.access({'category': 'demo.shape', 'command': 'anyword', pr.WORD: {}, 'as_at': Raises(), 'con': False})
+    out['a word that raises'] = 'answered %%s' %% r.get('return')
+except RuntimeError as e:
+    out['a word that raises'] = 'raised: %%s' %% e
+out['after a word that raises'] = [pr.keys() is None, pr.as_at() is None]
+
+
+class RaisesAsText:
+    """A word whose text raises (its comparison works)."""
+    def __str__(self):
+        raise RuntimeError('made up: this word has no text')
+
+
+try:
+    r = cm.access({'category': 'demo.shape', 'command': 'anyword', pr.WORD: {}, 'as_at': RaisesAsText(), 'con': False})
+    out['a word whose text raises'] = 'answered %%s' %% r.get('return')
+except RuntimeError as e:
+    out['a word whose text raises'] = 'raised: %%s' %% e
+out['after a word whose text raises'] = [pr.keys() is None, pr.as_at() is None]
+
+# an empty word: an ordinary word of its request, and no date
+r = cm.access({'category': 'demo.shape', 'command': 'anyword', 'first': 1, 'as_at': '', 'con': False})
+out['an empty word'] = [r.get('return'), r.get('got'), r.get('order'), r.get('today')]
+out['after an empty word'] = pr.as_at()
+
+# a date word that is refused, alone and beside (an empty set of) keys; a word of keys that is refused, alone and
+# beside such a date word (no key is made, read or printed)
+r = cm.access({'category': 'demo.shape', 'command': 'anyword', 'as_at': 'not a day', 'con': False})
+out['a refused word alone'] = [r.get('return'), str(r.get('error'))[:300]]
+r = cm.access({'category': 'demo.shape', 'command': 'anyword', pr.WORD: {}, 'as_at': 'not a day', 'con': False})
+out['a refused word beside keys'] = [r.get('return'), str(r.get('error'))[:300]]
+out['after a refused word beside keys'] = [pr.keys() is None, pr.as_at() is None]
+r = cm.access({'category': 'demo.shape', 'command': 'anyword', pr.WORD: 'no keys', 'con': False})
+out['refused keys alone'] = [r.get('return'), str(r.get('error'))[:300]]
+r = cm.access({'category': 'demo.shape', 'command': 'anyword', pr.WORD: 'no keys', 'as_at': 'not a day', 'con': False})
+out['two refused words'] = [r.get('return'), str(r.get('error'))[:300]]
+out['after two refused words'] = [pr.keys() is None, pr.as_at() is None]
 sys.stdout.write('ANSWER ' + json.dumps(out, default = str))
-''' % (COMMANDS, TYPED, TYPED, TYPED, TYPED, TYPED, TYPED, TYPED)
+''' % (COMMANDS, TYPED, TYPED, TYPED, TYPED, TYPED, TYPED, TYPED, RUN)
 
 SHOWN = ('got', 'type', 'order', 'today', 'the wrapper got', 'nested any word got', 'nested named got', 'nested errors', 'the thread ran',
          'the thread got', 'the origin holds', 'nested origin got', 'nested origin holds', 'nested wrapped named got', 'nested file is there',
-         'nested file holds', 'nested file first', 'error')
+         'nested file holds', 'nested file first', 'nested no command says', 'error',
+         'the thread today', 'the thread own word ran', 'the thread own word got', 'the thread own word today',
+         'nested own word ran', 'nested own word got', 'nested own word today', 'nested own day got', 'nested own day today')
 
 
 def write(path, text):
@@ -315,7 +381,11 @@ def story(tmp_path_factory):
     s['python'] = {k: shown(v) for k, v in py['with the word'].items()}
     s['python, among other words'] = {k: shown(v) for k, v in py['among other words'].items()}
     for name in ('a number', 'a command that raises', 'after it, the date of the run', 'after it, a call without the word', 'kept',
-                 'an odd request', 'after the odd request, the date of the run', 'after the odd request, a call without the word', 'no command'):
+                 'an odd request', 'after the odd request, the date of the run', 'after the odd request, a call without the word', 'no command',
+                 'no command, a request of another class', 'a word that raises', 'after a word that raises',
+                 'a refused word alone', 'a refused word beside keys', 'after a refused word beside keys', 'refused keys alone',
+                 'two refused words', 'after two refused words',
+                 'a word whose text raises', 'after a word whose text raises', 'an empty word', 'after an empty word'):
         s[name] = shown(py[name])
     return s
 
@@ -402,6 +472,26 @@ def test_a_thread_that_a_dated_command_starts_receives_no_word(story, way):
 
 
 @WAYS
+def test_only_the_outermost_call_reads_a_date_word_a_nested_request_keeps_its_word_as_an_ordinary_word(story, way):
+    # (a word of a nested request is never read as a date: one that is no day is not refused, one that is a day
+    # arrives as it was written and dates nothing - the date of the run stays the outer call's)
+    r = story[way]['callsothers']
+    assert r.get('nested own word ran') is True and r.get('nested own word got') == 'whenever', r
+    assert r.get('nested own word today') == RUN, r
+    assert r.get('nested own day got') == '2019-01-01' and r.get('nested own day today') == RUN, r
+
+
+@WAYS
+def test_in_a_thread_a_word_stays_an_ordinary_word_and_no_date_is_set(story, way):
+    # (the date of a run is the main thread's: a thread that a dated command starts has none, and a word of a
+    # request made there - a day or not - is an ordinary word)
+    r = story[way]['threadinside']
+    assert r.get('the thread today') not in (None, RUN), r
+    assert r.get('the thread own word ran') is True and r.get('the thread own word got') == 'whenever', r
+    assert r.get('the thread own word today') == r.get('the thread today'), r
+
+
+@WAYS
 def test_the_origin_of_the_context_holds_the_word_of_a_dated_call(story, way):
     r = story[way]['origin']
     assert r.get('got') == TYPED and r.get('the origin holds') == TYPED, r
@@ -420,9 +510,9 @@ def test_behind_functools_wraps_a_command_that_names_the_word_gets_the_date_of_t
     assert r.get('nested wrapped named got') == RUN, r
 
 
-def test_a_request_whose_get_answers_for_a_word_that_it_does_not_hold_leaves_no_date_behind(story):
-    # (the request runs dated, as the engine reads it - and the date ends with the call)
-    assert story['an odd request'] == 'answered 0, today %s' % RUN, story['an odd request']
+def test_a_request_whose_get_answers_for_a_word_that_it_does_not_hold_is_not_dated(story):
+    # (a word of a request is one of its keys: the command receives its own words alone, and runs as of today)
+    assert story['an odd request'] == "answered 0, got None, order ['first'], dated False", story['an odd request']
     r = story['after the odd request, a call without the word']
     assert story['after the odd request, the date of the run'] is None and r.get('got') is None and r.get('today') != RUN, r
 
@@ -430,6 +520,46 @@ def test_a_request_whose_get_answers_for_a_word_that_it_does_not_hold_leaves_no_
 def test_the_error_of_a_request_without_a_command_shows_the_request_with_its_word(story):
     said = str(story['no command'].get('error'))
     assert '"command" key is missing' in said and "'as_at': '%s'" % TYPED in said and said.index("'first'") < said.index("'as_at'"), said
+
+
+@WAYS
+def test_the_error_of_a_nested_request_without_a_command_shows_no_word(story, way):
+    # (the word of the outermost call is no word of a request that its command makes)
+    said = story[way]['callsothers'].get('nested no command says')
+    assert '"command" key is missing' in said and "'first': 1" in said and 'as_at' not in said, said
+
+
+def test_the_error_shows_a_request_of_another_class_as_it_is(story):
+    said = str(story['no command, a request of another class'].get('error'))
+    assert '"command" key is missing in the request OrderedDict(' in said and 'as_at' not in said, said
+
+
+def test_a_word_that_raises_while_it_is_read_leaves_no_key_and_no_date_behind(story):
+    # (the word is read before the keys of the call are set: a call that raises there set nothing)
+    assert story['a word that raises'].startswith('raised: made up'), story['a word that raises']
+    assert story['after a word that raises'] == [True, True], story['after a word that raises']
+    # (a word whose comparison works and whose TEXT raises: the text is asked before the keys are set too)
+    assert story['a word whose text raises'].startswith('raised: made up'), story['a word whose text raises']
+    assert story['after a word whose text raises'] == [True, True], story['after a word whose text raises']
+
+
+def test_an_empty_word_arrives_as_it_is_and_no_date_is_set(story):
+    r = story['an empty word']
+    assert r[:3] == [0, '', ['first', 'as_at']] and r[3] not in (None, RUN), r
+    assert story['after an empty word'] is None, story['after an empty word']
+
+
+def test_a_word_that_is_refused_beside_keys_leaves_no_key_and_no_date_behind(story):
+    # (the refusal of the date word is said after the keys of the call are set: they are put back before it)
+    assert story['a refused word alone'][0] > 0 and story['a refused word beside keys'] == story['a refused word alone'], story['a refused word beside keys']
+    assert story['after a refused word beside keys'] == [True, True], story['after a refused word beside keys']
+
+
+def test_where_the_keys_and_the_date_word_are_both_refused_the_keys_are_said_first(story):
+    # (as released: the word of the keys is looked at before a date word is refused)
+    assert story['refused keys alone'][0] > 0 and story['two refused words'] == story['refused keys alone'], story['two refused words']
+    assert story['two refused words'][1] != story['a refused word alone'][1], story['two refused words']
+    assert story['after two refused words'] == [True, True], story['after two refused words']
 
 
 def test_what_is_kept_for_a_replay_holds_the_word_and_the_replay_is_of_the_same_date(story):

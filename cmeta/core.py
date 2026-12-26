@@ -619,6 +619,28 @@ class CMeta:
         home = _pr.home_of(self)
         keys_set = date_set = False
         if isinstance(request, dict):
+            # The date word of the outermost call is READ first - a word of a request is one of its keys - and its
+            # place among the words is worked out: what can raise here (a word whose comparison or text raises, a
+            # request of a class of its own) raises before a key of the call is set. From the first key that a
+            # request HANDS on, nothing between "set" and the `try` below raises: neither a handed key nor a date
+            # outlives its call. (The keys of the machine are opened after an EMPTY set was put in place: a failure
+            # there leaves that empty set, which opens nothing.)
+            d = request[_pr.DATE_WORD] if _pr.outermost() and _pr.DATE_WORD in request else None
+            nd = date_error = after = None
+            if d is not None and d != '':
+                try:
+                    nd = _pr.norm_date(d)
+                except ValueError as e:
+                    date_error = str(e)
+                else:
+                    # (its place among the words: the ones that followed it - and the context, which the engine
+                    # puts behind the words of a request that hands none; the word of the keys is no word of a
+                    # command)
+                    names = [n for n in request if n != _pr.WORD]
+                    at = names.index(_pr.DATE_WORD) if _pr.DATE_WORD in names else len(names)
+                    after = names[at + 1:] + ([] if 'ctx' in names else ['ctx'])
+                    request = dict(request)
+                    request.pop(_pr.DATE_WORD, None)
             if _pr.WORD in request:
                 request = dict(request)
                 given = request.pop(_pr.WORD)
@@ -644,24 +666,13 @@ class CMeta:
 
             # the date of a RUN: the `as_at` of the outermost call of a process's main thread (a command line, a
             # server's call for a page) - a nested call's own as_at stays that command's parameter, as before; the
-            # date reaches a nested command that takes as_at where the engine calls it
-            d = request.get(_pr.DATE_WORD) if _pr.outermost() else None
-            if d is not None and d != '':
-                try:
-                    nd = _pr.norm_date(d)
-                except ValueError as e:
-                    if keys_set:
-                        _pr.set_keys(saved_keys)
-                    return {'return': 1, 'error': str(e)}
-                # (its place among the words: the ones that followed it - and the context, which the engine puts
-                # behind the words of a request that hands none. Worked out BEFORE the date of the run is set:
-                # nothing between that and the `try` below raises, so that a date never outlives its call - also
-                # for a request whose get() answers for a word that is not among its keys)
-                names = list(request)
-                at = names.index(_pr.DATE_WORD) if _pr.DATE_WORD in names else len(names)
-                after = names[at + 1:] + ([] if 'ctx' in names else ['ctx'])
-                request = dict(request)
-                request.pop(_pr.DATE_WORD, None)
+            # date reaches a nested command that takes as_at where the engine calls it. (The word was read above,
+            # before the keys; a word that is refused is said here, after them, as before)
+            if date_error is not None:
+                if keys_set:
+                    _pr.set_keys(saved_keys)
+                return {'return': 1, 'error': date_error}
+            if nd is not None:
                 saved_date, date_set = _pr.set_date(nd), True
 
         depth = _pr.enter()
@@ -1163,8 +1174,10 @@ class CMeta:
 
                     if not con:
                         # (the request as its caller wrote it: with the word `as_at` of a dated call)
-                        shown, typed_word = dict(request), _typed_date()
+                        shown, typed_word = request, _typed_date()
                         if typed_word is not None and 'as_at' not in shown:
+                            # (a copy only where the word is put back: any other request is shown as it is)
+                            shown = dict(request)
                             _word_back(shown, typed_word)
                         return self.error(f'"command" key is missing in the request {shown}')
 
