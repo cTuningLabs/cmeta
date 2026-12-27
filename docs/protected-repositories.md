@@ -158,7 +158,9 @@ cx protection status people                         # what is there: counts only
     as that repository holds a folder of the category, and say so (a name with its repository in front names
     what is meant). Keep an index for a category whose artifacts are protected.
   - An index that is built where NONE was - the index folder of the home removed - has no record that could
-    stand: its first run reads the clear files. Only whoever writes the home can bring that about. And a
+    stand: its first run reads the clear files. Only whoever writes the home can bring that about: do not
+    remove the index folder of a home while one of its repositories stays locked (`cx --reindex` rebuilds the
+    index and keeps what stands). And a
     repository whose FOLDER is not there at all - a drive that is detached - is out of reach as every other
     one: its records leave with the next index run, and come back when it is indexed again.
   - A machine that remembers nothing of the folder - it never opened the repository, or was told to forget

@@ -900,11 +900,139 @@ def test_a_program_that_runs_on_and_indexes_at_once_after_a_hand_loses_no_record
     assert a['rc'] != 0 and a['names'] == [] and not answered(a, planted) and U.in_clear(tmp_path) == [], a
 
 
+FIRST_CALL = '''
+import json, os, sys
+from cmeta import CMeta
+from cmeta import protected as pr
+mode, team = sys.argv[1], sys.argv[2]
+cm = CMeta()
+out = {'asked before': pr._current_home is not None}
+if mode.startswith('other-'):
+    other = CMeta(home = sys.argv[3])
+    r = other.access({'category': 'repo', 'command': 'find', 'con': False})
+    out['the other home'] = [r.get('return'), len(pr.rows())]
+    mode = mode[6:]
+if mode == 'own':
+    r = cm.repos.index(clean = False, con = False, add_repo_paths = [team])
+elif mode == 'reindex':
+    r = cm.repos.reindex(con = False)
+else:
+    r = cm.repos.index(clean = True, con = False)
+out['run'] = [r.get('return'), len(r.get('stays_locked') or [])]
+print('FIRST-CALL ' + json.dumps(out))
+'''
+
+FIRST = [('a line subdir', 'own'), ('a line subdir', 'whole'), ('a line subdir', 'reindex'), ('the descriptor away', 'whole'),
+         ('a line subdir', 'other-own'), ('a line subdir', 'other-whole')]
+
+
+@pytest.mark.parametrize('hand,mode', FIRST, ids = ['%s, %s' % f for f in FIRST])
+def test_a_program_whose_first_call_is_an_index_run_of_its_own_loses_no_record(tmp_path, hand, mode):
+    # The engine as a library: a program of the holder - a script, a task that sets a home up - starts a run of the
+    # index ITSELF (Repos.index, Repos.reindex), as the first thing that it asks the engine, or after another engine
+    # object of its process - for another home - answered a call. A hand wrote the folder between two command lines.
+    # The run looks at the home of its own object: the records stand, and nobody is answered the planted folder.
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = False)
+    team, plain = folders['r-team'], folders['r-open']
+    planted = U.person(plain, 'p1', uid, U.PLANTED, U.PLANTED_TEXT, 'planted')
+    assert nobody.cx('repo', 'reindex', 'r-open', '-q')[0] == 0
+    records = records_of(nobody, tmp_path)
+    cmr = team / '_cmr.yaml'
+    kept = cmr.read_bytes()
+    if hand == 'a line subdir':
+        cmr.write_bytes(kept + b'subdir: content\n')
+    else:
+        cmr.unlink()
+    rc, said = holder.run(['-c', FIRST_CALL, mode, str(team), str(tmp_path / 'another-home')])
+    line = [l for l in said.splitlines() if l.startswith('FIRST-CALL ')]
+    assert line and 'Traceback' not in said, said[-1500:]
+    facts = json.loads(line[-1][11:])
+    assert facts['run'][0] == 0 and (mode not in ('own', 'other-own') or facts['run'][1] == 1), facts
+    assert 'the other home' not in facts or facts['the other home'] == [0, 0], facts
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], (facts, after)
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] != 0 and a['names'] == [] and not answered(a, planted) and U.in_clear(tmp_path) == [], a
+    # the folder as it was, and no run: the holder is answered the repository's own artifact, and writes it sealed
+    cmr.write_bytes(kept)
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] == 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
+
+
+def registered_name(home, name = 'r-team', take_out = False):
+    # The name that the home's list registered a folder with; take_out: a home of before the names were registered.
+    file = pathlib.Path(home.path) / 'repos.json'
+    listed = json.loads(file.read_text(encoding = 'utf-8'))
+    mine = [line for p, line in listed.items() if os.path.basename(p) == name]
+    assert len(mine) == 1, list(listed)
+    registered = (mine[0].get('meta') or {}).get('registered')
+    if take_out:
+        mine[0]['meta'].pop('registered')
+        new = file.with_name(file.name + '.by-hand')
+        new.write_text(json.dumps(listed, indent = 2), encoding = 'utf-8')
+        os.replace(str(new), str(file))
+    return registered
+
+
+def another_uid_in_the_descriptor(folder, uid):
+    # Somebody who writes the folder and holds no key: the line `artifact:` of its descriptor names another UID.
+    # (the file, the bytes that it held)
+    cmr = folder / '_cmr.yaml'
+    kept = cmr.read_bytes()
+    lines = kept.split(b'\n')
+    mine = [i for i, l in enumerate(lines) if l.startswith(b'artifact:')]
+    assert len(mine) == 1, kept[:200]
+    end = b'\r' if lines[mine[0]].endswith(b'\r') else b''
+    lines[mine[0]] = lines[mine[0]].rstrip(b'\r').rsplit(b',', 1)[0] + b',' + uid.encode() + end
+    cmr.write_bytes(b'\n'.join(lines))
+    return cmr, kept
+
+
+NO_NAME = [("the holder's full rebuild, the UID of the plain repository", 'holder', ['--reindex', '-q'], U.OPEN_UID),
+           ('a run of the plain repository without the key, its UID', 'nobody', ['repo', 'reindex', 'r-open', '-q'], U.OPEN_UID),
+           ("the holder's full rebuild, a UID that no repository has", 'holder', ['--reindex', '-q'], X)]
+
+
+@pytest.mark.parametrize('who,words,written', [n[1:] for n in NO_NAME], ids = [n[0] for n in NO_NAME])
+def test_a_descriptor_that_names_another_uid_is_not_taken_where_the_line_registered_no_name(tmp_path, who, words, written):
+    # A home of before the names were registered (or a line written by hand): the folder's line keeps the protected
+    # repository and holds NO registered name. A hand writes another UID into `artifact:` between two command lines.
+    # The run has no registered name to hold against the file - and does not take what the file says: the
+    # repository stays in the index as it was, the line gets the name that the machine keeps, and nobody is
+    # answered the planted folder.
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = False)
+    team, plain = folders['r-team'], folders['r-open']
+    planted = U.person(plain, 'p1', uid, U.PLANTED, U.PLANTED_TEXT, 'planted')
+    assert nobody.cx('repo', 'reindex', 'r-open', '-q')[0] == 0
+    records = records_of(nobody, tmp_path)
+    was = registered_name(holder, take_out = True)
+    assert str(was).endswith(',' + U.TEAM_UID) and registered_name(holder) is None, was
+    assert (kept_words(holder)['r-team'] or {}).get('uid') == U.TEAM_UID
+    cmr, kept = another_uid_in_the_descriptor(team, written)
+    rc, said = (holder if who == 'holder' else nobody).cx(*words)
+    assert rc == 0 and 'Traceback' not in said, said[-1500:]
+    assert 'names another UID' in one_line(said), said[-1500:]
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], after
+    assert registered_name(holder) == was and (kept_words(holder)['r-team'] or {}).get('uid') == U.TEAM_UID
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] != 0 and a['names'] == [] and not answered(a, planted) and U.in_clear(tmp_path) == [], a
+    # the descriptor as it was, and no run: the holder is answered the repository's own artifact, and writes it sealed
+    cmr.write_bytes(kept)
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] == 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
+
+
 def test_what_an_index_run_asks_of_the_text_that_it_has_just_read():
     """The question of an index run about the descriptor that it has in its hand (protected.read_elsewhere): a
     folder whose line of the home's list keeps a protected repository, and a text that names a subfolder for the
-    content - by any word that names one, in the descriptor or in the line -, is locked for that run; a folder whose
-    line keeps nothing of one is asked nothing."""
+    content - by any word that names one, in the descriptor or in the line -, is locked for that run; so is one
+    whose line keeps the repository and registered no name, where the text names another UID than the line keeps;
+    a folder whose line keeps nothing of one is asked nothing."""
     from cmeta import protected as pr
     name = 'r-x,0123456789abcdef'
     kept = {'meta': {'registered': name, pr.KEPT: {'uid': '0123456789abcdef', 'sealed_only': False}}}
@@ -920,6 +1048,18 @@ def test_what_an_index_run_asks_of_the_text_that_it_has_just_read():
     with_line = {'meta': dict(kept['meta'], subdir = 'content')}
     assert pr.read_elsewhere(with_line, {'artifact': name, 'subdir': 'content'}) == 'subdir_line'
     assert pr.GONE['subdir'] != pr.GONE['subdir_line']
+    # a line that keeps the repository and registered NO name: a text that names another UID is not taken ...
+    other, no_name = 'r-x,fedcba9876543210', {'meta': {pr.KEPT: {'uid': '0123456789abcdef', 'sealed_only': False}}}
+    assert pr.read_elsewhere(no_name, {'artifact': other}) == 'uid' and pr.read_elsewhere(no_name, {'artifact': other, 'subdir': 'content'}) == 'uid'
+    assert pr.read_elsewhere(no_name, {'artifact': 'fedcba9876543210'}) == 'uid' and pr.read_elsewhere(no_name, {'artifact': 'r-x'}) == 'uid'
+    # ... the UID that the line keeps is (in other letters too, under another alias), and the other words stay
+    assert pr.read_elsewhere(no_name, {'artifact': 'r-y,0123456789ABCDEF'}) == '' and pr.read_elsewhere(no_name, {'artifact': name}) == ''
+    assert pr.read_elsewhere(no_name, {'artifact': name, 'subdir': 'content'}) == 'subdir'
+    # ... and nothing is asked about the UID where a name is registered (the run holds the file against that name
+    # itself), where the word is not as the engine writes it (it keeps no UID), or where the line keeps nothing
+    assert pr.read_elsewhere(kept, {'artifact': other}) == '' and pr.read_elsewhere(odd, {'artifact': other}) == ''
+    assert pr.read_elsewhere({'meta': {pr.KEPT: 'yes'}}, {'artifact': other}) == '' and pr.read_elsewhere({'meta': {}}, {'artifact': other}) == ''
+    assert pr.read_elsewhere(no_name, {'artifact': 7}) == '' and pr.read_elsewhere(no_name, {}) == ''
 
 
 # ------------------------------------------------- a second folder with the UID, inside the protected repository

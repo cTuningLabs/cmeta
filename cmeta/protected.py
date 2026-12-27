@@ -507,10 +507,18 @@ def read_elsewhere(entry, meta):
     folder's line of the list does; 'subdir': the descriptor does -, the folder no longer says what the machine
     remembers, whatever a look of a moment ago said of it (_Home.look is kept for REFRESH seconds, and the line may
     have arrived since). ONE reading at ONE time: the run asks about the very text by which it would look for the
-    content. '' for every folder whose line keeps nothing of a protected repository - every folder of a home that
-    has none: nothing more is asked."""
-    if _kept(entry) is None:
+    content. And 'uid' where the line keeps the repository and registered NO name for the folder (a home of before
+    the names were registered, until its next run; a line written by hand), and the text names another UID than
+    the one that the line keeps: with no registered name to hold against it, the run would take the name that the
+    file says - and with the UID of another repository of the home, leave the folder out with every record. ''
+    for every folder whose line keeps nothing of a protected repository - every folder of a home that has none:
+    nothing more is asked."""
+    kept = _kept(entry)
+    if kept is None:
         return ''
+    if kept and not _registered_uid(entry) and isinstance(meta, dict) and isinstance(meta.get('artifact'), str) and \
+       meta['artifact'].rpartition(',')[2].strip().lower() != kept['uid']:
+        return 'uid'
     if not isinstance(meta, dict) or not subdir_word(meta.get('subdir')):
         return ''
     return 'subdir_line' if _line_subdir(entry) else 'subdir'
@@ -756,15 +764,24 @@ _homes = {}
 _current_home = None
 
 
-def home_of(cm):
-    """The protected repositories of a CMeta object's home (made once per home in a process)."""
+def home_at(repos_config_path):
+    """The protected repositories of the home whose list of repositories is this file (made once per home in a
+    process) - and the home that the lock looks at from now on. Every call through access names its own (home_of),
+    and so does every run of the index (Repos.index): a program that starts a run itself made no call through
+    access yet, or its process asked another home last - the lock then looked at no home, or at the other one, and
+    nothing of a repository that this machine remembers stood for that run."""
     global _current_home
-    path = str(getattr(cm.repos, 'repos_config_path', '') or '')
+    path = str(repos_config_path or '')
     h = _homes.get(path)
     if h is None:
         h = _homes.setdefault(path, _Home(path))
     _current_home = h
     return h
+
+
+def home_of(cm):
+    """The protected repositories of a CMeta object's home (made once per home in a process)."""
+    return home_at(getattr(cm.repos, 'repos_config_path', ''))
 
 
 def refresh():

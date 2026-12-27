@@ -3485,8 +3485,12 @@ class Repos:
             # still said "opens": every record of a repository that this machine remembers left the index, and a
             # folder elsewhere took their UIDs. (In a home without a protected repository the look asks for the
             # time of each descriptor, as it does every few seconds anyway.)
+            # And it looks at the home of THIS object (protected.home_at): a program that starts the run itself -
+            # the engine as a library - made no call through access yet, or its process asked another home last,
+            # and the lock then looked at no home, or at the other one: nothing of a remembered repository stood.
             from . import protected as _pr
 
+            _pr.home_at(self.repos_config_path)
             _pr.refresh()
 
             if not clean:
@@ -4150,7 +4154,9 @@ class Repos:
                     # this run has just read - the descriptor with the folder's line laid over it: what the run
                     # looks for the content by - names a subfolder, the folder no longer says what the machine
                     # remembers, WHATEVER A LOOK OF A MOMENT AGO SAID of it (protected.read_elsewhere): the line may
-                    # have arrived between that look and this reading. The repository then stays in the index as it
+                    # have arrived between that look and this reading. The same where the folder's line registered
+                    # no name and the text names another UID than the one that the line keeps: the run has no
+                    # registered name to hold against the file's. The repository then stays in the index as it
                     # was, like one whose descriptor cannot be read (below): its record is carried over, and nothing
                     # of its folder is read by this run but the definitions of its own categories. (Decided by the
                     # look alone, such a run read the content in the subfolder, found nothing there, and every
