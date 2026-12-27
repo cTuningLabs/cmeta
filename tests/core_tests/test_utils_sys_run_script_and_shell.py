@@ -75,8 +75,10 @@ def child(tmp_path, code, stdin_text):
 
 def test_shell_instead_of_the_commands(tmp_path):
     marker = tmp_path / 'ran.txt'
+    # the marker's path is written with forward slashes: it stands inside a plain string of the child's code, where a
+    # backslash of a Windows path would be read as an escape (a temp folder below C:\Users is a syntax error there)
     code = ('from cmeta.utils import sys as csys\n'
-            f'r = csys.run(sys.executable + " -c \\"open(r\'{marker}\', \'w\').write(\'x\')\\"", work_dir = {str(tmp_path)!r}, '
+            f'r = csys.run(sys.executable + " -c \\"open(r\'{marker.as_posix()}\', \'w\').write(\'x\')\\"", work_dir = {str(tmp_path)!r}, '
             'env = {"CM_SHELL_TEST": "v1"}, open_shell_instead = True, shell_prompt = "cmeta", con = True)\n'
             'print("RESULT", r["returncode"], r.get("shell"))\n')
     nl = '\r\n' if WINDOWS else '\n'
