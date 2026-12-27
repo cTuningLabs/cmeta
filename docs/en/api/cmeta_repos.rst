@@ -49,6 +49,8 @@ Constants
 
 .. autodata:: cmeta.repos.KEY_LINKS_LEFT_OUT
 
+.. autodata:: cmeta.repos.KEY_PAIRS_NOT_ANSWERED
+
 .. autodata:: cmeta.repos.KEY_REPO_NAMED
 
 .. autodata:: cmeta.repos.KEY_REPO_REGISTERED

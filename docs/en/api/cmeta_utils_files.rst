@@ -50,6 +50,8 @@ Functions
 
 .. autofunction:: cmeta.utils.files.is_link
 
+.. autofunction:: cmeta.utils.files.is_lock_file
+
 .. autofunction:: cmeta.utils.files.is_path_within
 
 .. autofunction:: cmeta.utils.files.kind_in_repo
@@ -59,6 +61,8 @@ Functions
 .. autofunction:: cmeta.utils.files.listdir_in_repo
 
 .. autofunction:: cmeta.utils.files.load_files
+
+.. autofunction:: cmeta.utils.files.lock_file_state
 
 .. autofunction:: cmeta.utils.files.lock_path
 

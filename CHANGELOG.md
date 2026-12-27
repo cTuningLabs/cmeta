@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.49.0.1)
+## 0.50.0
 - **`utils.sys.run`: a script for a person, and a shell instead of the commands.** `save_script` writes each variable
   with its value quoted for its shell (`set "K=V"` with `%` doubled in a .bat, `export K='V'` in a .sh): a value with a
   space, a quote, `& | < > ^ % $` or a backquote keeps its text (before: `set K=V`, and `"V"` on POSIX only for a

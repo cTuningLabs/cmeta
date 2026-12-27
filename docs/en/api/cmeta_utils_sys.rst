@@ -48,6 +48,8 @@ Functions
 
 .. autofunction:: cmeta.utils.sys.no_window_flags
 
+.. autofunction:: cmeta.utils.sys.open_interactive_shell
+
 .. autofunction:: cmeta.utils.sys.pid_exists
 
 .. autofunction:: cmeta.utils.sys.plus_env
@@ -59,6 +61,8 @@ Functions
 .. autofunction:: cmeta.utils.sys.run
 
 .. autofunction:: cmeta.utils.sys.run_command_with_timeout_tree_kill_on_windows
+
+.. autofunction:: cmeta.utils.sys.script_env_line
 
 .. autofunction:: cmeta.utils.sys.system_code_pages
 

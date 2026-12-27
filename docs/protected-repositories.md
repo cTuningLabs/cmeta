@@ -8,7 +8,7 @@ A copy of its folder - a clone, a backup, a synced folder - is unreadable bytes 
 This page is the workflow: protect a repository, read it, let a program write plain files into it, add readers, and
 what a machine keeps by itself so that somebody who can write the folder and holds no key cannot weaken it.
 
-New in the development version (0.49.0.1). It needs libsodium ([protection.md](protection.md), section 1); without
+New in 0.50.0. It needs libsodium ([protection.md](protection.md), section 1); without
 it cMeta works as before and protected repositories stay locked.
 
 ---
