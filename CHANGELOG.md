@@ -167,10 +167,12 @@ All notable changes to cMeta are documented here, newest first.
   machine goes on from the number that the machine keeps. A line that is no number is not guessed: no list of
   that repository counts until it is emptied. A machine that never saw the newer state cannot know; a call whose
   keys a program hands to it keeps none (the program keeps its own) - after the way back, let the next write be a
-  command of the same shell. The line is read again and written under a lock of its own: two commands that end at
-  the same moment leave the higher of their two numbers, and a memory that cannot be read at that moment is not
-  written over. The way back goes by what the machine keeps for the folder, then by what the home registered the
-  folder as. `protected.py`, `core.py`, the category `protection`; tests: `test_protected_list_number.py`.
+  command line of this machine. The line is read again and written under a lock of its own: two commands that end
+  at the same moment leave the higher of their two numbers (a command that cannot take the lock within the engine's
+  waiting time for a lock writes nothing, and a later one keeps the number), and a memory that cannot be read at
+  that moment is not written over. The way back goes by what the machine keeps for the folder, then by what the
+  home registered the folder as. `protected.py`, `core.py`, the category `protection`; tests:
+  `test_protected_list_number.py`.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
   The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that
   a restart keeps every browser signed in. When that key could not be kept - the config could not be read at the

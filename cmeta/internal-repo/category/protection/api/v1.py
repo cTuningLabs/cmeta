@@ -2884,8 +2884,10 @@ class Category(InitCategory):
         written next goes on above the highest number that the machine saw - other machines follow by themselves.
         Let that next write be a command of this shell: a program that is handed its keys (a server) keeps no number
         of its own and writes on from the list that was taken - its list is an older one for this machine again, and
-        this command is asked once more. The number is the one of the repository that this home registered the folder
-        as: what the folder's own file names counts only for a folder that the home's list does not name.
+        this command is asked once more. The number is the one of the repository that this machine keeps for the
+        folder - where it keeps none, the one that this home registered the folder as; what the folder's own file
+        names counts only where the folder's line of the home's list holds no registered name (the home's own
+        repository, a line written by hand, a home of before the names were registered until its next index run).
         No key is asked. Look first (cx protection status <repository> --open): an older state that nobody put back
         on purpose is what the number is kept for. (A line of the number that is no number is emptied by the same
         command: the machine then takes the number of the list that it sees next.)
@@ -2915,9 +2917,10 @@ class Category(InitCategory):
         here = [x for x in pr.rows() if x['cmp'] == pr._norm(root) + os.sep]
         if list_number:
             # (the number is kept under the UID that this machine keeps for the folder - where it keeps none, the
-            # one that this home REGISTERED the folder as. What the folder's own file names counts only for a folder
-            # that the home's list does not name: somebody who writes two folders could make one of them name the
-            # repository of the other, and the owner's command for the one would take an older list of the other)
+            # one that this home REGISTERED the folder as. What the folder's own file names counts only where the
+            # folder's line of the list holds no registered name: somebody who writes two folders could make one of
+            # them name the repository of the other, and the owner's command for the one would take an older list
+            # of the other)
             registered = pr.registered_as(root, pr.list_of(self.cm))
             if registered is None:
                 return _err('the list of the repositories of this cMeta home cannot be read at this moment: nothing is '

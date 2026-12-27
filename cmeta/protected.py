@@ -4085,7 +4085,7 @@ def numbers_to_keep():
         return {u: _serials[u] for u, kept in _numbers_kept.items() if kept is not None and (_serials.get(u, 0) or 0) > kept}
 
 
-NUMBERS_LOCK = '.numbers'                               # + the data file of the pins: what every writer of a number line of this home locks (utils.files: a lock file <that>.lock, gone when the lock is let go) around its read of the line and its write
+NUMBERS_LOCK = '.numbers'                               # + the data file of the pins: what the engine locks wherever it writes a number line of this home - a hand's `config set` of the line takes no lock - (utils.files: a lock file <that>.lock, gone when the lock is let go) around its read of the line and its write
 
 
 def _numbers_locked(path):
@@ -4122,8 +4122,10 @@ def keep_list_numbers(cm):
     the machine kept, writes the line once - a call that saw nothing new writes nothing, and a home that opened no
     sealed-only repository is asked nothing. Returns what it wrote. What cannot be written at this moment is
     written by a later call; nothing is raised. The line is read and written under a lock of its own
-    (_numbers_locked): two commands that end at the same moment leave the higher of their two numbers. A memory
-    that cannot be read at this moment is no empty memory: nothing is written over it."""
+    (_numbers_locked): two commands that end at the same moment leave the higher of their two numbers - what is
+    written is decided by the read under the lock. A command that cannot take the lock within the engine's waiting
+    time for a lock writes nothing (a later call keeps the number). A memory that cannot be read at this moment is
+    no empty memory: nothing is written over it."""
     if not _numbers_kept or opening() or getattr(_tls, 'keeping', False):
         return {}
     more = numbers_to_keep()

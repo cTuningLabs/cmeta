@@ -498,10 +498,12 @@ class Memory:
     the artifact of the pins from a dictionary, keeps every call, and can refuse a write, fail to read, or raise.
     `folder`: where the data file of the memory would lie (the lock of the number lines lies beside it) - without
     one the stand-in names no file, as an engine object that keeps no such artifact. It also keeps, for every call
-    of `get` and `set`, whether the lock of the number lines was held at that moment."""
+    of `get` and `set`, whether the lock of the number lines was held at that moment. `after_get`: what another
+    process does right after the n-th read of this one ({n: a function}) - the answer of that read is as before."""
 
     def __init__(self, folder = None):
         self.data, self.calls, self.sets, self.refuse, self.raises, self.unread = {}, [], [], False, False, False
+        self.gets, self.after_get = 0, {}
         self.unread_next = []                               # (whether the next reads fail, one after the other: [False, True] - the second one)
         self.path = str(pathlib.Path(str(folder)) / 'data.json') if folder is not None else None
         self.locked_at = []
@@ -519,7 +521,12 @@ class Memory:
         if request['command'] == 'get':
             if self.unread or (self.unread_next and self.unread_next.pop(0)):
                 return {'return': 1, 'error': 'made up: cannot be read at this moment'}
-            return {'return': 0, 'loaded_files': {'data.json': dict({'data': dict(self.data)}, **({'path': self.path} if self.path else {}))}}
+            self.gets += 1
+            answer = {'return': 0, 'loaded_files': {'data.json': dict({'data': dict(self.data)}, **({'path': self.path} if self.path else {}))}}
+            then = self.after_get.pop(self.gets, None)
+            if then is not None:
+                then()
+            return answer
         assert request['command'] == 'set', request
         if self.refuse:
             return {'return': 1, 'error': 'made up: cannot be written at this moment'}
@@ -649,6 +656,38 @@ def test_a_line_that_became_no_number_while_a_command_ran_is_left_as_it_is(tmp_p
         assert wrote == {} and cm.data[line] == 'abc' and cm.sets == [], (wrote, cm.data[line], cm.sets)
     finally:
         pr._numbers_kept.pop(uid, None)
+
+
+def test_what_is_written_is_decided_by_the_read_under_the_lock(tmp_path):
+    """Between a command's read of the line before the lock and its read under it, another process keeps a HIGHER
+    number: the keeping writes nothing over it, and the way back raises THAT number by one. A line that became no
+    number between the two reads is left as it is."""
+    root, key, row = W.make(tmp_path)
+    uid, line = row['uid'], pr.LIST_NUMBER + row['uid']
+    cm = Memory(tmp_path)
+    try:
+        pr.seen_number(row, 0)
+        pr.write_sealed(row, key, str(root / 'demo.person' / 'p1' / 'new.txt'), b'x\n')
+        more = W.from_file(row, key)['serial']
+        # the keeping: the line held a lower number at the first read, and holds a higher one under the lock
+        cm.data[line] = '1'
+        cm.after_get = {1: lambda: cm.data.__setitem__(line, str(more + 5))}
+        assert pr.keep_list_numbers(cm) == {} and cm.data[line] == str(more + 5) and cm.sets == [], (cm.data[line], cm.sets)
+        assert cm.calls == ['get', 'get'] and cm.after_get == {} and cm.locked_at == [False, True]
+        # ... and a line that became no number between the two reads is left as it is
+        pr._numbers_kept[uid] = 0
+        cm.data[line], cm.gets = '1', 0
+        cm.after_get = {1: lambda: cm.data.__setitem__(line, 'abc')}
+        assert pr.keep_list_numbers(cm) == {} and cm.data[line] == 'abc' and cm.sets == [] and cm.after_get == {}
+        # the way back: a command kept a higher number between its two reads - THAT number is raised by one
+        n = W.from_file(row, key)['serial']
+        cm.data[line], cm.gets, cm.calls = str(n), 0, []
+        cm.after_get = {1: lambda: cm.data.__setitem__(line, str(n + 4))}
+        assert pr.forget_list_number(cm, uid, str(root)) == 'taken' and cm.after_get == {}
+        assert cm.data[line] == '%d:%s' % (n + 5, mark(root)) and cm.calls == ['find', 'get', 'get', 'set'], (cm.data[line][:24], cm.calls)
+    finally:
+        pr._numbers_kept.pop(uid, None)
+        pr._accepted.pop(uid, None)
 
 
 def test_the_line_is_read_again_and_written_under_a_lock_of_its_own(tmp_path, monkeypatch):

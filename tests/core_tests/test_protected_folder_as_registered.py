@@ -476,7 +476,8 @@ def test_a_folder_plugged_a_second_time_under_another_way_to_write_its_path_open
     assert now['rows'] and all(r[2] and r[3] for r in now['rows']), now['rows']      # every line of the folder: strange, twice
     for name in (TEAM_UID, MADE_UP):                      # the folder by the name of either line of the list
         for words in (['unprotect', name, '--unattended'], ['protect', name, '--unattended', '--take_clear'],
-                      ['readers', name, '--add=t-second', '--unattended'], ['status', name, '--unattended']):
+                      ['readers', name, '--add=t-second', '--unattended'], ['status', name, '--unattended'],
+                      ['forget', name, '--list_number']):         # (the way back of the number of the sealed list)
             a = asked(home, 'protection', *words)
             assert a['rc'] != 0 and 'more than once' in a['error'] and 'no key is opened' in a['error'], (words, a['error'][-500:], a['out'][-300:])
             assert files_of(team) == before and in_clear(team) == [], words
