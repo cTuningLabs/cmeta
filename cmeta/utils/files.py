@@ -664,6 +664,100 @@ class LockFileRefused(PermissionError):
     pass
 
 
+# What the one line of a soft lock looks like (`pid host time` and, since the fourth word exists, `system`), and the
+# mark that a holder leaves in a soft lock that it could not remove. The two names that a soft lock uses beside its
+# own for a moment: the file of a waiter that takes a stale lock over, and the question whether a folder takes files.
+_LOCK_SOFT_LINE = re.compile(rb'(?:\d{1,10} \S{1,255} \d{1,12}(?:\.\d{1,9})?(?: \S{1,64})?\n|released \d{1,10}\r?\n)\Z')
+_LOCK_TAKE_NAME = re.compile(re.escape(LOCK_SUFFIX) + r'\.take-[0-9a-f]{8}\Z')
+_LOCK_PROBE_NAME = re.compile(re.escape(LOCK_SUFFIX) + r'\.probe-\d+-\d+\Z')
+
+
+def lock_file_state(
+    path: str,  # A file.
+):
+    """
+        What lies under a name that this module gives to a lock: 'lock' - a lock file of this module, by its name
+        AND by what it holds; 'content' - another name, no plain file, or a file that was read and holds what no
+        lock holds; 'gone' - nothing is there (a lock file that its holder took away since the name was seen);
+        'busy' - a file is there and cannot be opened at this moment (Windows: a lock file in the moment in which
+        its holder removes it - or content that another program has for itself).
+
+        The names: `<x>.lock`, and for a moment each `<x>.lock.take-<8 hex>` (a waiter takes a stale soft lock
+        over) and `<x>.lock.probe-<pid>-<thread>` (the question whether a folder takes files).
+        What a lock holds: nothing; the note of its holder (`write_note`: a first byte that stays free - a line
+        feed -, then at most LOCK_NOTE_MAX bytes, with or without a line feed after them); the one line of a soft
+        lock (`pid host time system`) or its mark `released <pid>` (with the line end of either system: a module
+        of before wrote the mark as text); or it is held at this moment and cannot be read (Windows locks the
+        first byte of a held lock). A take file holds nothing or the line of a soft lock, a probe nothing. A file
+        of such a name that holds anything else is somebody's content - also one of more than LOCK_SOFT_READ_MAX
+        bytes, which is not read at all. 'busy' is also the answer where the folder above the name cannot be
+        looked into, and where a take or a probe file is there and cannot be read. Reads at most
+        LOCK_SOFT_READ_MAX + 1 bytes.
+
+        Args:
+            path: A file.
+
+        Returns:
+            str: 'lock', 'content', 'gone' or 'busy'.
+    """
+    name = str(path)
+    if name.endswith(LOCK_SUFFIX):
+        kind = 'lock'
+    elif LOCK_SUFFIX + '.' not in name:
+        return 'content'
+    elif _LOCK_TAKE_NAME.search(name):
+        kind = 'take'
+    elif _LOCK_PROBE_NAME.search(name):
+        kind = 'probe'
+    else:
+        return 'content'
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return 'gone'
+    except OSError:
+        return 'busy'
+    if not stat.S_ISREG(st.st_mode) or st.st_size > LOCK_SOFT_READ_MAX:
+        return 'content'
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+    except (FileNotFoundError, NotADirectoryError):
+        return 'gone'
+    except OSError:
+        return 'busy'
+    try:
+        try:
+            data = os.read(fd, LOCK_SOFT_READ_MAX + 1)
+        except OSError:
+            return 'lock' if kind == 'lock' else 'busy'   # held: its first byte is locked (Windows)
+    finally:
+        os.close(fd)
+    if not data:
+        return 'lock'
+    if kind == 'probe':
+        return 'content'
+    if data[:1] == b'\n':
+        note = data[1:-1] if len(data) > 1 and data.endswith(b'\n') else data[1:]            # the note of its holder
+        return 'lock' if kind == 'lock' and len(note) <= LOCK_NOTE_MAX else 'content'
+    return 'lock' if _LOCK_SOFT_LINE.match(data) is not None else 'content'
+
+
+def is_lock_file(
+    path: str,  # A file.
+):
+    """
+        Whether the file at `path` is a lock file of this module, by its name and by what it holds
+        (lock_file_state says 'lock'). False for anything else, and where nothing is there.
+
+        Args:
+            path: A file.
+
+        Returns:
+            bool: True for a lock file of this module.
+    """
+    return lock_file_state(path) == 'lock'
+
+
 class PathLock:
     """
         An exclusive lock on a path for processes and threads, through the sidecar file `<path>.lock`
@@ -1445,8 +1539,8 @@ class PathLock:
                     break
 
             try:
-                with open(self.lock_file, 'w') as f:
-                    f.write(f"released {os.getpid()}\n")
+                with open(self.lock_file, 'wb') as f:    # (bytes: one line feed on every system)
+                    f.write(b'released %d\n' % os.getpid())
             except OSError:
                 pass
             self.logger.warning(f"utils.files.PathLock - the soft lock file {self.lock_file} could not be removed and was marked released")
@@ -1745,7 +1839,11 @@ def _read_file_data(
 
     mode = "rb" if encoding is None else "r"
 
-    with open(filepath, mode, encoding=encoding) as f:
+    from .. import protected as _pr
+    if file_format == "pickle" and not os.path.exists(filepath) and _pr.row_of(filepath) is not None:
+        raise PermissionError(f"'{filepath}' is sealed: a pickle is never read from a protected repository")
+
+    with _pr.open(filepath, mode, encoding=encoding) as f:
         if file_format == "json":
             return json.load(f)
         elif file_format == "yaml":
@@ -1857,6 +1955,22 @@ def safe_read_file(
             timeout = None
         except Exception as e:
             return _error(None, 1, e, fail_on_error)
+
+    # A sealed file of a protected repository (cmeta/protected.py): opened in memory for a call that holds the
+    # repository's key, at once - never the retries of a file that is not there yet
+    if not lock and not path.exists():
+        from .. import protected as _pr
+        if _pr.rows() and os.path.isfile(str(filepath) + _pr.SUFFIX) and _pr.row_of(filepath) is not None:
+            if not _pr.isfile(filepath):
+                return _error(f"'{filepath}' is sealed and its repository is locked for this call", ERROR_CODE_FILE_NOT_FOUND, None, fail_on_error)
+            try:
+                data = _read_file_data(filepath, encoding=encoding)
+            except Exception as e:
+                return _error(str(e), 1, None, fail_on_error)
+            r = {'return': 0, 'data': data, 'filepath': filepath}
+            if get_last_modified:
+                r['last_modified'] = _pr.getmtime(filepath)
+            return r
 
     # Check if file exists with retry logic when no lock
     last_modified = None
@@ -2001,7 +2115,8 @@ def write_file(
     set_newline = None if encoding is None else newline
 
     try:
-        with open(filepath, mode, encoding=encoding, newline=set_newline) as f:
+        from .. import protected as _pr
+        with _pr.open(filepath, mode, encoding=encoding, newline=set_newline) as f:
             if file_format == "json":
                 if safe_dump:
 #                    sdata = make_json_serializable(data)
@@ -2434,6 +2549,13 @@ def safe_write_file(
             return _error(None, 1, e, fail_on_error)
 
     file_format = _detect_file_format(filepath)
+
+    # A protected repository (cmeta/protected.py): beside a sealed file, and anywhere in a sealed-only repository, a file
+    # is written through the reader - sealed in memory by a holder of the key and put in place by one replace (a
+    # _cmeta of a sealed-only repository vouched for in its sealed list), refused without the key - never in clear
+    from .. import protected as _pr
+    if _pr.rows() and _pr.sealed_write(filepath):
+        atomic, preserve = False, False
 
     # A structured file is written atomically unless told otherwise: a reader never sees a half-written
     # file and a crash leaves the previous one (text is written in place, as write_file does)
@@ -4286,13 +4408,17 @@ def load_files(
 
         file_path = os.path.join(path, filename)
 
+        # (a file of a protected repository is there for a call that holds its key - cmeta/protected.py: the reader
+        # says so, the disk holds its sealed twin alone)
+        from .. import protected as _pr
+
         # If filename has no extension, try .json then .yaml if those files exist
         if os.path.splitext(filename)[1] == '':
             json_path = os.path.join(path, filename + '.json')
             yaml_path = os.path.join(path, filename + '.yaml')
-            if os.path.isfile(json_path):
+            if _pr.isfile(json_path):
                 file_path = json_path
-            elif os.path.isfile(yaml_path):
+            elif _pr.isfile(yaml_path):
                 file_path = yaml_path
         
         loaded_files[filename] = {'path': file_path}
@@ -4319,7 +4445,7 @@ def load_files(
 
             continue
 
-        if os.path.isfile(file_path):
+        if _pr.isfile(file_path):
             r = safe_read_file(file_path, fail_on_error = fail_on_error, logger = logger, timeout = timeout)
             if r['return']>0: return r
 

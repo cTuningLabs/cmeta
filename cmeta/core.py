@@ -12,6 +12,7 @@ import os
 import sys
 import time
 import inspect
+import functools
 
 from typing import Dict, Any, List, Optional
 from pathlib import Path
@@ -25,6 +26,71 @@ from .version import __version__
 control_params_desc = config.params_desc + config.params_command2_desc + config.params_command_desc + config.params_init_desc
 
 from .repos import SCOPE_KEYS
+
+# the calls that manage the home run "now": the date of a run is not handed to them (cmeta/protected.py)
+_pr_NOW = frozenset(['config', 'repo', 'cache', 'category', 'protection', 'protection.key', 'tmp', 'log', 'index'])
+
+
+def _run_date():
+    from . import protected as _pr
+    return _pr.as_at()
+
+
+@functools.lru_cache(maxsize=512)
+def _names_as_at(func):
+    try:
+        # (the annotations are not worked out: one that names nothing defined at run time must not stop the call)
+        return 'as_at' in inspect.signature(func, **utils.cli._SIGNATURE_ARGS).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+@functools.lru_cache(maxsize=512)
+def _has_any_word(func):
+    try:
+        # (asked of the function that is CALLED: behind functools.wraps the wrapper answers for itself)
+        return any(p.kind is inspect.Parameter.VAR_KEYWORD
+                   for p in inspect.signature(func, follow_wrapped=False, **utils.cli._SIGNATURE_ARGS).parameters.values())
+    except (TypeError, ValueError):
+        return False
+
+
+def _takes_as_at(func):
+    """Whether a command function names a parameter as_at (kept for the last 512 functions asked)."""
+    try:
+        return _names_as_at(getattr(func, '__func__', func))
+    except TypeError:
+        return False       # (a callable that cannot be kept: it has no signature to read either)
+
+
+def _takes_any_word(func):
+    """Whether a command function takes any word (**kwargs) (kept for the last 512 functions asked)."""
+    try:
+        return _has_any_word(getattr(func, '__func__', func))
+    except TypeError:
+        return False
+
+
+def _typed_date():
+    from . import protected as _pr
+    return _pr.typed_here()
+
+
+def _word_back(words, word):
+    """The word `as_at` of the outermost call put back among `words` at the place where its caller wrote it: before
+    the first of the words that followed it in the request and that is still among them (the context that the engine
+    adds counts as one that followed) - else at their end."""
+    from . import protected as _pr
+    at = next((name for name in _pr.typed_after() if name in words), None)
+    if at is None:
+        words['as_at'] = word
+        return
+    rest = list(words.items())
+    words.clear()
+    for name, value in rest:
+        if name == at:
+            words['as_at'] = word
+        words[name] = value
 
 class CMeta:
     """A common meta system to manage and reuse common artifacts and their automations."""
@@ -186,6 +252,23 @@ class CMeta:
         # The setting duplicate_uids (an artifact whose UID is in two folders, at a lookup: see Repos.find_in_index),
         # read when such a UID is met first
         self.repos.duplicate_uids_reader = self._duplicate_uids_setting
+
+        # What this machine remembers of protected repositories, for a lookup that meets one UID in two folders
+        # (Repos.pair_counts): read through THIS engine object - the one of the lookup that asks
+        self.repos.machine_memory_reader = self._machine_memory_for_a_lookup
+
+    ###################################################################################################
+    def _machine_memory_for_a_lookup(
+        self,
+    ):
+        """
+            What this machine remembers of protected repositories (cmeta/protected.py: memory_now), read through
+            this engine object, whatever the scope of its call hides and with nothing of that call set aside; None
+            when it cannot be read.
+        """
+        from . import protected as _pr
+
+        return _pr.memory_now(self)
 
     ###################################################################################################
     def _duplicate_uids_setting(
@@ -539,7 +622,10 @@ class CMeta:
                     (made by the code of a category or of a page, never the request a server forwards for a
                     person) runs with the scope set aside, where a clearance or a write scope holds.
                     The scope is per call on this CMeta object: a process that serves several callers at once
-                    gives each its own CMeta (the workers of CMetaAsync have one each).
+                    gives each its own CMeta (the workers of CMetaAsync have one each). Threads that work for ONE
+                    call through one CMeta share its scope, and what sets it aside for a moment (a call into the
+                    config category, as above) sets it aside for all of them (cmeta/protected.py, carry): such
+                    threads call the engine one at a time, or have a CMeta each.
             Returns:
                 Dictionary with {"return": 0, ...} for success or {"return": >0, "error": "error text"} for errors
 
@@ -547,6 +633,120 @@ class CMeta:
                 Exception: Propagated runtime errors, if any.
         """
 
+        # The keys of a call and the date of a run (cmeta/protected.py): taken here, before anything else sees the
+        # request - the keys never reach a log, ctx, --repro or an error
+        from . import protected as _pr
+        home = _pr.home_of(self)
+        keys_set = date_set = False
+        if not isinstance(request, dict) and hasattr(request, 'keys'):
+            # A request that is no dictionary and holds its words as one does - a mapping of another kind
+            # (collections.UserDict, a ChainMap, a mapping proxy, a class of its own), or any class that has
+            # keys() - is read as a dictionary from here on: the word of the keys, the date word (below) and the
+            # scope of the call (hide_repos, clearance, allow_repos, write_repos, default_sensitivity:
+            # _access_scoped) are taken out of a dictionary alone. The word of the keys must never reach a command
+            # as an ordinary word, and a call that names a scope must never run without it. A request that has
+            # keys() and cannot be read as a dictionary raises here, before anything is set - as a request that is
+            # no mapping at all does further down.
+            request = dict(request)
+        if isinstance(request, dict):
+            # The date word of the outermost call is READ first - a word of a request is one of its keys - and its
+            # place among the words is worked out: what can raise here (a word whose comparison or text raises, a
+            # request of a class of its own) raises before a key of the call is set. From the first key that a
+            # request HANDS on, nothing between "set" and the `try` below raises: neither a handed key nor a date
+            # outlives its call. (The keys of the machine are opened after an EMPTY set was put in place: a failure
+            # there leaves that empty set, which opens nothing.)
+            d = request[_pr.DATE_WORD] if _pr.outermost() and _pr.DATE_WORD in request else None
+            nd = date_error = after = None
+            if d is not None and d != '':
+                try:
+                    nd = _pr.norm_date(d)
+                except ValueError as e:
+                    date_error = str(e)
+                else:
+                    # (its place among the words: the ones that followed it - and the context, which the engine
+                    # puts behind the words of a request that hands none; the word of the keys is no word of a
+                    # command)
+                    names = [n for n in request if n != _pr.WORD]
+                    at = names.index(_pr.DATE_WORD) if _pr.DATE_WORD in names else len(names)
+                    after = names[at + 1:] + ([] if 'ctx' in names else ['ctx'])
+                    request = dict(request)
+                    request.pop(_pr.DATE_WORD, None)
+            if _pr.WORD in request:
+                request = dict(request)
+                given = request.pop(_pr.WORD)
+                try:
+                    k = _pr.valid_keys(given)
+                except _pr.Refused as e:
+                    return {'return': 1, 'error': str(e)}
+                if k and not _pr.sodium_ok():
+                    # nothing here opens a sealed file: the repositories stay locked (hidden), as without keys
+                    _pr.say_no_sodium()
+                    k = {}
+                cur = _pr.keys()
+                if cur is not None:
+                    # a nested call only drops keys
+                    k = {u: v for u, v in k.items() if cur.get(u) == v}
+                # (handed: told from the machine's own keys - what a shell alone may do asks which they are)
+                saved_keys, keys_set = _pr.set_keys(_pr.handed(k)), True
+            elif _pr.keys() is None and not _pr.opening() and \
+                    os.environ.get(_pr.AUTO_ENV, '').strip().lower() in ('yes', 'on', 'true', '1') and home.look():
+                # the owner's machine (a command line only): what opens with a key of this machine by itself
+                # (marked as the machine's own: what a command line alone is told asks which keys they are)
+                saved_keys, keys_set = _pr.set_keys(_pr.of_the_machine({})), True
+                _pr.indexed_while_opening()
+                _pr.set_keys(_pr.of_the_machine(_pr.machine_keys(self)))
+                if _pr.indexed_while_opening():
+                    # the engine built or mended its index by itself while the keys were being opened - a run that
+                    # held no key: the protected repositories that opened are indexed again, with their keys
+                    again = _pr.open_roots()
+                    if again:
+                        r_again = self.repos.index(clean=False, con=False, add_repo_paths=again)
+                        if r_again.get('return', 0) > 0:
+                            print('cMeta warning: the protected repositories of this home were indexed without their keys by '
+                                  'a run that the engine made by itself, and could not be indexed again with them (%s): '
+                                  'cx --reindex' % r_again.get('error', ''), flush=True)
+                        else:
+                            # (what that run left out because another folder carries its UID is said, as an index
+                            # run says it: the run that the engine made by itself held no key, and said nothing)
+                            self.repos.say_left_out(r_again.get('duplicates'))
+
+            # the date of a RUN: the `as_at` of the outermost call of a process's main thread (a command line, a
+            # server's call for a page) - a nested call's own as_at stays that command's parameter, as before; the
+            # date reaches a nested command that takes as_at where the engine calls it. (The word was read above,
+            # before the keys; a word that is refused is said here, after them, as before)
+            if date_error is not None:
+                if keys_set:
+                    _pr.set_keys(saved_keys)
+                return {'return': 1, 'error': date_error}
+            if nd is not None:
+                saved_date, date_set = _pr.set_date(nd), True
+
+        depth = _pr.enter()
+        if date_set:
+            # (the word as the caller wrote it, for the command of THIS call: it gets it back where it can take it)
+            saved_typed = _pr.set_typed((depth + 1, d, after))
+        try:
+            return self._access_scoped(request)
+        finally:
+            try:
+                if depth == 0:
+                    # (the outermost call of this thread ends: the highest number of a sealed list that it saw is
+                    # kept by the machine - nothing where no number grew, nothing in a home that opened no
+                    # sealed-only repository; cmeta/protected.py, keep_list_numbers)
+                    _pr.keep_list_numbers(self)
+            finally:
+                _pr.leave(depth)
+                if keys_set:
+                    _pr.set_keys(saved_keys)
+                if date_set:
+                    _pr.set_typed(saved_typed)
+                    _pr.set_date(saved_date)
+
+    def _access_scoped(
+        self,
+        request,
+    ):
+        """access() after the keys of the call and the date of the run were taken (the scope of the call next)."""
         scope = {}
         if isinstance(request, dict):
             for key in SCOPE_KEYS:
@@ -655,6 +855,13 @@ class CMeta:
 
             origin['params'] = request
 
+            # (the word `as_at` of a dated call left the request: what the call WAS is kept with the word - a replay
+            # that is made from it holds the same word)
+            typed_word = _typed_date()
+            if typed_word is not None and 'as_at' not in request:
+                origin['params'] = dict(request)
+                _word_back(origin['params'], typed_word)
+
             ctx['origin'] = origin
 
         inside_cli = 'cli' in ctx.get('origin',{})
@@ -703,6 +910,10 @@ class CMeta:
                     if self.catch_error(r): return r
 
             request_copy = request.copy()
+
+            typed_word = _typed_date()
+            if typed_word is not None and 'as_at' not in request_copy:
+                _word_back(request_copy, typed_word)            # (the replay of a dated call holds the same word)
 
             # Clean repro request to avoid overwriting reproducibility files
             x_cmd = request_copy.get('_cli', {}).get('cmd',{})
@@ -911,6 +1122,18 @@ class CMeta:
             else:
                 if category_api_ver is not None:
                     category_api_module_ver = str_category_api_ver
+                elif category_meta.get('api_versions') and _run_date() is not None:
+                    # the code in force on the date of the run (cmeta/protected.py): the newest version whose
+                    # `from` is not later than it; a date before every `from` runs the first one listed
+                    chosen = None
+                    for v in category_meta['api_versions']:
+                        if isinstance(v, dict) and str(v.get('from') or '0') <= _run_date():
+                            chosen = v
+                    chosen = chosen or (category_meta['api_versions'][0] if isinstance(category_meta['api_versions'][0], dict) else None)
+                    if chosen is not None:
+                        category_api_module_ver = str(chosen.get('version'))
+                    elif 'last_api_version' in category_meta:
+                        category_api_module_ver = str(category_meta['last_api_version'])
                 elif 'last_api_version' in category_meta:
                     category_api_module_ver = str(category_meta['last_api_version'])
 
@@ -935,6 +1158,8 @@ class CMeta:
 
             if repro: 
                 ctx_repro['api'] = str(category_api_module_ver)
+                if _run_date() is not None:
+                    ctx_repro['as_at'] = _run_date()
 
             # Prepare paths to APIs
             category_apis = []
@@ -1001,7 +1226,13 @@ class CMeta:
                         caller = os.path.basename(sys.executable) + f" -m {__package__}"
 
                     if not con:
-                        return self.error(f'"command" key is missing in the request {request}')
+                        # (the request as its caller wrote it: with the word `as_at` of a dated call)
+                        shown, typed_word = request, _typed_date()
+                        if typed_word is not None and 'as_at' not in shown:
+                            # (a copy only where the word is put back: any other request is shown as it is)
+                            shown = dict(request)
+                            _word_back(shown, typed_word)
+                        return self.error(f'"command" key is missing in the request {shown}')
 
                     else:
                         if not control_params.get('help', False):
@@ -1120,6 +1351,19 @@ class CMeta:
                     result['help'] = help_text
 
                 else:
+                    keyword_style = command_func_name.endswith('_') and not command_func_name.endswith('__')
+
+                    # The word `as_at` of the OUTERMOST call became the date of the run (cmeta/protected.py) and left
+                    # the request. The command of that call gets it back as its caller wrote it - the same value, at
+                    # the same place among its words - where it can take it: it names `as_at`, or takes any word
+                    # (**kwargs), or takes one dictionary, as before there was a date of a run; a command that takes
+                    # no such word gets nothing. It is back before the words are logged, and before the words of a
+                    # command line are read by what the command's category describes
+                    typed = _typed_date()
+                    if typed is not None and 'as_at' not in command_params \
+                            and (not keyword_style or _takes_as_at(func) or _takes_any_word(func)):
+                        _word_back(command_params, typed)
+
                     if self_debug:
                         r = utils.sys.find_func_definition(category_api_code, command_func_name)
                         if self.catch_error(r): return r
@@ -1133,8 +1377,6 @@ class CMeta:
 
                     # The text after "--" reaches a command as "unparsed": a keyword-style function without such a
                     # parameter (and without **kwargs) cannot take it - say so in words, not with Python's TypeError
-                    keyword_style = command_func_name.endswith('_') and not command_func_name.endswith('__')
-
                     if keyword_style and 'unparsed' in command_params:
                         try:
                             takes_unparsed = any(p.name == 'unparsed' or p.kind == inspect.Parameter.VAR_KEYWORD
@@ -1171,6 +1413,12 @@ class CMeta:
                             extra_flags_help = category_meta.get('extra_flags_help', '')
 
                             return self.error(f"{r['error']}\n\nRerun with {extra_flags_help}--help to view API usage and options")
+
+                    # The date of the run reaches a NESTED command that takes `as_at` and names none (and the calls
+                    # that manage the home run now)
+                    if typed is None and keyword_style and 'as_at' not in command_params and _run_date() is not None \
+                            and str(category_obj or '').split(',')[0].split('::')[-1].strip().lower() not in _pr_NOW and _takes_as_at(func):
+                        command_params['as_at'] = _run_date()
 
                     try:
                         command_params['ctx'] = ctx

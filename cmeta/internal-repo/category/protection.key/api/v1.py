@@ -542,7 +542,7 @@ class Category(InitCategory):
         except P.Refused as x:
             return None, None, _err('the copy of %s kept for %s does not open: %s' % (team['name'], me['name'], x))
 
-        if not P.GENERATED.match(key) or P.fingerprint(key) != team['desc'].get('fingerprint'):
+        if not P.GENERATED.match(key) or not P.same_fingerprint(P.fingerprint(key), team['desc'].get('fingerprint')):
             return None, None, _err('the copy kept for %s is not the key of %s: the fingerprints differ (a copy of another key was put in its place?)'
                                     % (me['name'], team['name']))
         return key, me, None

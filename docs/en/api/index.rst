@@ -1,7 +1,7 @@
-API Reference (v0.49.0)
+API Reference (v0.50.0)
 =======================
 
-This section contains the complete API reference for cMeta v0.49.0.
+This section contains the complete API reference for cMeta v0.50.0.
 
 .. toctree::
    :maxdepth: 2
@@ -13,6 +13,7 @@ This section contains the complete API reference for cMeta v0.49.0.
    cmeta_core
    cmeta_core_async
    cmeta_packages
+   cmeta_protected
    cmeta_repos
    cmeta_utils_cli
    cmeta_utils_common

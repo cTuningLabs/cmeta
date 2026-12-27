@@ -56,6 +56,18 @@ import yaml
 from cmeta.category import InitCategory
 from cmeta.utils.names import split_cmeta_name
 
+# Protected repositories (cmeta/protected.py): a sealed file of a repository whose key the call
+# holds is read in memory by the same names; everything else as before. An engine without them: os / builtins.
+try:
+    from cmeta import protected as _pr
+    open = _pr.open
+except ImportError:
+    import glob as _pr_glob
+    import types as _pr_types
+    _pr = _pr_types.SimpleNamespace(isfile = os.path.isfile, exists = os.path.exists, listdir = os.listdir,
+                                    scandir = os.scandir, walk = os.walk, glob = _pr_glob.glob, getmtime = os.path.getmtime,
+                                    getsize = os.path.getsize, stat = os.stat, carry = lambda f: f)
+
 TEXT_DEFAULT = ['README.md', 'readme.md', '_info.md', 'note.md', 'index.md']
 TEXT_EXT = ('.md', '.markdown', '.txt', '.rst', '.yaml', '.yml', '.json', '.py', '.js', '.css', '.html', '.sh', '.bat',
             '.csv', '.cfg', '.ini', '.toml', '.log')
@@ -298,8 +310,8 @@ class Category(InitCategory):
             stays = getattr(self.cm.repos, 'stays_in_repo', None)
             for name in ('_cmeta.yaml', '_cmeta.json'):
                 p = os.path.join(path, name)
-                if path and os.path.isfile(p) and (stays is None or stays(p, found.get('cmeta_ref_parts'))):
-                    st = os.stat(p)
+                if path and _pr.isfile(p) and (stays is None or stays(p, found.get('cmeta_ref_parts'))):
+                    st = _pr.stat(p)
                     cached = _view_cache.get(cat)
                     if cached and cached[0] == st.st_mtime_ns:
                         view = dict(cached[1])
@@ -327,7 +339,7 @@ class Category(InitCategory):
         full = os.path.realpath(os.path.join(root, *parts))
         if not os.path.normcase(full).startswith(os.path.normcase(os.path.realpath(root).rstrip('\\/') + os.sep)):
             return None
-        return full if os.path.isfile(full) else None
+        return full if _pr.isfile(full) else None
 
     def _text(self, root, view, desc, rel):
         """(relative path shown, HTML, note) of the artifact's text: the file asked for, else the first candidate."""

@@ -24,6 +24,15 @@ configs:
         desc: the key that signs the session cookie (CSERVER_SESSION_SECRET); random = a new one at each start; unset =
           the file session-secret of this config artifact, made once
         secret: true
+      session_renew_days:
+        desc: a sign-in made with the tick "Keep me signed in" is prolonged by use - it ends a week (the tick's own
+          time) after its LAST use, and that many days after the sign-in itself at the latest, when the password is
+          asked again (with login_mfa the code too); a whole number of days above the tick's own; 0 or unset = the
+          week counts from the sign-in and no use prolongs it; never prolonged - a sign-in without the tick, one by
+          a code alone, one made before the key was set
+        type: number
+        default: '0'
+        example: '30'
       password:
         desc: one shared password asked once per browser before any page; any value turns the prompt on
         secret: true

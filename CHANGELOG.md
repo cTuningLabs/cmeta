@@ -2,6 +2,246 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.50.0
+- **`utils.sys.run`: a script for a person, and a shell instead of the commands.** `save_script` writes each variable
+  with its value quoted for its shell (`set "K=V"` with `%` doubled in a .bat, `export K='V'` in a .sh): a value with a
+  space, a quote, `& | < > ^ % $` or a backquote keeps its text (before: `set K=V`, and `"V"` on POSIX only for a
+  space). `open_shell_instead` opens the shell INSTEAD of the commands (they are printed; its exit code is the
+  returncode); `shell_prompt` marks the prompt of any shell it opens (cmd.exe `PROMPT`, bash and zsh after their own
+  start-up files, else `PS1`) and sets `CMETA_SHELL`; `open_shell` and `open_shell_after` without it open the shell as
+  before, and the docstring of `open_shell` says what it does (the shell BEFORE the command, which then runs). New
+  helpers `script_env_line` and `open_interactive_shell`. Used by the task `cmd` of cmeta-aops for `--cmd_prepare` /
+  `--cmd_shell`. Tests: `tests/core_tests/test_utils_sys_run_script_and_shell.py`.
+- **Protected repositories: a repository whose files the engine seals and opens by itself.** `cx protection protect
+  <repository> --for=<key>` seals every file of its artifacts with a key of the repository's own (`<file>.fpk`, bound
+  to its place; the key itself sealed for the readers in `_cmr.protected.fpk`); `unprotect` writes them back for a
+  program that writes plain files, `status` counts what is there, `readers` says and changes who may open it. A call
+  that holds the key - the control word `protection_keys` of a request; on a command line, a key of the machine
+  that needs no passphrase, with `CMETA_PROTECTION_AUTO=yes` - reads the repository as any other (the index, `find`,
+  `load`, the browser pages) through one reader, `cmeta.protected`, which opens sealed files in memory and writes
+  nothing that it opened to a disk; a call without the key does not see the repository at all. `--sealed_only`
+  makes a repository in which no clear file of an artifact is read and a sealed file counts only when the
+  repository's sealed list names it. A machine keeps by itself, in the config `protection-pins` of its own home,
+  the pin of each repository key it opened, a note of its unprotect, and what it sealed as sealed-only: `protect`
+  there cannot be made to end less strict by somebody who writes the folder and holds no key - it does nothing and
+  says what it needs. Dated records (`ck/<YYYYMMDD>/`) of any artifact are read as of a date (`entries`,
+  `records`, the word `as_at` of a request; experimental - the command of the call still receives the word as its
+  caller wrote it, also one that takes any word or one dictionary, and what is kept of a dated call for a
+  replay holds the same word). Without libsodium everything works as before and
+  protected repositories stay locked; a repository that is not protected, and a home that has none, behave as
+  before. A folder is the repository that the home registered it as: where its `_cmr.yaml` names another
+  UID - or the home's list names the folder twice, under two names -, `protect`, `unprotect`, `readers` and
+  `status --open` do nothing there (one look at the file, before a key is opened; a file that cannot be read then
+  refuses) and what it holds opens for nobody. `cx repo reindex <folder> --take_identity` is for a shell: refused
+  for a call that was given a scope or handed keys, and no longer refused only because a protected repository of
+  the home is locked or sealed-only. `cx repo duplicates` moves no artifact to the trash unasked for a copy in a
+  folder that is not as registered. A key file names its repository: it seals the repository's UID with the key,
+  and whatever opens a key file opens nothing with the file of another repository (copied into a folder that keeps
+  its own line, with its sealed files). A key file seals its readers too: `readers --add / --remove` take the
+  readers that stay from what is sealed, never from the description in clear (a name put into the description by
+  somebody who writes the folder is said and not sealed for), and `status --open` says when the two differ. A
+  reader is not replaced by `readers --add`: a key of a reader's name with another public half is refused (taken
+  off and added in one command, it is); a first `protect --for` and `readers --add` say the fingerprint and the
+  folder of the key artifact of every key that they seal for. What the protection commands and the cleanup of
+  duplicates ask of the home's list of repositories, they ask of the caller's own home (a process may serve two
+  homes; what opens by itself for a call goes by the home that the process looked at last, as before), the refusal
+  for a folder that the list names twice names the lines, and a `_cmr.yaml` that cannot be read or written when its
+  block is written ends the command in a sentence; so does a file that goes away, or cannot be read or written,
+  while `protect` seals or `unprotect` writes back: the sentence says how many files were sealed or written back
+  before (a file counts once its sealed, or clear, file is in place), and what a sealing sealed until it stopped
+  is named in the sealed list of a sealed-only repository that has its list, where it stops - at a stop that is
+  no file error too (said with the file that the command was at, in quotes); where the list cannot be put in
+  place the sentence says that, and the list's own temporary file is removed (unless, on Windows, another
+  program has that very file open: it stays, and is removed by hand). A writing back that could not remove a
+  sealed file after its clear file was written goes on at the next `unprotect` (in a sealed-only repository:
+  where nothing else that it wrote back waits in clear); a writing back takes the files of a folder, then its
+  folders, in the order of their names on every system (it followed the order in which the system lists a
+  folder: how far a stop had come differed between Windows and Linux or macOS). `readers --add` compares a key
+  with the readers by its UID: a key artifact under a reader's UID with another public half is refused however
+  its alias is written. A clear part of a meta that does not read is written again from the sealed whole by
+  `protect`. A home pays little for repositories that are not protected: the `_cmr.yaml` of a plugged folder is
+  parsed, once per process, only where the folder holds a key file (before, of every plugged repository: about
+  0.6 ms each at the first command of a process). A `_cmr.yaml` that is no UTF-8 no longer stops the protection
+  commands of the home. One UID in two folders: where the folder that the index leaves out lies in a protected
+  repository that the home knows (a key of the call opens it, or the machine kept its pin) and the folder in the
+  index does not lie in it, the pair answers to no lookup by its name alone until it is settled, whatever the
+  setting `duplicate_uids` - a lookup by the UID or the alias is refused and names both folders, a lookup of many
+  leaves the two out and says so where its pattern, if it has one, meets a copy that the call may see (before, in
+  the default setting, a folder put into a repository that comes first answered in the protected artifact's place,
+  and a holder's write landed there in clear). `cx repo duplicates` says what is known of the repository of each
+  copy, and `--fix` does not offer to take away a copy that a sealed list opened by the call names; one name that
+  meets an artifact inside such a repository and one outside it is not written through, and, in a category that has
+  an index, no artifact - nor a record of the index alone - is made with the UID of an artifact of a protected
+  repository that the index knows (`add`, with `--virtual` or `--index` too, and the command `index`; a `copy` or a
+  `move` that names its target with it) - a folder that came there outside cMeta is known after an index run. Where
+  a folder left out lies in a protected repository, a copy in the index that is given another UID hands the record
+  over at once, as a delete does. What a machine remembers of its protected repositories is read for a lookup with
+  nothing of the call set aside. Threads that work for one call through one engine object share its scope: what that
+  means for a page is said where a page with threads reads (`carry`). Several writers of a sealed-only repository at
+  once: one writer at a time has the turn (the engine's lock of the list's file, `_cmr.sealed.fpk.lock`, among
+  threads and between processes; one that does not get it in time says that it wrote nothing), a writer reads the
+  list inside its turn, and the list comes first - it names the new bytes of a file and keeps the line of before
+  until the file is in place, so a reader meets the file of before or the new one and reads either (before, two
+  writers could write over each other's lines of the list, and a reader could meet a file that the list did not name
+  yet); a write that was cut is settled by what lies in place, at once or by the next writer; the list vouches for
+  the meta of an artifact with the bytes that the holder's own call wrote (before: with what lay in the file when
+  the list was written), a file written into an artifact no longer vouches for its meta, and a write of a meta that
+  is refused changes neither of its two files. A sealed list that is there and cannot be read at one moment is not
+  "no list" for a writer: a write of a file, a sealing, a writing back and a move refuse on it before anything is
+  written (a write, a sealing and a writing back look at the list once, at their start), and a move looks at the
+  lists of the two repositories before the folder is moved - a refusal leaves the folder where it was - and again
+  when it seals the files for their new place. The line that counts for the meta of an artifact is the line of the
+  UID that the meta names. A holder's `delete` tells the list: the lines of the artifact - of its files, and of its meta -
+  leave the list with its folder, inside the writer's turn (a delete that is cut is settled by what lies in the
+  folder), and what somebody kept of the artifact and puts back is read by nobody; the delete of a whole repository
+  takes its list with it. A folder that goes without the
+  engine tells the list nothing; an artifact that is then moved, copied or written to that name, or sealed there,
+  takes the folder: what the list still held under it, and does not lie there as the list names it, goes. What is no plain file under the list's name (a
+  pipe, a link that leads to one or round in a circle) is not read and not waited for, on every system. Where the sealed meta of an artifact of a protected repository does not open for a call,
+  which artifact its folder holds is read from the clear part of the meta: a key that opens nothing makes no folder
+  count as gone. The control word `protection_keys` is a program's: a command line that spells it is refused, before
+  a log keeps the line. `cmeta/protected.py` (new), `core.py`, `cli.py`, `repos.py`, `category_api_v1.py`,
+  `utils/files.py`, the categories `protection`, `repo`, `cserver.browse` and `cserver.cref`; docs:
+  `docs/protected-repositories.md`, `docs/using-cmeta.md`; tests:
+  `test_protected_*.py`, `test_cserver_browse_protected*.py`.
+- **A machine remembers the protected repositories that it opened.** The list of the repositories of a cMeta home
+  keeps, in the line of a folder, that a key of this machine opened a protected repository there (its UID, and
+  whether it is sealed-only): written by the engine by itself, taken away by `unprotect` and by the new
+  `cx protection forget <repository>` (from a shell). From then on the folder is that repository on this machine
+  whatever its clear files say later. A folder whose key file, block or line `artifact:` was taken away or
+  changed - sealed-only: also its word or its sealed list - stays locked: nothing of it is read, nothing is
+  written there in clear, the commands say why, and `cx protection status` says how it is put right. For a call
+  that cannot open the repository, the records that the index holds of its folders stand while a folder lies at
+  their path: an index run (`cx --reindex` too) and a category's `reindex`, `index`, `add`, `copy` and `move` take
+  no such record away, index its folder under no other UID, and give its UID to no other folder - elsewhere, or in
+  the repository itself -, also where a run only reads the repository for a category that another one changed. A
+  remembered repository whose `_cmr.yaml` cannot be read stays in the index as it was while its folder is there (a
+  run reads nothing of the folder then but the definitions of its own categories), and the index file of a category
+  whose definition is away for a run stays where it holds a record of such a repository - a folder of the
+  repository that the index had left out, because a folder elsewhere carried its UID and held the record, takes
+  the record there, with its own alias: the artifact is found again as soon as the category is known. A
+  folder that stays locked is locked under the UIDs that the home knows it by (a line `artifact:` with the UID of
+  another repository hides nothing of that one). In a category that keeps no index, where no record can stand, an
+  `update`, a `set`, a `get` that would make the artifact, a `delete`, a `move` and a `copy` that name no repository
+  are refused while a protected repository that holds a folder of the category stays locked, or does not open for a
+  command that asked this machine for its keys. A command that makes the artifact that it does not find (`update
+  --create`, `set`, `get`) makes none under the name of an artifact of a protected repository that did not open for
+  it: so for the machine's own command line, and for a call that was handed a key of that repository. A call that
+  was handed its keys and none of that repository's is told nothing of it and makes its own artifact, as before -
+  a reader behind a program that hands keys is such a call where the key file of the repository is gone or opens
+  nothing. `cx protection status` takes the folder of a repository of the home too - the warnings of a folder
+  that stays locked name it so - and says what a remembered folder is also where its `_cmr.yaml` is not there.
+  `cx protection protect` refuses a repository that keeps its content in a subfolder (`subdir` in `_cmr.yaml`): the
+  metas of its artifacts stayed in clear there; a protected repository that the machine remembers stays locked while
+  its `_cmr.yaml`, or its line of the home's list, names one. A word `subdir` that is no text (a number, a yes,
+  a no, a list) is read as the name that it is written as, in one way by the index and by what decides whether a
+  protected repository opens, and said: an index run ended in a traceback there. The two also read the word at
+  one time: every run of the index looks at the protected repositories again before it decides, and asks about the
+  very text that it has just read - a line `subdir:` that the holder's own `cx repo pull` brought was read by the
+  index run and not by the lock, which keeps its look for some seconds, and every record of the repository left
+  the index. A run of the index that a program starts itself (`Repos.index`, `Repos.reindex` - the engine as a
+  library, before any call through access, or after another engine object of the process answered one) looks at
+  the home of its own object: the lock looked at no home there, or at the other one, and nothing of a remembered
+  repository stood - and so does the rebuild that the start of the repositories makes, once, of an index that an
+  engine from before the wall for links wrote. And where the folder's line of the home's list keeps the
+  repository and registered no name (a home of before the names were registered, until its next index run), a
+  `_cmr.yaml` that names another UID is not taken by the run: the repository stays in the index as it was, and the
+  line gets the name that the machine keeps.
+  In a
+  process that was not started again after the engine was upgraded, the commands of a repository - and `cx repo
+  reindex <folder> --take_identity` - say so and do nothing. The keys that the engine opens for a command line are
+  marked as the machine's own: a program that sets the keys of its thread itself is not taken for the machine, and
+  is told nothing of a repository that it holds no key of. On a machine
+  whose keys open by themselves, the index run of a plug, of a first pull, of an unzip, of `cx repo reindex <folder>
+  --take_identity` and of an index that the engine builds by itself is made again with the keys, and says what
+  it left out. A home without a protected repository asks none of this.
+- **A machine keeps the highest number of a sealed list that it saw.** The sealed list of a sealed-only repository
+  carries a number that grows with every write, and a process refused a list that was older than one that it had
+  seen - until it ended. The machine now keeps that number: one line per repository in the config artifact
+  `protection-pins` of the home's own repository, written at the end of a command that wrote the list or saw a
+  higher number (a command that saw nothing new writes nothing, and a home that opened no sealed-only repository
+  is asked nothing). An OLDER state of the folder that is put back whole - a sync, a push, a restore - reads as
+  locked after a restart too; the command line, `cx protection status --open` and `cx protection protect` say
+  both numbers, and `cx protection forget <repository> --list_number`, from a shell, is the one command by which
+  the owner of the machine takes an older state on purpose: that ONE list counts from then on (its fingerprint is
+  kept beside the number), every other older list stays refused - the state that was left too -, and what is
+  written next goes on above the highest number that the machine saw. A list that a holder makes anew on a
+  machine goes on from the number that the machine keeps. A line that is no number is not guessed: no list of
+  that repository counts until it is emptied. A machine that never saw the newer state cannot know; a call whose
+  keys a program hands to it keeps none (the program keeps its own) - after the way back, let the next write be a
+  command line of this machine. The line is read again and written under a lock of its own: two commands that end
+  at the same moment leave the higher of their two numbers (a command that cannot take the lock within the engine's
+  waiting time for a lock writes nothing, and a later one keeps the number), and a memory that cannot be read at
+  that moment is not written over. The way back goes by what the machine keeps for the folder, then by what the
+  home registered the folder as. `protected.py`, `core.py`, the category `protection`; tests:
+  `test_protected_list_number.py`.
+- **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
+  The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that
+  a restart keeps every browser signed in. When that key could not be kept - the config could not be read at the
+  moment of the start (a busy home), the file cannot be read or written, or is empty - the server took a random key
+  for that start without a word: every browser was asked for the password again, and again after the next
+  restart, and nothing said why. Such a start now says it in one `cMeta warning:` line on the standard output -
+  what it means for whoever signs in, the reason, what to do. A start with a kept key, a key pinned by
+  `CSERVER_SESSION_SECRET` or `--param.session_secret=random` says nothing, and the key each case gets is the
+  one it got before. **`session_renew_days`**, a new key of the config `cserver`, off by default: the tick "Keep
+  me signed in for 7 days" counts from the sign-in, so a browser that is used every day is asked again on the
+  eighth; with `cx config set cserver --meta.session_renew_days=30` each use of a sign-in made with the tick - a
+  request that its cookie opens the gate for - moves its end to a week after that use (to within an hour: the
+  cookie is not sent again at every request), and never past 30 days after the sign-in itself. Then the password
+  is asked again whatever the use, and with `login_mfa` the code after it: the days are what keeps the second
+  step from being given once and never again, and a copied cookie from being good for ever. Never prolonged: a
+  sign-in without the tick (12 hours), one by a code alone (`login_days`), one that ran out, one made before the
+  key was set. The key never shortens a sign-in (days not above the tick's own change nothing); a value that
+  prolongs nothing - a text, a negative number, too few days - is said in one line at the start, and the server
+  starts with sign-ins as without the key. With the key in force the tick says "for 7 days after the last use,
+  30 days at most". Without the key nothing changes: the session cookie holds the same keys, the pages and the
+  answers are the same. `app/cserver/src/app.py` (`_session_secret`, `_session_key_not_kept`, `_renew_seconds`,
+  `_renewable`, `_renew`, `_keep_text`), its `_desc.yaml`, `docs/using-cmeta.md`; tests:
+  `test_cserver_signin_kept.py`.
+- **A fingerprint that a hand wrote without quotes is the same fingerprint.** The description of a person's key says
+  the fingerprint of its public half, the description of a team's key the fingerprint of the key: twelve characters
+  of 0-9 and a-f, which the engine writes in quotes where they are digits alone (about one fingerprint in three
+  hundred). In a description that a hand wrote without the quotes such a value is read as a number; the number was
+  not equal to the text, so a key kept on another machine under another name was not found by its fingerprint, and
+  a holder's copy of a team's key was refused ("the fingerprints differ"). The engine now compares a fingerprint as
+  the text that it is (`same_fingerprint`). `protection`, `protection.key`; tests:
+  `test_protection_fingerprint_as_text.py`.
+
+- **A category without an index answers for a protected repository as a category with an index does.** A lookup in
+  a category that keeps no index (`no_index: true`) scans the folders, and the scan answered the clear part of each
+  meta alone - to a holder of the key too - and asked no sealed list. A call that holds the key is answered the
+  whole meta now (`find`, `load`), an artifact's own label in its sealed meta is weighed against the clearance of
+  the call, and an artifact of a sealed-only repository whose sealed list does not vouch for it is left out - all of
+  them for a call for which the list does not open. What a holder is answered there is the caller's own copy of
+  the meta and of its list of tags, one level deep, as an answer of the index is: a word or a tag of the first
+  level that a caller changes in memory is answered to no later lookup of the process. (A value below the first
+  level - a dictionary or a list inside the meta - is shared with what the process keeps, there as in an answer of
+  the index: a caller does not change it in place. The label of an artifact is a word of the first level.)
+  `repos.py`; tests: `test_protected_clear_part.py`.
+
+- **The page of one artifact in the knowledge browser answers the caller's own copy of its meta.** The page
+  (`cserver.browse`, its action `artifact`) answered the dictionary that it keeps in its catalogue - for a call
+  that holds the key of a protected repository, the one that the engine keeps for the sealed meta -, and the label
+  of the artifact is weighed on those dictionaries. A caller in the same process, as another page of the server
+  is, that changed in memory what it was answered changed what later calls of the process were answered, the
+  label included. The meta of the answer is a copy now, at every level - and so is the `_desc` of the artifact,
+  which the page keeps as it read the file and reads the artifact's connections from; nothing else of the page
+  changes. The category
+  `cserver.browse`; tests: `test_cserver_browse_answers_a_copy.py`.
+
+- **`cx protection protect` tells git that a sealed file is bytes.** A finished `protect` makes sure that the file
+  `.gitattributes` at the root of the repository holds the line `*.fpk binary`: the file is made, or the line added
+  at its end - nothing else of it is changed, and a name that is no plain file, or a file that the account of
+  the command may not write (read-only), is left as it is and said. Git
+  guesses whether a file is text; a sealed file taken for text would have its line ends changed by a checkout where
+  git is set to change them, and would not open. The answer of the command says what was done (`git_attributes`:
+  `made`, `added`, `there`). `protected.py`, the category `protection`; tests: `test_protected_git_attributes.py`.
+
+- **Two errors of the command line's parser name the flag and no longer repeat its value.** A flag with three dashes
+  (`---flag=value`: "has unknown prefix") and a word below a word that holds a value (`--a=value --a.b=1`: "must
+  be a dict") repeated the value in what they said - a secret too, and one read from a file that the line names.
+  They name the flag now (`"---flag"`, `"a"`).
+
 ## 0.49.0
 - **The index warnings of a worker reach its log at once, with their prefix.** The warnings that a run of the index
   says whatever the console - a category alias in two spellings, two categories of one UID, a repository alias

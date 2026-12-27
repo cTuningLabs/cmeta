@@ -157,6 +157,7 @@ created, then by updated; "-alias": by name from the end (dated names: the lates
 """
 
 import base64
+import copy
 import datetime
 import errno
 import fnmatch
@@ -599,6 +600,60 @@ def _name_matches(alias, uid, want):
     if _wild(want):
         return fnmatch.fnmatchcase(alias, want) or fnmatch.fnmatchcase(uid, want)
     return want in (alias, uid) or ('@' in alias and alias.split('@', 1)[1] == want)
+
+
+_opened = {}                     # uid -> (the whole meta opened, the item made with it) - this process alone
+
+
+def _with_meta(it, meta):
+    """A catalog item with another meta (the whole one of a sealed meta): what search reads made again from it."""
+    x = dict(it)
+    tags = [str(t) for t in (meta.get('tags') or []) if t is not None] if isinstance(meta.get('tags'), list) else []
+    created = meta.get('creation_timestamp') or ''
+    updated = meta.get('last_update_timestamp') or ''
+    name = meta.get('name') if isinstance(meta.get('name'), str) else ''
+    x.update({'name': name, 'name_l': name.lower(), 'meta': meta, 'tags': tags, 'tags_l': [t.lower() for t in tags],
+              'created': created[:10] if isinstance(created, str) else '',
+              'created_full': created if isinstance(created, str) else '',
+              'updated_full': updated if isinstance(updated, str) else ''})
+    leaves = []
+    _flatten(meta, leaves)
+    x['hay_parts'] = [(l.split(': ', 1)[0], l.split(': ', 1)[1].lower()) for l in leaves if ': ' in l]
+    x['hay'], x['hay_sig'] = '', None
+    return x
+
+
+def _opened_items(items):
+    """The catalog's items, those of a protected repository the keys of this request open with their whole meta
+    (the index keeps the clear part of a sealed meta alone). Without such keys - or with an engine that has no
+    sealed metas - the items as they are."""
+    try:
+        from cmeta import protected as _pr
+    except ImportError:
+        return items
+    if not hasattr(_pr, '_full_meta'):
+        return items
+    k = _pr.keys()
+    if not k or not _pr.rows():
+        return items
+    out = []
+    for it in items:
+        if it.get('cat') != 'repo' and it.get('repo_uid') and it.get('path'):
+            row = _pr.row_of(it['path'])
+            key = _pr.key_of(row) if row is not None else None      # (none in a folder that is not as the home registered it)
+            if key:
+                try:
+                    m = _pr._full_meta(row, key, it['path'])
+                except Exception:
+                    m = None
+                if isinstance(m, dict):
+                    hit = _opened.get(it['uid'])
+                    if hit is None or hit[0] is not m:
+                        hit = (m, _with_meta(it, m))
+                        _opened[it['uid']] = hit
+                    it = hit[1]
+        out.append(it)
+    return out
 
 
 def _flatten(data, out, prefix=''):
@@ -1100,6 +1155,136 @@ def _read_desc(path, wall=None):
     return data, fn, st.st_size
 
 
+# The _desc texts of the protected repositories a call holds the key of (cmeta/protected.py):
+# opened in memory by the call's own thread, kept here per repository and key for two minutes - served only to a call
+# that holds that key (the index of every viewer and its file on disk never see them)
+_protected_kept = {}
+
+
+def _protected_read(items):
+    """What the _desc of each artifact of the protected repositories this call holds the key of says: ({UID: its text
+    as the index keeps it}, {UID: (connections, uses, ai_uses) as declared, unresolved}, the UIDs of their artifacts
+    among the items handed in) - None without such keys."""
+    try:
+        from cmeta import protected as _pr
+    except ImportError:
+        return None
+    k = _pr.keys()
+    if not k or not _pr.rows():
+        return None
+    by_repo = {}
+    for it in items:
+        r = _pr.row_of(it['path'])
+        if r is not None and _pr.key_of(r):                 # (none in a folder that is not as the home registered it)
+            by_repo.setdefault(r['uid'], []).append(it)
+    out, raw, mine = {}, {}, set()
+    for ruid, its in by_repo.items():
+        mine.update(it['uid'] for it in its)
+        ck = (ruid, _pr.fingerprint(k[ruid]))
+        hit = _protected_kept.get(ck)
+        if hit is not None and time.monotonic() - hit[0] < 120 and hit[2] == len(its):
+            out.update(hit[1])
+            raw.update(hit[3])
+            continue
+        texts, links = {}, {}
+        for it in its:
+            for fn in ('_desc.json', '_desc.yaml'):
+                f = os.path.join(it['path'], fn)
+                if _pr.isfile(f):
+                    try:
+                        data = _pr.load(f)
+                    except Exception:
+                        data = None
+                    text, cut = _desc_text(data) if data is not None else ('', 0)
+                    texts[it['uid']] = (text, text.lower(), cut)
+                    if isinstance(data, dict):
+                        links[it['uid']] = ([_parse_cref(c) for c in _connections(data, None)], _uses_refs(data),
+                                            _ai_uses_refs(data))
+                    break
+        _protected_kept[ck] = (time.monotonic(), texts, len(its), links)
+        out.update(texts)
+        raw.update(links)
+    return out, raw, mine
+
+
+def _protected_texts(items):
+    r = _protected_read(items)
+    return r[0] if r else None
+
+
+def _protected_links(items, by_uid, by_key):
+    """What the artifacts of the opened protected repositories connect to, use and read (their _desc, and the
+    connections of their whole meta), resolved to the catalog as the connection index does it: {'out', 'uses', 'ai':
+    {UID: [UIDs]}} - None when the call opened none, or they declare nothing. Only for the items handed in (what this
+    call sees)."""
+    r = _protected_read(items)
+    if not r or not r[2]:
+        return None
+    raw, mine = r[1], r[2]
+    out, uses, ai = {}, {}, {}
+    for it in items:
+        src = it['uid']
+        if src not in mine:
+            continue
+        conns, us, ais = raw.get(src) or ((), (), ())
+        legacy = [_parse_cref(c) for c in _connections(None, it['meta'])]
+        o, u, a = [], [], []
+        for ref in list(conns) + legacy:
+            t = _resolve(ref, by_uid, by_key)
+            if t and t != src and t not in o:
+                o.append(t)
+        for c, al, uid in us:
+            t = _resolve((c, '', al, uid), by_uid, by_key)
+            if t and t != src and t not in u:
+                u.append(t)
+        for ref in ais:
+            t = _resolve(ref, by_uid, by_key)
+            if t and t != src and t not in a:
+                a.append(t)
+        if o:
+            out[src] = o
+        if u:
+            uses[src] = u
+        if a:
+            ai[src] = a
+    return {'out': out, 'uses': uses, 'ai': ai} if (out or uses or ai) else None
+
+
+def _with_protected_links(out, uses, ai, adj, inn, extra):
+    """The connection index as this call sees it: copies of its tables with what _protected_links() found added (the
+    tables of every viewer are not touched). -> (out, uses, ai, adj, inn)"""
+    out, uses, ai, adj, inn = dict(out), dict(uses), dict(ai), dict(adj), dict(inn)
+    own = (set(), set())
+
+    def add(table, mine, key, value):
+        if key not in mine:
+            table[key] = set(table.get(key, ()))
+            mine.add(key)
+        table[key].add(value)
+
+    for kind, table in (('out', out), ('uses', uses), ('ai', ai)):
+        for src, targets in extra[kind].items():
+            now = list(table.get(src, ()))
+            for t in targets:
+                if t not in now:
+                    now.append(t)
+                add(inn, own[0], t, src)
+                add(adj, own[1], t, src)
+                add(adj, own[1], src, t)
+            table[src] = now
+    return out, uses, ai, adj, inn
+
+
+def _prw():
+    """The reader of protected repositories: cmeta.protected, else os / builtins."""
+    try:
+        from cmeta import protected
+        return protected
+    except ImportError:
+        import types
+        return types.SimpleNamespace(walk=os.walk, stat=os.stat, isfile=os.path.isfile, getsize=os.path.getsize, open=open)
+
+
 def _category_fits(it, cat_alias, cat_uid):
     """Whether a catalogue item is of the category a cRef names. An artifact's UID is unique only with its
     category's: a category named by its UID (<category UID>::<artifact UID>, or alias,UID) must be the item's own; a
@@ -1184,10 +1369,33 @@ def _scoped(repos):
     return bool(getattr(repos, 'hidden_repos', ())) if scoped is None else bool(scoped)
 
 
+def _protected_refused(alias, uid=None):
+    """Why this page writes nothing into a repository: it is protected (cmeta/protected.py). The page writes plain
+    files - a file saved there would lie in clear beside the sealed one, and readers would go on getting the sealed
+    text. Whatever the grant and whether or not the call holds the key; '' for any other repository. A UID decides
+    when there is one, else the alias."""
+    try:
+        from cmeta import protected as _pr
+    except ImportError:
+        return ''
+    u, a = str(uid or '').strip().lower(), str(alias or '').strip().lower()
+    for r in _pr.rows():
+        # (the UID that the folder's file names, or the one that the home registered the folder with - the one an
+        # index record carries: a line "artifact:" that somebody changed does not make the page write there)
+        if (u in (r['uid'], r.get('registered'))) if u else (bool(a) and str(r.get('alias') or '').lower() == a):
+            return 'a protected repository: this page writes plain files, and nothing in clear goes there - change it ' \
+                   'on a machine that holds its key'
+    return ''
+
+
 def _write_scope_refused(repos, alias, uid=None):
     """Why the engine's scope of the request does not let it write into a repository (write_repos, a repository
     hidden from it), or '' - the page's own grant (browse_edit) is asked beside it. An engine from before the write
-    scope: ''."""
+    scope: ''. A protected repository is refused first (_protected_refused): every action of the page that writes -
+    save, a new file or folder, delete, a new artifact, move, rename, put back - asks here."""
+    why = _protected_refused(alias, uid)
+    if why:
+        return why
     refused = getattr(repos, 'write_refused', None)
     return (refused(alias or None, uid or None) or '') if refused else ''
 
@@ -1877,19 +2085,20 @@ class Category(InitCategory):
         signed-in person: the artifacts of those repositories are left out, the repositories stay named)."""
         cat = self._catalog()
         cfg = self._cserver_config() if cfg is None else cfg
+        items = _opened_items(cat['items'])            # the whole metas of what this request opened
         hide_repos = _patterns(cfg.get('hide_repos'))
         hide_cats = self._hidden_categories(cfg)
         repos = self.cm.repos
         scoped = _scoped(repos)
         if not hide_repos and not hide_cats and not scoped:
-            return cat['items']
+            return items
         # an artifact's own sensitivity label above the clearance of the request (an engine that has labels)
         own = getattr(repos, 'artifact_hidden', None) if scoped and getattr(repos, 'clearance', None) is not None else None
         # the registry record of a repository (its folder is the whole repository) is not an artifact of it, so the
         # rules below would let it through: under a scope none is shown - a request that may not read everything
         # reads a repository through its artifacts, each with its own category, label and guards - and neither is
         # the record of a repository this server hides
-        return [it for it in cat['items']
+        return [it for it in items
                 if not (_is_registry(it) and (scoped or (hide_repos and _matches_any(it['alias'], hide_repos))))
                 and not (hide_repos and it['repo'] and _matches_any(it['repo'], hide_repos))
                 and not (hide_cats and _matches_any(it['cat'], hide_cats))
@@ -2014,6 +2223,13 @@ class Category(InitCategory):
         pq = parse_query(params.get('q', ''))
         asked = bool(pq['words'] or pq['not_words'] or pq['desc'] or pq['desc_has'])
         texts = self._desc_texts() if asked else None
+        if asked and texts is not None:
+            # the protected repositories this call holds the key of: their _desc texts, opened in memory (never in the
+            # index of every viewer, never on a disk)
+            extra = _protected_texts(items)
+            if extra:
+                texts = dict(texts)
+                texts.update(extra)
         skip = None
         if pq['words'] or pq['not_words']:
             pats, sig = _skip_keys(cfg)
@@ -2341,7 +2557,8 @@ class Category(InitCategory):
         it = self._catalog()['by_uid'].get(str(uid or '').strip().lower())
         if it is None or not _stays(it.get('wall'), it['path']):
             return None
-        return it if any(x is it for x in self._visible()) else None
+        # by its UID: the item of an opened protected repository is a copy with its whole meta
+        return next((x for x in self._visible() if x['uid'] == it['uid']), None)
 
     def _resolve_cref(self, text):
         """(UID, relative path, notice) for an artifact named from outside: `cref=<category>::<alias>,<UID>[/<path>]`,
@@ -2391,7 +2608,8 @@ class Category(InitCategory):
         if it is None:
             return {'error': 'artifact %s is not in the index of this server' % uid}
         by_uid, by_key = cat['by_uid'], cat['by_key']
-        shown = set(x['uid'] for x in self._visible())
+        vis = self._visible()
+        shown = set(x['uid'] for x in vis)
         desc, desc_file, size = _read_desc(it['path'], it.get('wall'))
         desc_out = desc
         if desc is not None and size > DESC_MAX_BYTES:
@@ -2425,16 +2643,22 @@ class Category(InitCategory):
         incoming, n_in = [], 0
         if _conn['ready']:
             with _conn_lock:
-                srcs, used_by, read_by, outs = _conn['inn'].get(it['uid'], ()), _conn['uses'], _conn.get('ai', {}), _conn.get('out', {})
-                # (2026-11-10, the user: "Connected with" and "Connected to" apart) conn: the source names this one in
-                # its connections; mutual: both name each other - a connection of this artifact the other declares too
-                rows = [{'uid': s, 'alias': by_uid[s]['alias'], 'cat': by_uid[s]['cat'], 'cat_uid': by_uid[s]['cat_uid'],
-                         'uses': it['uid'] in used_by.get(s, ()), 'ai': it['uid'] in read_by.get(s, ()),
-                         'conn': it['uid'] in outs.get(s, ())} for s in srcs if s in shown]
-                mine = {l['uid'] for l in links if l.get('found')}
-                for r in rows:
-                    r['mutual'] = r['conn'] and r['uid'] in mine
-                back = {l['uid'] for l in links if l.get('found') and it['uid'] in outs.get(l['uid'], ())}
+                inn, used_by, read_by, outs = _conn['inn'], _conn['uses'], _conn.get('ai', {}), _conn.get('out', {})
+            # what the artifacts of a protected repository this call opened declare (their _desc is sealed: the index
+            # of every viewer does not hold it)
+            extra = _protected_links(vis, by_uid, by_key)
+            if extra:
+                outs, used_by, read_by, _, inn = _with_protected_links(outs, used_by, read_by, {}, inn, extra)
+            srcs = inn.get(it['uid'], ())
+            # (2026-11-10, the user: "Connected with" and "Connected to" apart) conn: the source names this one in
+            # its connections; mutual: both name each other - a connection of this artifact the other declares too
+            rows = [{'uid': s, 'alias': by_uid[s]['alias'], 'cat': by_uid[s]['cat'], 'cat_uid': by_uid[s]['cat_uid'],
+                     'uses': it['uid'] in used_by.get(s, ()), 'ai': it['uid'] in read_by.get(s, ()),
+                     'conn': it['uid'] in outs.get(s, ())} for s in srcs if s in shown]
+            mine = {l['uid'] for l in links if l.get('found')}
+            for r in rows:
+                r['mutual'] = r['conn'] and r['uid'] in mine
+            back = {l['uid'] for l in links if l.get('found') and it['uid'] in outs.get(l['uid'], ())}
             for l in links:
                 l['mutual'] = l['uid'] in back
             rows.sort(key=lambda x: (x['cat'].lower(), x['alias'].lower()))
@@ -2451,7 +2675,13 @@ class Category(InitCategory):
         cat_def = {'uid': cat_item['uid'], 'alias': cat_item['alias'], 'repo': cat_item['repo'],
                    'name': str(cat_item['meta'].get('name') or ''), 'desc': str(cat_item['meta'].get('desc') or '')} \
             if cat_item and cat_item['uid'] in shown else None
-        out = {'row': _row(it), 'repo_uid': it['repo_uid'], 'meta': it['meta'], 'desc': desc_out,
+        # The meta that is answered is the caller's own, at every level: `it['meta']` is the dictionary that the
+        # catalogue keeps - for a call that holds the key of a protected repository, the one that the engine keeps
+        # for the sealed meta -, and the label of the artifact is weighed on it. A caller in this process (another
+        # page of the server) that changes what it was answered changes nothing of what is kept. The _desc of the
+        # artifact is answered as a copy for the same reason: `desc_out` is the dictionary that this page keeps of
+        # the file (_desc_cache), and the connections of the next answers are read from it.
+        out = {'row': _row(it), 'repo_uid': it['repo_uid'], 'meta': copy.deepcopy(it['meta']), 'desc': copy.deepcopy(desc_out),
                'desc_file': desc_file, 'connections': links, 'uses': uses, 'ai_uses': ai_uses, 'incoming': incoming,
                'incoming_total': n_in, 'index': _conn_status(),
                'files': bool(files_on) and not SECRET_DIR_RE.search(it['cat']),
@@ -2507,6 +2737,9 @@ class Category(InitCategory):
         t2 = time.monotonic()
         by_uid = cat['by_uid']
         vis = self._visible()
+        extra = _protected_links(vis, by_uid, cat['by_key'])
+        if extra:                                    # a protected repository this call opened: its own connections
+            out, uses, ai, adj, _ = _with_protected_links(out, uses, ai, adj, {}, extra)
         ui_repos, ui_cats = _list(params.get('repos')), _list(params.get('cats'))
         scope = {it['uid']: it for it in vis
                  if (not ui_repos or _picked(it['repo'], it['repo_uid'], ui_repos))
@@ -2623,8 +2856,9 @@ class Category(InitCategory):
                               'n': n, 'total': in_scope[cuid]})
                 if show_core:
                     links.append({'s': '__cmeta__', 't': '__cat__' + cuid, 'k': 'core'})
+        seen = {it['uid']: it for it in vis}         # (with the whole meta of what this call opened: a node's name)
         for u in picked:
-            it = by_uid[u]
+            it = seen.get(u) or by_uid[u]
             n = {'id': u, 'kind': 'artifact', 'label': it['alias'], 'cat': it['cat'], 'cat_uid': it['cat_uid'].lower(),
                  'repo': it['repo'], 'deg': ddeg[u]}
             if it['name'] and it['name'] != it['alias']:
@@ -2697,7 +2931,7 @@ class Category(InitCategory):
         limit = _int(limit, FILES_DEFAULT, 5, 2000)
         rels, dirs, more = [], [], False
         wall, left = it.get('wall'), 0
-        for dp, dns, fns in os.walk(root):
+        for dp, dns, fns in _prw().walk(root):
             # a folder that is a link leaving the repository is neither listed nor entered (a junction was entered)
             inside = [d for d in dns if _stays(wall, os.path.join(dp, d), below=dp)]
             left += len(dns) - len(inside)
@@ -2724,7 +2958,7 @@ class Category(InitCategory):
             try:
                 # a file that is a link leaving the repository is not listed: its size and time are another place's
                 # (the file itself was never given: _file takes nothing from outside the artifact's folder)
-                st = os.stat(full) if _is_link is None else os.lstat(full)
+                st = _prw().stat(full) if (_is_link is None or not os.path.lexists(full)) else os.lstat(full)
                 if _is_link is not None and _is_link(st=st):
                     if not _stays_in_repo(wall, full, st=st):
                         left += 1
@@ -2755,19 +2989,19 @@ class Category(InitCategory):
         root = os.path.realpath(it['path'])
         full = os.path.realpath(os.path.join(root, *parts))
         if not os.path.normcase(full).startswith(os.path.normcase(root.rstrip('\\/') + os.sep)) \
-                or not os.path.isfile(full):
+                or not _prw().isfile(full):
             return {'error': 'no such file in this artifact'}
-        size = os.path.getsize(full)
+        size = _prw().getsize(full)
         ext = os.path.splitext(full)[1].lower()
         if ext in BINARY_MIME:
             if size > BINARY_CAP:
                 return {'rel': rel, 'kind': 'other', 'size': size,
                         'note': 'over %d MB - open it on the machine itself' % (BINARY_CAP // (1024 * 1024))}
-            with open(full, 'rb') as f:
+            with _prw().open(full, 'rb') as f:
                 data = f.read()
             return {'rel': rel, 'kind': 'binary', 'mime': BINARY_MIME[ext], 'size': size,
                     'b64': base64.b64encode(data).decode('ascii')}
-        with open(full, 'rb') as f:
+        with _prw().open(full, 'rb') as f:
             raw = f.read(TEXT_CAP + 1)
         truncated, raw = len(raw) > TEXT_CAP, raw[:TEXT_CAP]
         if b'\x00' in raw[:4096] and ext not in TEXT_EXT:
@@ -3066,7 +3300,7 @@ class Category(InitCategory):
             alias = str(a['cmeta_ref_parts'].get('artifact_alias') or '')
             uid = str(a['cmeta_ref_parts'].get('artifact_uid') or '')
             if not alias or alias == it['repo'] or (a.get('cmeta') or {}).get('secrets') or _matches_any(alias, hidden) \
-                    or _in_engine(a.get('path')):
+                    or _in_engine(a.get('path')) or _protected_refused(alias, uid):
                 continue
             if on is not True and not (_matches_any(alias, on) or _matches_any(uid, on)):
                 continue

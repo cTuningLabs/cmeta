@@ -91,6 +91,7 @@ OPS_MODERATE, MEM_MODERATE = 3, 268435456        # libsodium's "moderate" cost, 
 OPS_MAX, MEM_MAX = 16, 1 << 30                   # what a reader gives a header at most
 ARGON2ID, TAG_MESSAGE, TAG_FINAL = 2, 0, 3
 GENERATED = re.compile(r'^[A-Za-z0-9_-]{43}$')   # a key as `newkey` makes it
+FINGERPRINT = re.compile(r'[0-9a-f]{12}')        # what is said of a key or of a public half (fingerprint, public_fingerprint)
 
 # A file sealed FOR keys: what it starts with, the largest description of its readers that is read, and the person
 # string that works a team's pair of halves out of the team's key. One rule wherever a team's key is kept: a second
@@ -313,7 +314,9 @@ def provider(name = None):
     found, rows = providers()
     if found:
         return found[0]
-    raise ImportError('no libsodium for protected files (%s)' % '; '.join('%s: %s' % (r['name'], r['detail']) for r in rows))
+    raise ImportError('no libsodium for protected files (%s) - pip install "cmeta[secure]", or the system\'s own libsodium '
+                      '(CMETA_LIBSODIUM names its file); cx protection check says what fits here'
+                      % '; '.join('%s: %s' % (r['name'], r['detail']) for r in rows))
 
 
 ############################################################################################################
@@ -467,6 +470,26 @@ def public_fingerprint(public):
     return hashlib.sha256(public).hexdigest()[:12]
 
 
+def same_fingerprint(mark, said):
+    """Whether a fingerprint (`mark`: twelve characters, as fingerprint and public_fingerprint make them) is the one
+    that a description SAYS. A description is a file that a hand may write, and a hand may leave the quotes out:
+    twelve digits without quotes are read as a number there - and YAML reads twelve characters as an octal number (a 0
+    first, no 8 and no 9) and as a binary one (`0b` and ten digits) too. So the two are the same where they are equal
+    - and where the said one is a whole number, and the mark is read as that number when it stands without quotes."""
+    if not isinstance(mark, str):
+        return False
+    if mark == said:
+        return True
+    if isinstance(said, bool) or not isinstance(said, int) or not FINGERPRINT.fullmatch(mark):
+        return False
+    import yaml
+    try:
+        read = yaml.safe_load(mark)
+    except yaml.YAMLError:
+        return False
+    return type(read) is int and read == said
+
+
 def team_pair(sodium, key):
     """The pair of halves of a team's key: (the public half, the private half). The private half is worked out from
     the key itself (BLAKE2b, 32 bytes, with a person string of its own), the public half from the private one. So
@@ -476,6 +499,15 @@ def team_pair(sodium, key):
         raise Refused('a team\'s pair of halves is worked out from a generated key (43 characters), from nothing else')
     private = hashlib.blake2b(key.encode('ascii'), digest_size = HALF, person = TEAM_BOX).digest()
     return sodium.box_public(private), private
+
+
+def same_key(a, b):
+    """Whether two names of keys name one key: by the UID where both carry one (`alias,UID` - a name changes, and the
+    index reads an alias without its capitals), else by the whole name, read without its capitals."""
+    a, b = str(a or '').strip().lower(), str(b or '').strip().lower()
+    ua, ub = [n.rpartition(',')[2].strip() if ',' in n else n for n in (a, b)]
+    ua, ub = [u if len(u) == 16 and all(c in '0123456789abcdef' for c in u) else '' for u in (ua, ub)]
+    return ua == ub if ua and ub else a == b
 
 
 def _words(text, most = 200):
@@ -631,6 +663,26 @@ def _system():
 
 def _err(text):
     return {'return': 1, 'error': text}
+
+
+# Every name of the engine's core (cmeta/protected.py) that this file asks for. A process that was not started again
+# after the engine was upgraded - a server - runs this file on the core that it started with: where that core lacks
+# one of them, the commands of a repository say so before anything is read or written (_repository) - a key file
+# made and nothing sealed after it is worse than no command. (A story reads this list against the file itself.)
+_CORE = ('GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIST_FILE', 'LIST_UNREAD', 'NOTE', 'NOTE_HOURS',
+         'NOTE_NO_LIST', 'PINS', 'Refused', 'Stopped', 'TWICE', 'UID', '_machine_pin', '_meta_items', '_meta_waiting', '_norm',
+         '_pins_ref', '_row_at', '_says_protected', '_tls', 'folder_in_list', 'folders_registered_as', 'forget_list_number',
+         'forget_protected',
+         'git_attributes', 'gone_said', 'home_of', 'index_not_clear', 'keep_known', 'keep_machine_note', 'keep_protected',
+         'kept_at', 'key_file_readers', 'key_in_file', 'keys_handed', 'known_at', 'known_key', 'known_uid', 'lines_naming',
+         'list_look', 'list_mark', 'list_of', 'machine_memory', 'machine_note', 'memory_fault', 'not_as_registered',
+         'note_is_for', 'note_name', 'note_names_a_list', 'number_of_this_machine', 'older_list', 'older_said',
+         'opened_by_this_command', 'other_than_registered', 'pin_of', 'plan',
+         'put_machine_note_back', 'readers_differ', 'refresh', 'registered_as', 'remember_opened', 'rows', 'seal_repository',
+         'sealed_list', 'set_keys', 'sodium_ok', 'status', 'stays_locked_at', 'strict', 'subdir_in_list', 'suspend',
+         'take_new_pin', 'unseal_repository', 'write_key_file')
+OLDER_CORE = ('this process runs the engine of before this command - it was not started again after the engine was '
+              'upgraded: nothing is done (start it again, or ask from a shell)')
 
 
 ############################################################################################################
@@ -827,20 +879,23 @@ class Category(InitCategory):
                                       'records it (a holder opens the key once for that); then anyone seals for the team' % (full, full))
                 return None, _err('%s has no public half in its description (32 bytes as base64): nothing can be sealed for it' % full)
             readers.append({'key': full, 'kind': row.get('kind'), 'public': public,
-                            'who': row.get('team') if row.get('kind') == 'team' else row.get('who')})
+                            'who': row.get('team') if row.get('kind') == 'team' else row.get('who'),
+                            # (said, never sealed: the folder of the key artifact that was found, the name that was typed)
+                            'at': row.get('path'), 'asked': name})
         return readers, None
 
     def _copy_of(self, holders, uid, mark, kinds):
         """The copy of a file's key kept for one key, among the readers of the file (`holders` of its description),
         or None: found by the UID of the key, else by the fingerprint of its public half (the same key recorded on
-        another machine under another UID). A copy without a kind is a person's (as lock-file writes it)."""
+        another machine under another UID) - as the text that it is, also where the description of the key says it
+        without quotes (same_fingerprint). A copy without a kind is a person's (as lock-file writes it)."""
         split = self.cm.utils.names.split_cmeta_name
 
         for h in holders:
             if (h.get('kind') or 'person') in kinds and uid and split(h['key'])[1] == uid:
                 return h
         for h in holders:
-            if (h.get('kind') or 'person') in kinds and mark and h.get('public_fingerprint') == mark:
+            if (h.get('kind') or 'person') in kinds and mark and same_fingerprint(h.get('public_fingerprint'), mark):
                 return h
         return None
 
@@ -1405,6 +1460,1506 @@ class Category(InitCategory):
         return dict(told, **{'return': 0, 'file': src, 'opens': True, 'plain_bytes': n, 'with': r['with']})
 
     ########################################################################################################
+    # PROTECTED REPOSITORIES (cmeta/protected.py): a repository whose files are sealed with its own key, which is
+    # kept in _cmr.protected.fpk for its readers; _cmr.yaml says so in its block `protected:`.
+
+    _MARK = '# protected: written by "cx protection protect" and "cx protection readers" - not by hand'
+
+    def _repository(self, name, locked_too = False):
+        """(the root of a repository named by alias, UID or alias,UID - or by its FOLDER: an absolute path that the
+        list of the repositories of this cMeta home names, as the warnings of a folder that stays locked write it;
+        None) or (None, the error). Its name is found with the lock set aside: a locked repository is hidden from
+        every reading, never from its own commands. `locked_too`: a folder of which the home's list keeps that
+        this machine opened a protected repository there is answered also where its _cmr.yaml is not there
+        (status: it says what the folder is, and how it is put right)."""
+        from cmeta import protected as pr
+        if not name:
+            return None, _err('which repository? cx protection <command> <repository>')
+        if not all(hasattr(pr, word) for word in _CORE):
+            # (a server that was not started again after the engine was upgraded runs this file on its older core:
+            # said before anything of the repository is read or written)
+            return None, _err(OLDER_CORE)
+        pr.home_of(self.cm)
+        remembered = lambda folder: bool(locked_too) and pr.kept_at(folder) is not None
+        if os.path.isabs(str(name)) and os.path.isdir(str(name)):
+            root = pr.folder_in_list(str(name), pr.list_of(self.cm))
+            if root is None:
+                return None, _err('the list of the repositories of this cMeta home could not be read at this moment: '
+                                  'again in a moment')
+            if not root:
+                return None, _err('the folder %s is no repository of this cMeta home (cx repo list says its '
+                                  'repositories)' % name)
+            if not os.path.isfile(os.path.join(root, '_cmr.yaml')) and not remembered(root):
+                return None, _err('the repository in %s has no _cmr.yaml' % root)
+            return root, None
+        pr.suspend(True)
+        try:
+            r = self.cm.access({'category': 'repo', 'command': 'find', 'arg1': name, 'con': False})
+        finally:
+            pr.suspend(False)
+        if r['return'] == 16:
+            # (a name that the home's own list keeps for ONE folder and that the index holds no record under - a
+            # folder that is not as the home registered it, or whose record stands as it was: its own commands
+            # find it by the list, and say what the folder is)
+            listed = pr.folders_registered_as(name, pr.list_of(self.cm))
+            if len(listed) == 1 and (os.path.isfile(os.path.join(listed[0], '_cmr.yaml')) or remembered(listed[0])):
+                return listed[0], None
+        if r['return'] > 0:
+            return None, r
+        found = r.get('artifacts') or []
+        if len(found) != 1:
+            return None, _err('"%s" names %d repositories here: name one by alias,UID' % (name, len(found)))
+        root = str(found[0].get('path') or '')
+        if not os.path.isfile(os.path.join(root, '_cmr.yaml')) and not remembered(root):
+            return None, _err('the repository %s has no _cmr.yaml at %s' % (name, root))
+        return root, None
+
+    def _asked(self, root, word = '', row = False):
+        """(the row of the folder, None) - what its _cmr.yaml says, read ONCE - or (None, the refusal) of a command in
+        a folder that is not the repository this cMeta home registered it as: the line `artifact:` of its _cmr.yaml
+        names another UID than the home's own list of repositories keeps for the folder (protected.registered_as), or
+        the list names the folder more than once and not under one name. Asked before a key is made or opened and
+        before anything is kept of one, and the command goes on with THIS row: what it keeps of a key is kept under
+        the UID that was asked about, never under what a later look at the file says (somebody else may write it
+        meanwhile), and the sealing and the writing back are handed what the command went by - that UID, and whether
+        the repository is sealed-only - and stop where the file says otherwise by then (protected._as_asked). A list that cannot be read refuses; so does a _cmr.yaml that cannot be read at this look (held,
+        half-written, no YAML) - nothing counts as "as registered" that was not read. A folder with no registered
+        name is the repository that its file names. `word`: a word of the command that does not change the answer
+        (said with it). `row`: what the command has read of the file already (None: it could not be read)."""
+        from cmeta import protected as pr
+        registered = pr.registered_as(root, pr.list_of(self.cm))   # (asked of the list of THIS home)
+        if registered is None:
+            return None, _err('the list of the repositories of this cMeta home cannot be read at this moment: nothing is '
+                              'done in this folder, and no key is opened (again in a moment)')
+        if row is False:
+            row = pr._row_at(root)
+        if row is None:
+            return None, _err('_cmr.yaml of this folder cannot be read at this moment (another program holds or writes it, '
+                              'or it holds no YAML): nothing is done in this folder, and no key is opened (again in a '
+                              'moment; cx protection status says how the folder is)')
+        if pr.other_than_registered(row.get('uid') or '', registered):
+            said = pr.not_as_registered(row.get('uid') or '', registered,
+                                        pr.lines_naming(root, pr.list_of(self.cm)) if registered == pr.TWICE else None)
+            return None, _err(said.replace('nothing is done in this folder', 'nothing is done in this folder, with or without ' + word)
+                              if word else said)
+        return row, None
+
+    def _repository_key(self, root, unattended, identity, passphrase_file, passphrase_env, repeat, row = False, sealed_for = None):
+        """(the repository key, the row of the folder, None) or (None, None, the error): _cmr.protected.fpk opened as
+        `open` opens a file sealed for keys, then checked against the key this machine kept when it first opened the
+        repository (protection-pins). Before anything is opened the folder is asked about (_asked, one look at its
+        _cmr.yaml - or `row`, what the command has read of it already): in a folder that is not the repository this
+        home registered it as, or whose line names no UID, no key is opened and no pin is kept. The pin is kept
+        under the UID of that look, and the command goes on with the row that comes back. The key file names its
+        repository inside what is sealed (pr.key_in_file): the file of ANOTHER repository opens nothing here.
+        `sealed_for`: a list that is given, when the key comes back, the readers that the key file was sealed for -
+        as the holder who sealed it wrote them inside what is sealed."""
+        from cmeta import protected as pr
+        row, e = self._asked(root, row = row)
+        if e:
+            return None, None, e
+        if not pr.UID.match(str(row.get('uid') or '')):
+            # (before the key file is opened: what a machine keeps of a key is kept under a UID)
+            return None, None, _err('the line "artifact:" of _cmr.yaml of this repository names no UID (16 hex digits after '
+                                    'the comma): nothing done - a protected repository is known to this machine by its UID')
+        got = {}
+        prev = pr.set_keys({})
+        pr._tls.opening = True
+        try:
+            r = self.cm.access({'category': CATEGORY, 'command': 'open', 'arg1': os.path.join(root, pr.KEY_FILE),
+                                'unattended': bool(unattended), 'identity': identity, 'passphrase_file': passphrase_file,
+                                'passphrase_env': passphrase_env, 'repeat': repeat, 'ask': not unattended, 'into': got,
+                                'con': False})
+        finally:
+            pr._tls.opening = False
+            pr.set_keys(prev)
+        if r['return'] > 0:
+            got.clear()
+            return None, None, r
+        inside = []
+        try:
+            key = pr.key_in_file(got.pop('content', b'') or b'', row['uid'], inside)
+        except pr.Refused as x:
+            got.clear()
+            return None, None, _err('%s' % x)
+        if not pr._machine_pin(self.cm, row, key):
+            key = None
+            return None, None, _err('the key of this repository is not the one this machine kept when it first opened it: nothing done')
+        # (kept in the home's list: the folder is this repository here from now on)
+        pr.remember_opened(self.cm, row, key)
+        if sealed_for is not None:
+            sealed_for.extend(inside)
+        return key, row, None
+
+    def _said_other_readers(self, root, sealed, con, arg1, described = None):
+        """What the description of the key file says other than what the file was sealed for (pr.readers_differ), said
+        on the console: (the names not sealed for, the names left out)."""
+        from cmeta import protected as pr
+        if described is None:
+            try:
+                described = pr.key_file_readers(root)[1]
+            except Exception:
+                return [], []                           # (the key file read a second time: gone or cut meanwhile, nothing is said here)
+        other, left_out = pr.readers_differ(described, sealed)
+        if con and other:
+            print('cMeta warning: the description of the key file names %d reader(s) that the key file was NOT sealed for '
+                  'by a holder of its key: %s. They open nothing. (The description is in clear: anybody who writes the '
+                  'folder can put a name into it.) The next change of the readers does not take them on, and writes the '
+                  'description anew from what is sealed: %s'
+                  % (len(other), ', '.join(_words(n) for n in other), self._no_reader_changes(arg1, sealed)))
+        if con and left_out:
+            print('cMeta warning: the description of the key file leaves out %d reader(s) that the key file was sealed '
+                  'for: %s. They cannot open it as it is. The next change of the readers writes the description anew '
+                  'from what is sealed, with them: %s'
+                  % (len(left_out), ', '.join(_words(n) for n in left_out), self._no_reader_changes(arg1, sealed)))
+        return other, left_out
+
+    def _no_reader_changes(self, arg1, sealed):
+        """The change of the readers that changes no reader, as a sentence: --add with a key that the key file is
+        sealed for already - found in this home with the public half that was sealed for - leaves every reader as it
+        is; a key that the file is not sealed for is added."""
+        return ('cx protection readers %s --add=<key>, with a key of this home that the key file is sealed for (it is '
+                'sealed for: %s), is such a change, and changes no reader - a key that it is not sealed for is added as '
+                'a reader' % (arg1, ', '.join(_words(s['key']) for s in sealed or []) or 'no reader'))
+
+    def _block(self, root, readers, sealed_only, before = None):
+        """_cmr.yaml with its block `protected:` (readers by name, kind and public fingerprint - nothing secret)
+        written, replaced or - readers None - taken out. The rest of the file stays as it is. `before`: what the
+        command did before this, as a sentence - said where the file cannot be read or written."""
+        path = os.path.join(root, '_cmr.yaml')
+        not_done = 'its block "protected:" is not %s. %s' % (
+            'written' if readers is not None else 'taken out', before or 'What this command did before that stays as it is')
+        try:
+            with open(path, encoding = 'utf-8', newline = '') as f:
+                text = f.read()
+        except (OSError, ValueError) as x:
+            return _err('%s cannot be read at this moment (%s): %s' % (path, x.__class__.__name__, not_done))
+        nl = '\r\n' if '\r\n' in text else '\n'
+        lines = text.replace('\r\n', '\n').split('\n')
+        at = [i for i, l in enumerate(lines) if l.startswith('protected:')]
+        if len(at) > 1:
+            return _err('%s has %d lines "protected:" and is not changed: %s' % (path, len(at), not_done))
+        if at:
+            i = j = at[0]
+            if i > 0 and lines[i - 1] == self._MARK:
+                i -= 1
+            j += 1
+            while j < len(lines) and (lines[j].startswith(' ') or lines[j].startswith('\t')):
+                j += 1
+            lines = lines[:i] + lines[j:]
+        while lines and lines[-1] == '':
+            lines.pop()
+        if readers is not None:
+            lines += ['', self._MARK, 'protected:', '  key_file: _cmr.protected.fpk']
+            if sealed_only:
+                lines.append('  sealed_only: yes')
+            lines.append('  changed: %s' % json.dumps(datetime.datetime.now().astimezone().replace(microsecond = 0).isoformat()))
+            lines.append('  for:')
+            for r in readers:
+                lines.append('  - {key: %s, kind: %s, public_fingerprint: %s}' % (json.dumps(r['key']), json.dumps(r.get('kind') or 'person'),
+                                                                                json.dumps(r['public_fingerprint'])))
+        try:
+            with open(path + '.new', 'w', encoding = 'utf-8', newline = '') as f:
+                f.write(nl.join(lines) + nl)
+            os.replace(path + '.new', path)
+        except OSError as x:
+            try:
+                os.remove(path + '.new')                # (not left behind: a file of that name would wait in clear)
+            except OSError:
+                pass
+            return _err('%s cannot be written at this moment (%s): %s' % (path, x.__class__.__name__, not_done))
+        return {'return': 0}
+
+    def _kept(self, root, uid, sealed_only, con):
+        """The home's list keeps from now on that this folder holds the protected repository `uid` (pr.keep_protected) -
+        asked where a holder's command has written the block. Said when the list could not be written."""
+        from cmeta import protected as pr
+        if not pr.keep_protected(self.cm, root, uid, sealed_only) and con:
+            print('cMeta warning: the list of the repositories of this cMeta home could not be written at this moment: '
+                  'that this folder holds a protected repository is said by the folder alone here, until the next '
+                  'command that opens its key')
+
+    # (how a folder that stays locked - a row's 'gone' - is put right, as the words of a sentence)
+    _WAY_BACK = {'line': 'cx protection forget <repository>, from a shell, then the next command that opens its key keeps it anew',
+                 'file': 'put its _cmr.yaml back',
+                 'key': 'put the key file back as it was (from the history of the repository, or a copy)',
+                 'block': 'cx protection protect <repository> puts the block back (it opens the key first)',
+                 'uid': 'put the line "artifact:" back as it was',
+                 'word': 'cx protection protect <repository> puts the word back (it opens the key first)',
+                 'list': 'cx protection protect <repository> says what it needs (--take_clear makes the list anew from what the folder holds: look first)',
+                 'subdir': 'take the line "subdir:" out of its _cmr.yaml',
+                 'subdir_line': 'cx repo unplug <the folder>, then cx repo plug <the folder> (its line of the list then names no '
+                                'subfolder; content that lies in a subfolder is moved into the repository\'s own folder first)'}
+
+    def _reindex(self, root, con, opened = False):
+        """The repository indexed again: after a protect the index keeps the clear part of each meta alone, after an
+        unprotect the whole one. None, or the error. `opened`: the command has just written the repository with
+        its key (protect) - its index run is the holder's own, though no key is handed to it
+        (pr.opened_by_this_command)."""
+        from cmeta import protected as pr
+        pr.refresh()
+        words = {'category': 'repo', 'command': 'reindex', 'arg1': root, 'con': False}
+        if opened:
+            with pr.opened_by_this_command(root):
+                r = self.cm.access(words)
+        else:
+            r = self.cm.access(words)
+        if r['return'] > 0:
+            return _err('the files are done, but the repository was not indexed again (%s): cx repo reindex %s' % (r.get('error'), root))
+        if con:
+            print('cMeta info: the repository is indexed again')
+        return None
+
+    def _counts(self, st):
+        c = {k: (len(v) if isinstance(v, list) else v) for k, v in st.items() if k != 'list'}
+        if isinstance(st.get('list'), dict) and st['list'].get('open'):
+            c['list_open'] = True                       # the sealed list says: written back in clear (unprotect)
+        if isinstance(st.get('list'), dict) and st['list'].get('under_way'):
+            c['list_under_way'] = st['list']['under_way']    # lines of a write that is under way at this moment, or that was cut
+            c['list_under_way_at'] = ', '.join(st['list'].get('under_way_at') or [])
+        return c
+
+    def protect_(self, ctx, arg1 = None, sealed_only = False, take_clear = False, unattended = False, identity = None,
+                 passphrase_file = None, passphrase_env = None, repeat = None, **more):
+        """Seal a repository: every file of its artifacts becomes <file>.fpk, sealed with the repository's own key and
+        bound to its place; _cmeta stays readable for the index, category definitions and _cmr.yaml stay as they are.
+
+        The first time, --for names who may open it (a person's, a team's or a machine's key of protection.key; one
+        more with each --for+=<key>): a repository key is made, sealed FOR them into _cmr.protected.fpk, and the block
+        `protected:` of _cmr.yaml says so. Nothing secret is needed for that. Later, the files written in clear since
+        (an import) are sealed with the key, opened from _cmr.protected.fpk. Done twice it does nothing.
+
+        A repository that was unprotected ("cx protection unprotect": a program that writes plain files does its work
+        there, then this command again) is protected again with the key it had, for the same readers: what is there
+        then is sealed, as at the first time, and a sealed-only repository is sealed-only again. That holds on the
+        machine that unprotected it, the same day, when the folder holds the very list that unprotect wrote: the list
+        says "written back in clear", and this machine kept a note of it (under the repository's folder as this home
+        plugged it - not under a word that a file of the folder says). The note counts for the first protect of that
+        folder after that unprotect, whatever that protect finds in the folder and however it ends - a refusal that
+        comes before any key is opened included; what stays of it until a protect has finished in the folder says that
+        this machine wrote a sealed-only repository there back. What keeps the repository sealed-only beyond that is
+        what this machine remembers for good, outside the folder, of a sealed-only repository that it sealed or wrote
+        back: its key, and its folder with the repository's UID. That is written on what a key vouched for (a sealed
+        list that opened), on the holder's own word (--sealed_only), or when a sealing has ended sealed-only - never
+        on the word of _cmr.yaml alone (a command that has that word alone to go by, and is refused, leaves nothing).
+        For that key, wherever its files are, and in that folder, whatever key is there, a protect here ends
+        sealed-only or does nothing - whatever _cmr.yaml and the list say, or no longer say; another key than the
+        remembered one in that folder, or another UID in its _cmr.yaml, is asked about first (--take_clear; another
+        UID with no key file there: nothing is done until that line is put back; another UID than the one that this
+        HOME registered the folder with: nothing is done whatever the word - below). The engine never takes those lines
+        away; a hand empties them ("cx protection status" names them). The same list without a note that counts (the
+        unprotect was made on another machine, or longer ago; a protect here was refused, or did not finish; or a copy
+        of an older list was put back - that needs no key), or beside a _cmr.yaml that says "protected" (an unprotect
+        that did not finish), or no list at all - or no key file: a NEW key then, asked for with --for - while this
+        machine's note stays or the machine remembers the repository: nothing is done until --take_clear says that
+        what the folder holds is the repository.
+
+        A sealed-only repository whose block - or the word sealed_only alone - was taken out of _cmr.yaml by hand
+        beside a list that opens gets it back and is sealed the strict way: a clear file that waits is taken only with
+        --take_clear. One whose sealed list does not open: nothing is done until --take_clear (and, when neither
+        _cmr.yaml nor this machine - its note, what it remembers - says that it is sealed-only, --sealed_only) says
+        what the folder is; beside a block that does not say sealed_only such a file may also be one that somebody put
+        there: --take_clear alone leaves the file and the repository as they are, and says so. What the folder alone
+        cannot say: on a machine that remembers nothing of it (it never sealed it or wrote it back while it kept this
+        memory, and holds no note of it - a protect there that was refused wrote nothing down), a repository whose
+        block AND list are gone is not told from one that never was sealed-only; a folder that its owner moved, or
+        plugged again at another path, is another folder for this (the key of its repository is remembered still; a
+        key file swapped there before any protect is not); and a folder put back whole as it was while unprotected is
+        that repository, unprotected.
+
+        A folder is the repository that this cMeta home registered it as: where the line "artifact:" of its _cmr.yaml
+        names ANOTHER UID than the registered one - or the home's list names the folder twice, under two names -,
+        nothing is done in the folder, with or without --take_clear. The question is asked of one look at the file,
+        before a key is made or opened (a file that cannot be read at that look refuses too), and stays until the
+        line is put back, or the home has taken the folder's new name ("cx repo reindex <folder> --take_identity",
+        from a shell). "cx protection status" says it.
+
+        Args:
+            arg1 (str): The repository (alias, UID or alias,UID).
+            for (list): The first time: the keys that may open it (protection.key).
+            sealed_only (bool): The first time: a sealed-only repository - no clear file of an artifact is ever read, a
+                sealed file counts when the repository's sealed list names it (written with the key).
+            take_clear (bool): A sealed-only repository: my word that what the folder holds IS the repository (look
+                at status first) - the clear files that wait are sealed; a sealed list that is gone, does not open, or
+                says "written back in clear" with no note of this machine that counts is made anew from what is there.
+                With --for, when the key file is gone from a folder that this machine remembers: a new key for what is
+                there. With another key in such a folder than the remembered one, or another UID in its _cmr.yaml
+                that this home has taken as the folder's name (no word changes a UID that the home did not register):
+                what is there belongs here. The command says what the word was taken for when that was another
+                key, another UID or the list (`taken_on_word` of the answer); a new key, and clear files that
+                waited beside a list that vouches, are said by lines of their own.
+            unattended (bool): Open the repository key with a key of this machine that needs no passphrase.
+            identity (str): Who I am, to open the repository key (else as protection.key says it).
+            passphrase_file (str): A file whose first line is the passphrase of my key.
+            passphrase_env (str): The environment variable that holds it.
+            repeat (int): How many times a passphrase typed at the console is asked when it does not open (3).
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        named = more.pop('for', None)
+        if more:
+            return _err('cx protection protect takes no %s (--help lists what it takes)' % ', '.join('--' + k for k in sorted(more)))
+        said_strict = bool(sealed_only)                 # the holder's own word, on this command line
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        key_file = os.path.join(root, pr.KEY_FILE)
+        row = pr._row_at(root)
+        if (row or {}).get('subdir'):
+            # (the metas of the artifacts are found in the repository's own folder: those of a content folder
+            # would stay whole in clear beside the sealed files)
+            return _err('this repository keeps its content in a subfolder (the line "subdir: %s" of its _cmr.yaml): cx '
+                        'protection protect does not seal such a repository - the metas of its artifacts would stay in '
+                        'clear. Nothing is done' % _words(row['subdir']))
+        in_list = pr.subdir_in_list(root, pr.list_of(self.cm))
+        if in_list:
+            # (`cx repo plug --subdir` writes the subfolder into the folder's line of the home's list too, and the
+            # index reads the content THERE whatever _cmr.yaml says by now)
+            return _err('the list of the repositories of this cMeta home names a subfolder for the content of this '
+                        'repository (the word "subdir: %s" of its line: the index reads the content there, whatever its '
+                        '_cmr.yaml says by now): cx protection protect does not seal such a repository - the metas of its '
+                        'artifacts would stay in clear. Nothing is done. (A repository that keeps its content in its own '
+                        'folder is plugged without that word: cx repo unplug "%s", then cx repo plug "%s". Where the '
+                        'content still lies in that subfolder, move it into the repository\'s own folder first: plugged '
+                        'without the word, what lies in the subfolder is found by no lookup and is not sealed)'
+                        % (_words(in_list), root, root))
+        block = (row or {}).get('block') or {}
+        first = not os.path.isfile(key_file)
+        anew = first                                    # what the sealing may take as the repository's own, with no list
+        again, put_back, word_back, stray, mine, lost_list = False, False, False, False, False, False
+        # (the note of this machine is this FOLDER's, as this home plugged it: it is not found by a word that a file
+        # of the folder says - the UID line of _cmr.yaml, the key file -, which somebody who writes the folder changes;
+        # and two folders of this home that open one key have a note each)
+        note, knew, noted_as = '', False, pr.note_name(root)
+        cannot = ('the note this machine keeps of its last unprotect of the repository in this folder could not be changed '
+                  '(the config artifact %s of this home): nothing is done - a note that stays as it is would count for a '
+                  'list put back later' % pr.PINS)
+        # What this machine remembers for good of the sealed-only repositories it sealed or wrote back (beside the
+        # keys' pins, outside every repository's folder): this command never ends less strict than that. When that
+        # memory is there and cannot be read, it does nothing - before a key is opened or anything is written.
+        unread = ('what this machine remembers of protected repositories (the config artifact %s of this home) is there '
+                  'and cannot be read: nothing is done - a repository that this machine knows as sealed-only could come '
+                  'back less strict. Mend that artifact ("cx config find %s" says where it is), then again' % (pr.PINS, pr.PINS))
+        unkept = ('this machine could not write down that this repository is sealed-only (the config artifact %s of this '
+                  'home): nothing is done' % pr.PINS)
+        memory = pr.machine_memory(self.cm, root)
+        if memory is None:
+            return _err(unread + pr.memory_fault(self.cm, root))
+        at, pinned = pr.known_at(memory, root), True    # at: the pin of the key this machine remembers for this folder
+        was_uid = pr.known_uid(memory, root)            # ... and the UID of the repository it remembers there
+        uid = (row or {}).get('uid') or ''              # what _cmr.yaml says now - a word of the folder
+        pin, vouched, other_uid, took = '', True, False, []     # took: what --take_clear was taken for (said at the end)
+        # The note of this machine's unprotect of this folder counts for ONE protect: the first of this folder after
+        # it, whatever that protect finds there and however it ends - a refusal that comes before any key is opened
+        # included (another UID in _cmr.yaml, a line that names none, a key file taken away). So it is read here,
+        # and before anything is decided or refused on what the folder says it is turned into one that names no
+        # list. What stays says that this machine wrote a sealed-only repository in this folder back - a protect
+        # that is refused, or does not finish, is not followed by one that goes on without the holder's word, nor
+        # by one that takes the folder for a repository that never was sealed-only - and is taken away when a
+        # protect has finished. (`note` keeps what was read: whether it is the note of the very list that the
+        # folder holds is asked below.)
+        note = pr.machine_note(self.cm, noted_as)
+        if pr.note_names_a_list(note) and not pr.keep_machine_note(self.cm, noted_as, pr.NOTE_NO_LIST):
+            return _err(cannot)
+        # What a folder IS, is the home's word - the UID it registered the folder with -, never the folder's: where
+        # the line "artifact:" names another UID, nothing is done in the folder, with or without --take_clear - no
+        # key is made or opened, and nothing is written down under a UID that whoever writes the folder chose.
+        # (Asked after the note: a note of an unprotect here has counted for this protect, as for every refusal.)
+        row, e = self._asked(root, '--take_clear', row = row)
+        if e:
+            return e
+
+        def hand():
+            # The hand's way out, named by the refusals that this machine's memory of the FOLDER makes (its line for
+            # the folder, a note of an unprotect there): every line to empty, in ONE command. Where the remembered
+            # KEY alone refuses there is no such line, and no command is said: a key stays the key of a sealed-only
+            # repository wherever its files are. The command is not the sentence's last word: the command line ends
+            # an error with "!", and a "!" copied with the command would be written into the line - which would
+            # then not be empty.
+            lines = ([pr.KNOWN_AT + noted_as] if at else []) + ([pr.NOTE + noted_as] if note else [])
+            if not lines:
+                return ''
+            return ('When the folder was given to ANOTHER repository, one that is not to be sealed-only, first empty '
+                    'what this machine remembers of this folder: cx config set %s %s (then protect again)'
+                    % (pr._pins_ref(self.cm), ' '.join('"--meta.%s="' % n for n in lines)))
+
+        if first:
+            if block:
+                # (on a machine that keeps the folder as a protected repository, taking the block out leaves it locked)
+                return _err('%s says it is protected but %s is not there: put the key file back%s'
+                            % (os.path.join(root, '_cmr.yaml'), pr.KEY_FILE,
+                               ' (this machine keeps the folder as a protected repository: without its key file it stays '
+                               'locked here - cx protection status %s says the ways that work)' % arg1
+                               if pr.stays_locked_at(root) else ', or take the block out of _cmr.yaml'))
+            if not pr.UID.match(uid):
+                # (a protected repository is known to its openers by its UID: what they keep of its key is kept under it)
+                return _err('the line "artifact:" of %s names no UID (16 hex digits after the comma): nothing is done - a '
+                            'protected repository is known to this machine by its UID' % os.path.join(root, '_cmr.yaml'))
+            # this machine sealed a sealed-only repository in this folder, or wrote it back - what it remembers for
+            # good, or a note of its unprotect that no protect has finished since
+            knew = bool(at) or bool(note)
+            if knew:
+                # ... and no key file is in the folder now. Nothing says what the folder holds: a NEW key is the
+                # holder's to ask for, with the word that what is there is the repository - sealed-only then, as
+                # it was. (A note of an unprotect that was there has counted, for this protect: above.)
+                if was_uid and uid != was_uid:
+                    # The pin of a new key takes the place of the old one under the UID that this machine REMEMBERS
+                    # for the folder - never under one that a file of the folder says now: that could be the UID of
+                    # another repository of this home, whose pin would be replaced and which would stay locked here.
+                    return _err('this machine remembers a sealed-only repository in this folder (it sealed it, or wrote it '
+                                'back in clear - unprotect) with the UID %s; no key file (%s) is in the folder now, and the '
+                                'line "artifact:" of its _cmr.yaml names another UID: nothing is done in the folder, with or '
+                                'without --take_clear. Put that line back as it was (the UID %s), then protect again: it '
+                                'says what it needs. %s' % (was_uid, pr.KEY_FILE, was_uid, hand()))
+                if not take_clear:
+                    return _err('this machine remembers a sealed-only repository in this folder (it sealed it, or wrote it '
+                                'back in clear - unprotect), and no key file (%s) is in the folder now: nothing is done in '
+                                'the folder. Put the key file back: protect then says what it needs, and ends sealed-only. '
+                                'Or look at what the folder holds and, when that IS the repository, give it a NEW key: cx '
+                                'protection protect %s --for=<key> --take_clear (it is sealed-only then, as it was; the pin '
+                                'of the new key takes the place of the one this machine remembers for the folder). %s'
+                                % (pr.KEY_FILE, arg1, hand()))
+                sealed_only = True
+            readers, e = self._readers(named)
+            if e:
+                return e
+            key = new_key()
+            # (sealed-only here is the holder's own word - --sealed_only -, or what this machine remembered or noted)
+            if sealed_only and not pr.keep_known(self.cm, memory, root, pr.pin_of(key), uid):
+                key = None                              # (before anything is written in the folder)
+                return _err(unkept)
+            pr.write_key_file(root, readers, key, uid)  # (the UID that this command asked about: above)
+            for r in readers:
+                r['public_fingerprint'] = public_fingerprint(r['public'])
+            e = self._block(root, readers, sealed_only, before = 'The key file of the repository (%s) is written, and '
+                                                                  'nothing is sealed with its key yet' % pr.KEY_FILE)
+            if e['return'] > 0:
+                return e
+            self._kept(root, uid, sealed_only, con)
+            # (the folder's line was asked about above: the command goes on - and keeps the pin of the new key -
+            # under THAT UID, whatever the line says by now. Of the block as the file holds it at this look only the
+            # rest is taken: the word is the one that this command wrote itself - next line)
+            wrote = (pr._row_at(root) or {}).get('block') or {}
+            row = dict(row, block = dict(wrote, sealed_only = bool(sealed_only)))
+            if at:
+                # the holder's word (--take_clear, above): the key that this machine remembered for the folder gives
+                # way to the one this command has just made - under the UID that the machine remembers for the folder
+                # (_cmr.yaml says the same one: looked at above)
+                pinned = pr.take_new_pin(self.cm, was_uid, key, at)
+            elif knew:
+                # (a note alone - a hand emptied the folder's line: a pin kept under the UID of _cmr.yaml stays)
+                pinned = pr._machine_pin(self.cm, row, key)
+            else:
+                pr._machine_pin(self.cm, row, key)
+            if con:
+                print('cMeta info: %s is protected now: a repository key was made and sealed for %s (fingerprints only are said)'
+                      % (row['alias'], ', '.join(_words(r['key']) for r in readers)))
+                for r in readers:
+                    # (which key each name is: found by its name among the key artifacts of every plugged repository)
+                    print('cMeta info: sealed for %s: public fingerprint %s, its key artifact is %s'
+                          % (_words(r['key']), public_fingerprint(r['public']), _words(r.get('at') or 'in a folder that is not known', 1000)))
+                if knew:
+                    print('cMeta warning: this machine remembers a sealed-only repository in this folder, and no key file '
+                          'was in the folder any more: on your word what the folder holds is the repository, with a NEW '
+                          'key, sealed-only as it was')
+                if not pinned:
+                    print('cMeta warning: under the UID of this repository (%s) this machine keeps the pin of ANOTHER key '
+                          'than the new one, which is not a key that it remembers for this folder: the repository stays locked on '
+                          'this machine until that line is taken out of the config artifact %s of this home (look at the '
+                          'line "artifact:" of _cmr.yaml first: is it this repository\'s own?)' % (row['uid'], pr.PINS))
+        else:
+            if named is not None:
+                return _err('%s is protected already: "cx protection readers %s --add=<key>" adds a reader' % (arg1, arg1))
+            has_list = os.path.isfile(os.path.join(root, pr.LIST_FILE))
+            if sealed_only and block and not pr.strict(row or {'block': block}) and not has_list:
+                return _err('--sealed_only is said the first time only')
+            other_uid = bool(at) and bool(was_uid) and uid != was_uid
+            if other_uid and not take_clear:
+                # asked about before a key is opened: to open one keeps its pin under the UID that _cmr.yaml says
+                return _err('this machine remembers a sealed-only repository in this folder (it sealed it, or wrote it back '
+                            'in clear) with the UID %s, and the line "artifact:" of _cmr.yaml names another UID now: '
+                            'nothing is done, and no key is opened. Look at that line and at what the folder holds (cx '
+                            'protection status %s); when what the folder holds now IS the repository that belongs here, '
+                            'say so: cx protection protect %s --take_clear (it is sealed-only then, and this machine '
+                            'remembers it for the folder from then on). %s' % (was_uid, arg1, arg1, hand()))
+            sealed = []                                 # the readers that the key file was sealed for
+            key, _, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat, row = row,
+                                             sealed_for = sealed)
+            if e:
+                return e
+            self._said_other_readers(root, sealed, con, arg1)
+            for_block = [{'key': s['key'], 'kind': s['kind'], 'public_fingerprint': public_fingerprint(s['public'])} for s in sealed]
+            pin = pr.pin_of(key)
+            memory = pr.machine_memory(self.cm, root)   # (again: to open the key may have kept its pin there)
+            if memory is None:
+                key = None
+                return _err(unread + pr.memory_fault(self.cm, root))
+            at = pr.known_at(memory, root)
+            known = pr.known_key(memory, pin) or bool(at)   # this machine remembers this key, or this folder, as sealed-only
+            other_key = bool(at) and at != pin          # ... the folder, with ANOTHER key than the one opened now
+            # A file of the sealed list's name in the folder. One that OPENS with the repository's key was written by a
+            # holder of the key, once: the repository is, or was, sealed-only. Whether it is that holder's word NOW is
+            # another matter - anybody who writes the folder puts a copy of an older list back. So: a list that says
+            # "written back in clear" counts with the note this machine kept of that very list at its unprotect, or on
+            # the holder's own word (--take_clear); the word of _cmr.yaml, which anybody who writes the folder changes,
+            # decides nothing here that a list which opens contradicts. Every refusal of this command's own comes
+            # before anything is written in the repository's folder (this machine's note was used first: above); the
+            # sealing that follows may still refuse what waits in clear - the block is back by then, and the error
+            # says so.
+            listed, list_why = pr.list_look(row, key) if has_list and row is not None else (None, 'gone')
+            said_open = bool(listed) and bool(listed.get('open'))
+            # (the mark of a list that says "written back": what this machine's note is for. Its file is read once
+            # more for it - a moment after the look above)
+            mark = pr.list_mark(root) if said_open else ''
+            if list_why == 'unread' or (said_open and not mark):
+                # (a list that cannot be read at this moment is not one that "does not open": nothing is decided by
+                # it, and nothing is done. The note of this machine's unprotect, which this protect read and used
+                # above, is put back as it was: the protect of a moment later counts on it, as this one would have)
+                key = None
+                kept = not pr.note_names_a_list(note) or pr.put_machine_note_back(self.cm, noted_as, note)
+                return _err(pr.LIST_UNREAD % os.path.join(root, pr.LIST_FILE) + ('' if kept else
+                            ' (this machine could not keep its note of the unprotect - the config artifact %s of this '
+                            'home -: the protect that follows asks for --take_clear)' % pr.PINS))
+            was_strict = pr.strict(row or {'block': block})
+            mine = said_open and pr.note_is_for(note, mark)
+            # this machine sealed this sealed-only repository, or wrote it back - or one in this folder: what it
+            # remembers for good, or a note of its unprotect here that no protect has finished since
+            knew = known or bool(note)
+            lost_list = knew and not has_list           # ... and no list is in the folder now
+            # (the note was read, and used up, before any key was opened: above - `note` is what was read)
+            look = 'Look at what the folder holds (cx protection status %s --open)' % arg1
+            refused = None
+            # (a list that OPENS and does not count on this machine: an older one than the machine saw - its number -,
+            # or any list while the machine's line of that number is no number)
+            older = pr.older_list(row['uid']) if has_list and listed is None and row is not None and list_why == 'closed' else None
+            if has_list and listed is None:
+                # a file of that name that does not open with the key: damaged, put back from before, or never a list
+                if older and older[1] is None:
+                    # (no list counts here, one that this command would make anew included: nothing is done, on the
+                    # holder's word too, until the line is emptied)
+                    refused = 'nothing is done: %s' % pr.older_said(row)
+                elif older and not take_clear:
+                    refused = ('nothing is done: %s. Or, when what the folder holds now IS the repository, say so: cx '
+                               'protection protect %s --take_clear - its list is made anew from what the folder holds, '
+                               'and goes on above the highest number that this machine saw' % (pr.older_said(row), arg1))
+                elif block and not was_strict and take_clear and sealed_only:
+                    word_back, anew = True, True        # the holder's own word: it IS a sealed-only repository
+                elif block and not was_strict and not knew:
+                    stray = True                        # not this repository's list, as far as anything says
+                    waits = len(pr.plan(root)) + len([p for p in pr._meta_items(root) if pr._meta_waiting(p)])
+                    if sealed_only:
+                        refused = ('a file named %s that does not open with the key of this repository is in the folder, and '
+                                   '_cmr.yaml does not say sealed-only. To say that this IS a sealed-only repository whose list '
+                                   'is to be made anew from what the folder holds: cx protection protect %s --take_clear '
+                                   '--sealed_only (%s first)' % (pr.LIST_FILE, arg1, look[0].lower() + look[1:]))
+                    elif not take_clear:
+                        refused = ('%sa file named %s that does not open with the key of this repository is in the folder '
+                                   'while _cmr.yaml does not say sealed-only: what is left of the list of a sealed-only '
+                                   'repository whose word was taken out, or a file put there by hand. Nothing is done. %s. '
+                                   'The repository never was sealed-only: take that file out of the folder (cx protection '
+                                   'protect %s --take_clear goes on this once and leaves the file - the next protect asks '
+                                   'again). It was: cx protection protect %s --take_clear --sealed_only'
+                                   % ('%d clear file(s) wait, and ' % waits if waits else '', pr.LIST_FILE, look, arg1, arg1))
+                elif not take_clear:
+                    refused = ('a sealed list (%s) is in the folder and does not open with the key of this repository - damaged, '
+                               'put back from before, or put there by hand: nothing is done. %s; when that IS the repository, '
+                               'say so: cx protection protect %s --take_clear%s'
+                               % (pr.LIST_FILE, look, arg1, '' if block or knew else ' --sealed_only (it was a sealed-only '
+                                  'repository; when it never was one, the file is not its own: take it out of the folder first)'))
+                elif not block and not sealed_only and not knew:
+                    refused = ('a sealed list (%s) is in the folder and does not open with the key of this repository, and '
+                               '_cmr.yaml does not say what the repository was: say it. A sealed-only repository: cx protection '
+                               'protect %s --take_clear --sealed_only (its list is made anew from what the folder holds). One '
+                               'that never was: take that file out of the folder, then protect again' % (pr.LIST_FILE, arg1))
+                else:
+                    anew = True                         # the holder's own word
+                    word_back = bool(block) and not was_strict
+            elif said_open and block:
+                if not take_clear:
+                    refused = ('the sealed list of this repository says that a holder of its key wrote it back in clear '
+                               '(unprotect) while _cmr.yaml says that it is protected - an unprotect that did not finish, or a '
+                               'list put back from before: nothing is done. %s; when that IS the repository, say so: cx '
+                               'protection protect %s --take_clear (it is sealed-only then, as its list says it was)' % (look, arg1))
+                anew, word_back = True, not was_strict
+            elif said_open:
+                if not mine and not take_clear:
+                    refused = ('the sealed list of this repository says that a holder of its key wrote it back in clear '
+                               '(unprotect), but this machine has no note that counts for this list - none of the last %d '
+                               'hours that a protect here has not used yet: the unprotect was made on another machine or '
+                               'longer ago, a protect here was refused or did not finish, or the list was put back from '
+                               'before. Nothing is done. %s; when that IS the repository, say so: cx protection protect %s '
+                               '--take_clear' % (pr.NOTE_HOURS, look, arg1))
+                anew = True
+            elif has_list:
+                anew = False                            # a list that vouches: what it does not name is not taken
+                word_back = bool(block) and not was_strict
+            elif lost_list:
+                if not take_clear:
+                    refused = ('this machine remembers that the repository in this folder is sealed-only (it sealed it, or '
+                               'wrote it back in clear - unprotect), and no sealed list is in the folder now: nothing is '
+                               'done. %s; when that IS the repository, say so: cx protection protect %s --take_clear (it is '
+                               'sealed-only again, and its list is made anew from what the folder holds)%s'
+                               % (look, arg1, ('. ' + hand()) if hand() else ''))
+                anew, word_back = True, bool(block) and not was_strict
+            elif block:
+                anew = bool(take_clear)                 # sealed-only with no list: on the holder's own word only
+            else:
+                anew = True                             # not protected and never sealed-only, as far as anything says
+            if other_key and not take_clear:
+                refused = ('this machine remembers a sealed-only repository with ANOTHER key in this folder (it sealed it, or '
+                           'wrote it back in clear), and the key file in the folder now opens a key that is not that one: '
+                           'nothing is done. %s; when what the folder holds now IS the repository that belongs here, say so: '
+                           'cx protection protect %s --take_clear (it is sealed-only then, and this machine remembers its '
+                           'key for the folder from then on). %s' % (look, arg1, hand()))
+            if refused:
+                key = None
+                return _err(refused)
+            # The one rule over every branch above: for a key, and in a folder, that this machine remembers as
+            # sealed-only, this command ends sealed-only or does nothing. (No branch above leaves it otherwise today:
+            # this is what holds when one is changed.) And what ends sealed-only on a key's word or the holder's
+            # (below) is remembered BEFORE anything is written in the folder - a protect that does not finish is not
+            # followed by one that knows less.
+            ends_strict = was_strict or (word_back and bool(block)) or (not block and (bool(sealed_only) or listed is not None or knew))
+            if knew and not ends_strict:
+                key = None
+                return _err('this machine remembers that the repository in this folder is sealed-only, and what the folder '
+                            'holds would be protected without that word: nothing is done. %s; then cx protection protect %s '
+                            '--take_clear --sealed_only' % (look, arg1))
+            # What is written down for good is what a KEY vouched for, or the holder's own word: a sealed list that
+            # opened with this key (a holder of the key wrote it), what this machine remembers or noted already, or
+            # --sealed_only on this command line. The word of _cmr.yaml alone - whoever writes the folder writes it,
+            # and a command that has it alone to go by, and is refused, leaves nothing behind - is written down when
+            # the sealing below has ended sealed-only.
+            vouched = listed is not None or knew or said_strict
+            if ends_strict and vouched and not pr.keep_known(self.cm, memory, root, pin, uid):
+                key = None
+                return _err(unkept)
+            if take_clear:
+                # what the holder's word was taken for, said when the command has finished
+                if other_key:
+                    took.append('ANOTHER key than the one this machine remembered for this folder: what the folder '
+                                'holds belongs here now, sealed-only')
+                if other_uid:
+                    took.append('ANOTHER UID in _cmr.yaml than the one this machine remembered for this folder: what '
+                                'the folder holds belongs here now, sealed-only')
+                if lost_list:
+                    took.append('no sealed list was in the folder: it is made anew from what the folder holds')
+                elif has_list and listed is None and older:
+                    took.append('the sealed list was an OLDER one (the number %d) than this machine saw (%d): it is '
+                                'made anew from what the folder holds' % (older[0], older[1]))
+                elif has_list and listed is None:
+                    took.append('the sealed list did not open: it is made anew from what the folder holds')
+                elif said_open and not mine:
+                    took.append('the sealed list said "written back in clear" with no note of this machine that '
+                                'counts: what the folder holds is the repository')
+            if stray and con:
+                print('cMeta warning: a file named %s is in the folder and does not open with the key of this repository; '
+                      '_cmr.yaml says the repository is not sealed-only: the file is left as it is and counts for nothing - '
+                      'take it out of the folder, every protect asks again while it is there. (If this repository WAS '
+                      'sealed-only, that word was taken out of _cmr.yaml and its list damaged: cx protection protect %s '
+                      '--take_clear --sealed_only)' % (pr.LIST_FILE, arg1))
+            if word_back and block:
+                # the block is there without its word sealed_only, beside a list that opens (or on the holder's word):
+                # the word is put back
+                e = self._block(root, for_block, True)  # (the readers that the key file was sealed for)
+                if e['return'] > 0:
+                    return e
+                self._kept(root, uid, True, con)
+                if con:
+                    print('cMeta warning: _cmr.yaml did not say any more that this repository is sealed-only%s: the word is '
+                          'put back%s - cx protection status %s --open says what waits'
+                          % (', while its sealed list (written with its key) says it is' if listed is not None else
+                             ' (this machine remembers that it was)' if knew else '',
+                             '' if anew else ', and what the list does not vouch for is not taken', arg1))
+            if not block:
+                # not protected as this call begins, and its key file stayed: protected again with the same key, for the
+                # readers it was sealed for. A sealed list that opens, or a note of this machine: sealed-only again. (A repository
+                # whose block and list are both gone, with no such note, cannot be told from one that never was
+                # sealed-only.)
+                again = True
+                readers = for_block
+                put_back = has_list and not said_open
+                sealed_only = bool(sealed_only) or listed is not None or knew
+                e = self._block(root, readers, sealed_only)
+                if e['return'] > 0:
+                    return e
+                self._kept(root, uid, sealed_only, con)
+                if con:
+                    print('cMeta info: %s is protected again with the key it had, for %s%s'
+                          % (os.path.basename(root), ', '.join(r['key'] for r in readers),
+                             ' - sealed-only, as it was' if listed is not None or knew else ' - sealed-only' if sealed_only else ''))
+                    if put_back:
+                        print('cMeta warning: _cmr.yaml did not say that this repository is protected, and its sealed list does '
+                              'not say that a holder of its key had unprotected it: the block is put back%s - cx protection '
+                              'status %s --open says what waits'
+                              % (', and what the list does not vouch for is not taken' if listed is not None else '', arg1))
+        # What this command goes by when it seals: the UID that it asked about, and whether the repository is
+        # sealed-only - the word of that look, or the one that this command wrote itself since (a first key; the word
+        # or the block put back). The sealing compares both with the file, at its own one look, and stops where somebody
+        # else changed either meanwhile; what is said at the end is said of the repository that was asked about.
+        went_by = dict(row, block = dict(row.get('block') or {}, sealed_only = bool(pr.strict(row) if first else ends_strict)))
+        st = None
+        # (the number of the sealed list that this machine keeps for the repository, where this command did not open it
+        # against its pin - a new key on the holder's word: the list that the sealing writes goes on above it)
+        pr.number_of_this_machine(self.cm, went_by)
+        try:
+            try:
+                n = pr.seal_repository(root, key, take_clear = bool(take_clear), anew = anew, asked = (went_by['uid'], pr.strict(went_by)),
+                                       progress = (lambda i, t: print('cMeta info:   sealed %d of %d' % (i, t), flush = True)) if con else None)
+            except pr.Refused as ex:
+                if getattr(ex, 'list_unread', False) and again and mine:
+                    # (the sealing looks at the list itself, inside its turn - a moment after this command did - and
+                    # could not read it: nothing is sealed. This command had put the block back on this machine's
+                    # note of its unprotect: it takes the block out again and puts the note back as it was -
+                    # everything is as before the command, and the same command a moment later does its work)
+                    e = self._block(root, None, False, before = 'Nothing is sealed (its sealed list could not be read at this moment)')
+                    if e['return'] > 0:
+                        return _err('%s (%s)' % (ex, e['error']))
+                    kept = pr.put_machine_note_back(self.cm, noted_as, note)
+                    return _err('%s (the block that this command had put back in _cmr.yaml is taken out again%s)'
+                                % (ex, ': everything is as before the command' if kept else
+                                   '; this machine could not keep its note of the unprotect (the config artifact %s of this '
+                                   'home): the protect that follows asks for --take_clear' % pr.PINS))
+                return _err(str(ex) + (' (_cmr.yaml says again that the repository is %s: cx protection status %s says what '
+                                       'waits in clear)' % ('sealed-only' if word_back else 'protected', arg1) if again or word_back else ''))
+            except pr.Stopped as ex:
+                # (the sealing stopped at a file - one that went away, or could not be read or written. Said as what
+                # happened and what is known, and no more: how many files the command sealed before that, and whether
+                # the repository's sealed list names them - the engine names them where a list was there. No way
+                # back is advised: what a next command does depends on what the folder holds by then.)
+                return _err('the command stopped%s (%s), after it sealed %d '
+                            'file(s). A clear file is removed only after its sealed file is written.%s cx protection '
+                            'status %s --open counts what is sealed and what waits in clear'
+                            % (' at a file that could not be read or written' if isinstance(ex.cause, OSError) else '', ex, ex.done,
+                               ' What it sealed is named in the sealed list of the repository.' if ex.listed is True and ex.done else
+                               ' The sealed list of the repository could not be written: what this command sealed is not '
+                               'named by it.' if ex.listed is False else
+                               ' The sealed list of this sealed-only repository is made at the end of such a sealing: it '
+                               'is not made.' if ex.listed is None and pr.strict(went_by) else '',
+                               arg1))
+            except OSError as ex:
+                # (before a file was sealed: the writer's turn, which another writer kept for longer than the engine
+                # waits - said in the turn's own words; or the look that the sealing takes first)
+                if isinstance(ex, TimeoutError):
+                    return _err('%s (nothing is sealed by this command)' % ex)
+                return _err('a file of the repository could not be read at this moment (%s: %s): nothing is sealed by '
+                            'this command' % (type(ex).__name__, ex))
+            try:
+                st = pr.status(root, key, went_by)
+            except OSError as ex:
+                # (the sealing ENDED, its list is written; the look that follows it could not read a file - another
+                # program has one for itself at this moment. The command goes on with what does not need that look.)
+                if con:
+                    print('cMeta warning: the sealing ended (%d file(s) sealed now), and the look at the repository that '
+                          'follows it could not read a file at this moment (%s: %s): its counts are not said here'
+                          % (n, type(ex).__name__, ex))
+        finally:
+            key = None
+        looked = st is not None
+        if st is None:
+            st = {'sealed_only': True} if pr.strict(went_by) else {}      # (what the sealing went by, and compared with the file)
+        if not vouched and st.get('sealed_only') and not pr.keep_known(self.cm, memory, root, pin, uid) and con:
+            # (the word of _cmr.yaml alone said sealed-only as this command began; the sealing has ended so, and the
+            # repository's list is written with its key now: remembered from here on)
+            print('cMeta warning: this machine could not write down that this repository is sealed-only (the config '
+                  'artifact %s of this home): the next protect or unprotect here writes it' % pr.PINS)
+        if note and not pr.keep_machine_note(self.cm, noted_as, '') and con:
+            # (a protect that finished: the folder says again what the repository is, the note has no more to say)
+            print('cMeta warning: the note this machine keeps of its unprotect of the repository in this folder could not be taken away '
+                  '(the config artifact %s of this home): while it stays, a protect here that finds no sealed list in the '
+                  'folder asks for --take_clear' % pr.PINS)
+        list_anew = bool(anew and st.get('sealed_only'))
+        # git is told that a sealed file is bytes (the line of .gitattributes at the root: made, or added where it
+        # is not there - nothing else of that file is changed, and the sealing does not hang on it)
+        git_says = pr.git_attributes(root)
+        e = self._reindex(root, con, opened = True)
+        if e:
+            return e
+        if con:
+            if git_says in ('made', 'added'):
+                print('cMeta info: %s of the repository tells git now that a sealed file is bytes (the line "%s")'
+                      % (pr.GIT_ATTRIBUTES, pr.GIT_LINE))
+            elif git_says is None:
+                print('cMeta warning: %s of the repository is no plain file, or could not be read or written: it is left '
+                      'as it is. Where the repository is kept in git, git should be told that a sealed file is bytes (the '
+                      'line "%s")' % (pr.GIT_ATTRIBUTES, pr.GIT_LINE))
+            if list_anew and not first:
+                print('cMeta info: the sealed list is made anew: what the folder holds now is the repository (%s)'
+                      % ('this machine wrote it back in clear with unprotect' if mine and not take_clear else 'on your word'))
+            for t in took:
+                print('cMeta warning: on your word (--take_clear) - %s' % t)
+            c = self._counts(st) if looked else {}
+            if looked:
+                print('cMeta info: %d file(s) sealed now; the repository holds %d sealed, %d waiting in clear, %d clear beside sealed, %d not opening'
+                      % (n, c['sealed'], c['waiting'], c['clear_beside_sealed'], c['not_opening']))
+            if c.get('not_opening'):
+                print('cMeta warning: %d sealed file(s) in the folder do not open with the key of this repository (sealed '
+                      'with another key, or damaged): they are left as they are and nobody reads them - cx protection '
+                      'status %s --open counts them' % (c['not_opening'], arg1))
+            odd = [(w, c[w]) for w in ('not_listed', 'other_bytes', 'meta_not_vouched', 'meta_changed') if c.get(w)]
+            if odd:
+                print('cMeta warning: the sealed list does not vouch for all of it (%s): those are not read - '
+                      'cx protection status <repository> --open counts them' % ', '.join('%s: %d' % x for x in odd))
+            if c.get('code_sealed'):
+                print('cMeta warning: %d Python file(s) are sealed here: cMeta does not load code from a sealed file (a task '
+                      'whose code is sealed runs nothing) - keep code in a repository that is not protected' % c['code_sealed'])
+        return {'return': 0, 'repository': root, 'sealed_now': n, 'status': self._counts(st) if looked else {}, 'looked': looked, 'first': first,
+                'again': again, 'block_put_back': put_back, 'word_put_back': word_back, 'list_anew': list_anew,
+                'stray_list': stray, 'sealed_only': bool(st.get('sealed_only')), 'taken_on_word': took, 'git_attributes': git_says}
+
+    def status_(self, ctx, arg1 = None, open = False, unattended = False, identity = None, passphrase_file = None,
+                passphrase_env = None, repeat = None):
+        """What a protected repository holds - counts only, nothing opened: its readers (from _cmr.protected.fpk, no key
+        needed), sealed files, files that wait in clear, a clear file beside a sealed one. With --open (or
+        --unattended) the repository key is opened too, and it says also the sealed files that do not open, for a
+        sealed-only repository what its sealed list does not name or names with other bytes, and when the description
+        of the key file names other readers than the file was sealed for (`readers changed`). It also says when the
+        folder is not as this cMeta home registered it (`not as registered`: the line "artifact:" of its _cmr.yaml
+        names another UID): nothing opens there, and --open is refused.
+
+        Args:
+            arg1 (str): The repository.
+            open (bool): Open the repository key (the passphrase of my key is asked).
+            unattended (bool): Open it with a key of this machine that needs no passphrase.
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        root, e = self._repository(arg1, locked_too = True)
+        if e:
+            return e
+        row = pr._row_at(root)
+        registered = pr.registered_as(root, pr.list_of(self.cm))   # what THIS home registered the folder with (None: not read)
+        protected = bool(row and row.get('block'))
+        out = {'return': 0, 'repository': root, 'protected': protected, 'sealed_only': bool(row and pr.strict(row))}
+        key_file = ''
+        if os.path.isfile(os.path.join(root, pr.KEY_FILE)):
+            try:
+                d, readers = pr.key_file_readers(root)
+                out['readers'] = readers
+            except (ValueError, OSError) as ex:
+                key_file = 'not read (%s: %s)' % (type(ex).__name__, ex)
+        elif protected:
+            key_file = 'gone'
+        pr.refresh()
+        here = [x for x in pr.rows() if x['cmp'] == pr._norm(root) + os.sep]
+        here = here[0] if here else None                # (the folder as every other command of this home takes it)
+        key, sealed = None, []
+        if open or unattended:
+            if not pr.sodium_ok():
+                return self._no_libsodium(con)
+            key, _, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat, row = row,
+                                             sealed_for = sealed)
+            if e:
+                return e
+        key_opened = key is not None
+        other_readers = ([], [])
+        remembered = []                                 # the lines of what this machine remembers here, for the hand that empties one
+        try:
+            try:
+                out['status'] = self._counts(pr.status(root, key, row))     # (the one look of this command: above)
+            except OSError as ex:
+                # (another program has a file of the folder for itself at this moment, or one went away under the look)
+                return _err('a file of the repository could not be read at this moment (%s: %s): nothing is said of it'
+                            % (type(ex).__name__, ex))
+            if key_opened:
+                # whom the key file was sealed for (by a holder, inside what is sealed) against what its description says
+                out['sealed_for'] = [{'key': s['key'], 'kind': s['kind'], 'public_fingerprint': public_fingerprint(s['public'])}
+                                     for s in sealed]
+                other_readers = pr.readers_differ(out.get('readers'), sealed)
+                if other_readers[0] or other_readers[1]:
+                    out['status']['readers_changed'] = True
+                    out['readers_not_sealed_for'], out['readers_left_out'] = other_readers
+            if key_file:
+                out['status']['key_file_' + ('gone' if key_file == 'gone' else 'not_read')] = True
+            if here is not None and (here.get('kept') or here.get('gone')):
+                out['status']['kept_as_protected'] = True           # the home's list keeps that this machine opened one here
+            if here is not None and here.get('gone'):
+                out['status']['stays_locked'] = here['gone']        # what the folder no longer says of it (pr.GONE)
+            if registered is None:
+                out['status']['list_not_read'] = True               # the home's list of repositories, at this moment
+            if row is None:
+                out['status']['cmr_not_read'] = True                # the folder's own _cmr.yaml, at this look
+            elif pr.other_than_registered(row['uid'], registered):
+                out['status']['not_as_registered'] = True
+            elif not pr.UID.match(row['uid']) and (protected or 'readers' in out):
+                out['status']['no_uid'] = True                      # a protected repository whose line names no UID
+            if ((row is not None and row.get('subdir')) or pr.subdir_in_list(root, pr.list_of(self.cm))) and (protected or 'readers' in out):
+                out['status']['content_in_subfolder'] = True        # (the metas of its artifacts are not sealed by protect)
+            if row is not None and not pr.strict(row) and os.path.isfile(os.path.join(root, pr.LIST_FILE)):
+                # a file of the sealed list's name in a repository that _cmr.yaml does not call sealed-only
+                listed = pr.sealed_list(row, key) if key else None
+                if not key:
+                    out['status']['list_file'] = True
+                elif listed is None:
+                    out['status']['stray_list'] = True
+                elif row.get('block'):
+                    out['status']['list_without_word'] = True       # a block that does not say what its list says
+                    if listed.get('open'):
+                        out['status']['list_open'] = True
+                elif listed.get('open'):
+                    out['status']['list_open'] = True               # written back in clear (unprotect): nothing was taken out
+                else:
+                    out['status']['list_without_block'] = True      # a list that vouches, and no block beside it
+            noted = pr.machine_note(self.cm, pr.note_name(root))
+            if noted:
+                # this machine keeps a note that it wrote a sealed-only repository in this folder back in clear (no
+                # key is needed to say so, and nothing is written); one that a protect here has used up - a refused
+                # one too - says that much and counts for no list any more
+                out['status']['written_back_here'] = True
+                if not pr.note_names_a_list(noted):
+                    out['status']['note_used_up'] = True
+            # what this machine remembers for good (only read): of the folder with no key, of the key when it was opened
+            memory = pr.machine_memory(self.cm, root)
+            if memory is None:
+                out['status']['memory_not_read'] = True
+            else:
+                at, was_uid = pr.known_at(memory, root), pr.known_uid(memory, root)
+                key_known = bool(key) and pr.known_key(memory, pr.pin_of(key))
+                if at or key_known:
+                    out['status']['remembered_sealed_only'] = True
+                if at and key and at != pr.pin_of(key):
+                    out['status']['remembered_other_key'] = True
+                if at and was_uid and row is not None and row['uid'] != was_uid:
+                    out['status']['remembered_other_uid'] = True
+                remembered = ([pr.KNOWN_AT + pr.note_name(root)] if at else []) + ([pr.KNOWN_KEY + pr.pin_of(key)] if key_known else [])
+        finally:
+            key = None
+        if protected:
+            # a home that indexed the repository before it was sealed (sealed elsewhere, then pulled or synced here)
+            out['status']['index_not_clear'] = pr.index_not_clear(self.cm.repos, root)
+        if con:
+            print('cMeta info: %s: %s%s%s' % (row['alias'] if row else arg1, 'protected' if protected else 'NOT protected',
+                                               ' (sealed only)' if out['sealed_only'] else '',
+                                               ' - and it STAYS LOCKED on this machine, which opened a protected repository '
+                                               'in this folder (the warning below says what is gone)'
+                                               if out['status'].get('stays_locked') else ''))
+            for r in out.get('readers') or []:
+                print('cMeta info:   reader: %s (%s, public fingerprint %s)'
+                      % (_words(r['key']), _words(r['kind']), _words(r['public_fingerprint'])))
+            for k, v in out['status'].items():
+                print('cMeta info:   %s: %s' % (k.replace('_', ' '), v))
+            if out['status'].get('readers_changed'):
+                self._said_other_readers(root, sealed, True, arg1, described = out.get('readers'))
+            if out['status'].get('stays_locked'):
+                print('cMeta warning: the repository stays locked on this machine - %s. To put it right: %s. Or, %s'
+                      % (pr.gone_said(here).replace(' - cx protection status "%s" says how' % here['root'], ''),
+                         self._WAY_BACK.get(here['gone']) or 'look at what the folder holds',
+                         'where the folder was made a plain repository on purpose (written back in clear on another '
+                         'machine, for one): cx protection forget %s, from a shell - this machine then takes the folder '
+                         'for what its files say' % arg1 if os.path.isfile(os.path.join(root, '_cmr.yaml')) else
+                         'where the folder is no repository of this home any more: cx repo unplug "%s" - its records '
+                         'leave the index, and this machine keeps nothing more of the folder' % root))
+            elif out['status'].get('kept_as_protected'):
+                print('cMeta info:   (kept as protected: this machine opened the repository in this folder, and the list '
+                      'of the repositories of this cMeta home keeps that: the folder stays this repository here, and '
+                      'locked, whatever its clear files say later - until a holder writes it back, or "cx protection '
+                      'forget" from a shell)')
+            if out['status'].get('content_in_subfolder'):
+                print('cMeta warning: _cmr.yaml of this folder - or its line of the list of the repositories of this cMeta '
+                      'home - names a subfolder for the content of the repository ("subdir:"), and a protected repository '
+                      'keeps its content in its own folder: cx protection protect '
+                      'seals no meta of an artifact in a subfolder - look at what the artifacts there hold in clear')
+            if out['status'].get('key_file_not_read'):
+                print('cMeta warning: a file named %s is in the folder and is no key file as the engine writes one (%s): '
+                      'the repository opens for nobody until its key file is put back'
+                      % (pr.KEY_FILE, key_file[len('not read ('):-1]))
+            if out['status'].get('key_file_gone') and not out['status'].get('stays_locked'):
+                print('cMeta warning: _cmr.yaml says that this repository is protected, and its key file (%s) is not in '
+                      'the folder. This machine never opened the repository: for every other command the folder is a '
+                      'plain repository here - what was sealed opens for nobody, and what a command writes into it is '
+                      'written IN CLEAR. Put the key file back before anybody writes there' % pr.KEY_FILE)
+            if out['status'].get('list_open'):
+                print('cMeta info:   (list open: its sealed list says that a holder of the key wrote the repository back '
+                      'in clear - unprotect - and it was not sealed again since)')
+            if out['status'].get('list_without_block'):
+                print('cMeta warning: a sealed list of this repository (%s) opens with its key and does not say that the '
+                      'repository was written back in clear, while _cmr.yaml does not say that it is protected: the block '
+                      'was taken out of _cmr.yaml - cx protection protect puts it back' % pr.LIST_FILE)
+            if out['status'].get('note_used_up'):
+                print('cMeta info:   (written back here, note used up: this machine wrote a sealed-only repository in this '
+                      'folder back in clear - unprotect -, and a protect here was refused or did not finish since: its '
+                      'note counts for no list any more. The next protect here asks for --take_clear, after a look at '
+                      'what the folder holds; whatever protect finishes in this folder takes the note away)')
+            elif out['status'].get('written_back_here'):
+                print('cMeta info:   (written back here: this machine keeps a note of the sealed list it wrote when it wrote '
+                      'a sealed-only repository in this folder back in clear - unprotect: the protect that follows here '
+                      'within a day, with that very list in the folder, asks nothing. Whatever protect finishes in this '
+                      'folder takes the note away)')
+            if out['status'].get('remembered_sealed_only'):
+                print('cMeta info:   (remembered sealed only: this machine sealed a sealed-only repository in this folder'
+                      '%s, or wrote it back in clear, and remembers that outside the folder, for good: cx protection '
+                      'protect ends sealed-only here, or does nothing and says what it needs. It is kept in the config '
+                      'artifact %s of this home; the engine never takes these lines away, a hand empties one with cx '
+                      'config set %s "--meta.<line>=" - here: %s%s)'
+                      % (' - or the repository of this key' if key_opened else '', pr.PINS, pr._pins_ref(self.cm),
+                         ' and '.join(remembered), '' if key_opened else ' (with --open: the line of the key too)'))
+                if not out['sealed_only'] and (protected or not out['status'].get('written_back_here')):
+                    # (not after this machine's own unprotect, whose note is there: that is the round trip)
+                    print('cMeta warning: this machine remembers that the repository in this folder is sealed-only, and '
+                          '_cmr.yaml does not say so (%s): cx protection protect puts it back, or says what it needs'
+                          % ('the word was taken out, or another repository is in the folder' if protected else
+                             'the whole block was taken out, or another repository is in the folder'))
+            # (a word that is not taken while the folder is not as the home registered it is not named as a way on)
+            strange = bool(out['status'].get('not_as_registered'))
+            if out['status'].get('remembered_other_key'):
+                print('cMeta warning: the key file in this folder opens ANOTHER key than the one this machine remembers for '
+                      'the sealed-only repository in this folder: cx protection protect and unprotect do nothing %s'
+                      % ('here (the next warning says what comes first)' if strange else
+                         'until protect --take_clear says that what the folder holds belongs here'))
+            if out['status'].get('remembered_other_uid'):
+                print('cMeta warning: the line "artifact:" of _cmr.yaml names ANOTHER UID than the one this machine '
+                      'remembers for the sealed-only repository in this folder: cx protection protect and unprotect do '
+                      'nothing %s' % ('here (the next warning says what comes first)' if strange else
+                                      'until that line is put back, or protect --take_clear says that what the folder '
+                                      'holds belongs here'))
+            if out['status'].get('not_as_registered'):
+                print('cMeta warning: %s' % pr.not_as_registered(
+                    row['uid'], registered, pr.lines_naming(root, pr.list_of(self.cm)) if registered == pr.TWICE else None).replace(
+                    'nothing is done in this folder, and no key is opened',
+                    'cx protection protect, unprotect and readers do nothing in this folder, and what it holds opens for nobody'))
+            if out['status'].get('list_not_read'):
+                print('cMeta warning: the list of the repositories of this cMeta home cannot be read at this moment: whether '
+                      'this folder is the repository that the home registered it as is not said here, and cx protection '
+                      'protect, unprotect and readers do nothing meanwhile (again in a moment)')
+            if out['status'].get('cmr_not_read'):
+                print('cMeta warning: _cmr.yaml of this folder cannot be read at this moment (another program holds or '
+                      'writes it, or it holds no YAML): cx protection protect, unprotect and readers do nothing meanwhile')
+            if out['status'].get('no_uid'):
+                print('cMeta warning: the line "artifact:" of _cmr.yaml names no UID (16 hex digits after the comma): cx '
+                      'protection protect, unprotect and readers do nothing in this folder - a protected repository is '
+                      'known to this machine by its UID')
+            if out['status'].get('memory_not_read'):
+                print('cMeta warning: what this machine remembers of protected repositories (the config artifact %s of this '
+                      'home) is there and cannot be read: cx protection protect and unprotect do nothing until it is '
+                      'mended ("cx config find %s" says where it is)%s' % (pr.PINS, pr.PINS, pr.memory_fault(self.cm, root)))
+            if out['status'].get('list_without_word'):
+                print('cMeta warning: a sealed list of this repository (%s) opens with its key, while _cmr.yaml does not say '
+                      'sealed-only: the word was taken out of _cmr.yaml - %s'
+                      % (pr.LIST_FILE, 'and this list says that the repository was written back in clear: cx protection '
+                                       'protect asks for --take_clear (after a look), and the word is back then'
+                         if out['status'].get('list_open') else 'cx protection protect puts it back'))
+            if out['status'].get('stray_list'):
+                print('cMeta warning: a file named %s is in the folder and does not open with the key of this repository, '
+                      'and _cmr.yaml does not say sealed-only: what is left of a sealed-only repository whose word was taken '
+                      'out, or a file put there by hand%s'
+                      % (pr.LIST_FILE, ' (this machine remembers that the repository in this folder is sealed-only: look '
+                                       'at _cmr.yaml too - its line artifact: and its block)'
+                         if out['status'].get('remembered_sealed_only') else ''))
+            if out['status'].get('list_file'):
+                print('cMeta info:   (list file: a file named %s is in the folder while _cmr.yaml does not say sealed-only: '
+                      'status --open says what it is)' % pr.LIST_FILE)
+            if out['status'].get('list_under_way'):
+                print('cMeta info:   (list under way: the sealed list names two versions of %d file(s) or meta(s) - a write '
+                      'is under way at this moment, or one was cut: the next write into the repository settles it by what '
+                      'lies in the folder. Where it stays so, what lies at one of these places cannot be read: %s)'
+                      % (out['status']['list_under_way'], out['status'].get('list_under_way_at') or '-'))
+            if out['status'].get('list_older') or out['status'].get('list_number_line'):
+                print('cMeta warning: nothing of this repository is read on this machine - %s' % pr.older_said(row))
+            if out['status'].get('list_unread'):
+                print('cMeta info:   (list not read: the sealed list cannot be read at this moment - another '
+                      'program has the file for itself, or the drive does not answer. That is not "no list": again in a '
+                      'moment)')
+            if out['status'].get('index_not_clear'):
+                print('cMeta warning: the index of this cMeta keeps more than the clear part of the meta of %d artifact(s) of this '
+                      'repository - it was indexed here before it was sealed: cx repo reindex %s'
+                      % (out['status']['index_not_clear'], row['alias'] if row else arg1))
+        return out
+
+    def readers_(self, ctx, arg1 = None, add = None, remove = None, unattended = False, identity = None, passphrase_file = None,
+                 passphrase_env = None, repeat = None):
+        """Who may open a protected repository; --add / --remove change it (--add+=<key> for more than one). The
+        repository key is opened (my key, or --unattended a key of this machine), then sealed again FOR the readers
+        that stay and the ones added. Who stays is what the key file was SEALED for - the holder who sealed it wrote
+        its readers, with their public halves, inside what is sealed - and never what the description at the head of
+        the file says: that is in clear, and anybody who writes the folder can put a name into it. A name that the
+        description gives and that the file was not sealed for is said and not taken on (--remove=<that name> is the
+        same as any other change: the description is written anew); a reader that it leaves out is sealed for again.
+        A key that is added is found by name among the key artifacts (protection.key) of every plugged repository,
+        as --for finds it: the command says its public fingerprint and the folder of its artifact. A name that is a
+        reader with another public half than the key that is found is refused - a reader is not replaced by --add;
+        taken off and added in one command (--remove=<the reader's name> --add=<the name of the key that is found>:
+        the refusal names both) it is. With no --add and no --remove the readers are
+        listed as the description says them, with no key ("cx protection status --open" says when that is not what
+        the file was sealed for). A reader taken
+        off may have kept the repository key: only a new key shuts them out for good (not built yet). In a folder whose
+        _cmr.yaml names another UID than this cMeta home registered the folder with, nothing is changed and no key
+        is opened.
+
+        Args:
+            arg1 (str): The repository.
+            add (list): Keys of protection.key to add as readers.
+            remove (list): Readers to take off, by the name the key file gives them.
+            unattended (bool): Open the repository key with a key of this machine that needs no passphrase.
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        if not os.path.isfile(os.path.join(root, pr.KEY_FILE)):
+            return _err('%s is not protected (no %s): cx protection protect %s --for=<key>' % (arg1, pr.KEY_FILE, arg1))
+        d, now = pr.key_file_readers(root)
+        adds = [add] if isinstance(add, str) else list(add or [])
+        removes = [remove] if isinstance(remove, str) else list(remove or [])
+        if not adds and not removes:
+            if con:
+                for r in now:
+                    print('cMeta info: reader: %s (%s, public fingerprint %s)'
+                          % (_words(r['key']), _words(r['kind']), _words(r['public_fingerprint'])))
+            return {'return': 0, 'repository': root, 'readers': now}
+        def fits(n, r):
+            n = str(n).strip().lower()
+            full = str(r['key']).lower()
+            alias, _, uid = full.rpartition(',') if ',' in full else (full, '', '')
+            return n in (full, alias, uid) and n != ''
+
+        added, e = self._readers(adds) if adds else ([], None)  # (the keys to add: found here by name, nothing opened)
+        if e:
+            return e
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        sealed = []
+        key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat, sealed_for = sealed)
+        if e:
+            return e
+        try:
+            # Who stays is what the key file was SEALED for - written inside it by the holder who sealed it, with the
+            # public half of each reader - and never what its description says: the description is in clear, and
+            # anybody who writes the folder can put a name into it (the name of a key that this home knows would
+            # have been sealed for here).
+            other, left_out = pr.readers_differ(now, sealed)
+            removes, renewed = [], []
+            for n in [remove] if isinstance(remove, str) else list(remove or []):
+                hits = [r['key'] for r in sealed if fits(n, r)]
+                if len(hits) > 1:
+                    return _err('%s names %d readers of this repository (%s): name one by alias,UID' % (n, len(hits), ', '.join(hits)))
+                if hits:
+                    removes.append(hits[0])
+                elif not any(fits(n, {'key': name}) for name in other):
+                    # (a name that the description alone gives is "taken off" by writing the description anew: below)
+                    return _err('not a reader of this repository: %s' % n)
+            readers = [r for r in sealed if r['key'] not in removes]
+            def alias_of(name):
+                name = str(name).lower()
+                return name.rpartition(',')[0] if ',' in name else name
+            for a in added:
+                if any(r['public'] == a['public'] for r in readers):
+                    continue                            # a reader already, by its public half: nothing changes for it
+                there = [r for r in readers if same_key(r['key'], a['key'])]
+                if there:
+                    # A reader that the key file was sealed for is not replaced by --add: the key of that name is
+                    # found among the key artifacts of EVERY plugged repository, and one of them may be brought by
+                    # somebody else. Taken off and added in one command, it is the holder's own word.
+                    return _err('%s is a reader of this repository: the key file was sealed for it with the public half '
+                                '%s, and the key artifact that this home finds for it - %s, %s - has another one (%s). A '
+                                'reader is not replaced by --add. --remove=%s --add=%s in one command takes the reader '
+                                'off and seals for the key that this home finds - compare its public fingerprint with '
+                                'the reader\'s own first'
+                                % (_words(there[0]['key']), public_fingerprint(there[0]['public']), _words(a['key']),
+                                   _words(a.get('at') or 'its folder is not known', 1000), public_fingerprint(a['public']),
+                                   _words(there[0]['key']), _words(a['key'])))
+                alike = [r for r in readers if alias_of(r['key']) == alias_of(a['key'])]
+                asked = str(a.get('asked') or '').strip().lower()
+                if alike and not (asked == str(a['key']).lower() or asked.endswith(':' + str(a['key']).lower())):
+                    # ... and a name without its UID that names a reader, found here as ANOTHER key (the same alias,
+                    # another UID), says too little: the key to add beside that reader is named whole
+                    return _err('%s names a reader of this repository (%s, public fingerprint %s), and the key artifact '
+                                'that this home finds under that name is another key: %s (public fingerprint %s, %s). '
+                                'Nothing is changed. A key that is added beside a reader of the same alias is named whole, '
+                                'by alias,UID'
+                                % (_words(a.get('asked')), _words(alike[0]['key']), public_fingerprint(alike[0]['public']),
+                                   _words(a['key']), public_fingerprint(a['public']), _words(a.get('at') or 'its folder is not known', 1000)))
+                readers = readers + [a]
+                renewed.append(a)
+            if not readers:
+                return _err('nobody would open the repository: one reader at least stays')
+            try:
+                pr.write_key_file(root, readers, key, row['uid'])
+            except (pr.Refused, Refused) as x:
+                return _err('%s' % x)
+        finally:
+            key = None
+        readers = [dict(r, public_fingerprint = public_fingerprint(r['public'])) for r in readers]
+        e = self._block(root, readers, bool(pr.strict(row)),    # (the row that was asked about: _repository_key)
+                        before = 'The key file is sealed again for the readers as this command changed them')
+        if e['return'] > 0:
+            return e
+        left_out = [n for n in left_out if n not in removes]
+        if con:
+            print('cMeta info: the readers of %s are now: %s' % (row['alias'], ', '.join(_words(r['key']) for r in readers)))
+            if removes:
+                print('cMeta warning: %s may have kept the repository key: a new repository key shuts them out for good (not built yet)'
+                      % ', '.join(removes))
+            for a in renewed:
+                # (a key that this command added: which one it is - found by its name among the key artifacts of
+                # every plugged repository)
+                print('cMeta info: added %s: public fingerprint %s, its key artifact is %s'
+                      % (_words(a['key']), public_fingerprint(a['public']), _words(a.get('at') or 'in a folder that is not known', 1000)))
+            if other:
+                print('cMeta warning: the description of the key file named %d reader(s) that the key file was NOT sealed for '
+                      'by a holder of its key: %s. Not taken on - the repository key was never sealed for them, and is not '
+                      'now. (The description is in clear: anybody who writes the folder can put a name into it.)'
+                      % (len(other), ', '.join(_words(n) for n in other)))
+            if left_out:
+                print('cMeta warning: the description of the key file left out %d reader(s) that the key file was sealed '
+                      'for: %s. Sealed for again.' % (len(left_out), ', '.join(_words(n) for n in left_out)))
+        out = {'return': 0, 'repository': root, 'readers': [{k: r.get(k) for k in ('key', 'kind', 'public_fingerprint')} for r in readers]}
+        if renewed:
+            out['added'] = [{'key': a['key'], 'public_fingerprint': public_fingerprint(a['public']), 'at': a.get('at')} for a in renewed]
+        if other:
+            out['not_sealed_for'] = other
+        if left_out:
+            out['left_out'] = left_out
+        return out
+
+    def unprotect_(self, ctx, arg1 = None, unattended = False, identity = None, passphrase_file = None, passphrase_env = None,
+                   repeat = None):
+        """Every sealed file of a protected repository written back in clear, and the block `protected:` taken out of
+        _cmr.yaml. _cmr.protected.fpk stays (sealed): "cx protection protect <repository>" protects it again with the
+        same key, for the same readers. The sealed list of a sealed-only repository stays too, and says now that a
+        holder wrote the repository back in clear: it names no file while the repository is not protected, and a
+        repository that has one is sealed-only again when it is protected again (what is there then is sealed and
+        listed, as at its first sealing). This machine keeps a note of that very list beside the keys' pins, under
+        this folder as this home plugged it: the first protect of this folder HERE after it, the same day, when it
+        finds that list, takes what the folder holds; on another machine, later, with another list, or after a protect
+        here that was refused, it asks for --take_clear. Before anything is written back, this machine also writes
+        down for good that the repository of this key, in this folder, is sealed-only - when its sealed list opened
+        with the key (without one, nothing of a sealed-only repository is written back): its protect ends sealed-only,
+        whatever the folder says by then.
+
+        Nothing is written back, and protect is to be asked first: when this machine remembers ANOTHER repository in
+        the folder (another key, or another UID in _cmr.yaml); when it remembers this one as sealed-only and _cmr.yaml
+        does not say so any more (the word or the block was taken out) - unless its sealed list says that it was
+        written back already; and, on any machine, when a sealed list that says "written back" stands beside sealed
+        files in a repository that _cmr.yaml does not call sealed-only (a list that names nothing vouches for none of
+        them - a check of what the folder holds: where this machine remembers nothing of the repository and that list
+        is taken away too, nothing is left to check).
+
+        Nothing is written back either, and no key is opened, in a folder whose _cmr.yaml names another UID than this
+        cMeta home registered the folder with (protect says more): a copy of another repository put into a folder is
+        not written back in clear there.
+
+        Args:
+            arg1 (str): The repository.
+            unattended (bool): Open the repository key with a key of this machine that needs no passphrase.
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat)
+        if e:
+            return e
+        noted_as = pr.note_name(root)                   # (`row`: the one that was asked about, and pinned under)
+        memory = pr.machine_memory(self.cm, root)
+        if memory is None:
+            key = None
+            return _err('what this machine remembers of protected repositories (the config artifact %s of this home) is '
+                        'there and cannot be read: nothing is written back - the protect that follows could not know what '
+                        'this repository is. Mend that artifact ("cx config find %s" says where it is), then again%s'
+                        % (pr.PINS, pr.PINS, pr.memory_fault(self.cm, root)))
+        pin, uid = pr.pin_of(key), (row or {}).get('uid') or ''
+        at, was_uid = pr.known_at(memory, root), pr.known_uid(memory, root)
+        note = pr.machine_note(self.cm, noted_as)
+        listed, list_why = pr.list_look(row, key) if row is not None and os.path.isfile(os.path.join(root, pr.LIST_FILE)) else (None, 'gone')
+        if list_why == 'unread':
+            key = None
+            return _err(pr.LIST_UNREAD % os.path.join(root, pr.LIST_FILE))
+        # (the hand's way out; the command is not the sentence's last word - protect says why)
+        # (where the remembered KEY alone refuses there is no line of the folder to empty, and no command is said)
+        lines = ([pr.KNOWN_AT + noted_as] if at else []) + ([pr.NOTE + noted_as] if note else [])
+        hand = ('When the folder was given to ANOTHER repository, one that is not to be sealed-only, first empty what '
+                'this machine remembers of this folder: cx config set %s %s (then again)'
+                % (pr._pins_ref(self.cm), ' '.join('"--meta.%s="' % n for n in lines))) if lines else ''
+        if at and (at != pin or (bool(was_uid) and uid != was_uid)):
+            # ANOTHER repository than the remembered one in this folder - by its key, or by the UID that _cmr.yaml
+            # says: asked about first, and protect is where the holder says it
+            key = None
+            return _err('this machine remembers ANOTHER sealed-only repository in this folder (it sealed it, or wrote it '
+                        'back in clear) than the one that is there now - %s: nothing is written back. Say first what the '
+                        'folder holds: cx protection protect %s (it asks, and takes --take_clear when what is there '
+                        'belongs here); then unprotect. %s'
+                        % ('its key file opens another key' if at != pin else 'the line "artifact:" of _cmr.yaml names another UID',
+                           arg1, hand))
+        if not pr.strict(row) and (pr.known_key(memory, pin) or at or note):
+            # ... and _cmr.yaml does not say so. A repository that a holder wrote back already (its sealed list says
+            # so) has nothing sealed-only left to write back; in every other case the word, or the whole block, was
+            # taken out - and what the sealed list vouches for would not be asked for
+            if not (listed and listed.get('open')):
+                key = None
+                return _err('this machine remembers that the repository in this folder is sealed-only, and _cmr.yaml '
+                            'does not say so (the word or the block was taken out, or another repository is in the '
+                            'folder): nothing is written back. First: cx protection protect %s (it puts the word back, '
+                            'or says what it needs)%s' % (arg1, ('. ' + hand) if hand else ''))
+        if not pr.strict(row) and listed and listed.get('open'):
+            # A list that says "written back in clear" names nothing: it vouches for no sealed file. Sealed files
+            # beside it were put there from before, or left by a protect that did not finish - they are not written
+            # back on the word of a block that whoever writes the folder writes.
+            left = self._counts(pr.status(root, key)).get('sealed') or 0
+            if left:
+                key = None
+                return _err('the sealed list of this repository says that it was written back in clear already '
+                            '(unprotect), and %d sealed file(s) are in the folder: a list that names nothing vouches for '
+                            'none of them - put there from before, or left by a protect that did not finish. Nothing is '
+                            'written back. Look at what the folder holds (cx protection status %s --open); then cx '
+                            'protection protect %s says what it needs' % (left, arg1, arg1))
+        # What this machine remembers for good is written down BEFORE anything is written back in clear - on what the
+        # key vouched for: the sealed list of a sealed-only repository, which opened with it (without one nothing is
+        # written back: below). The protect that follows knows that the repository is sealed-only, whatever the
+        # folder says by then.
+        if pr.strict(row) and listed is not None and not pr.keep_known(self.cm, memory, root, pin, uid):
+            key = None
+            return _err('this machine could not write down that this repository is sealed-only (the config artifact %s of '
+                        'this home): nothing is written back - the protect that follows could not know it' % pr.PINS)
+        try:
+            n = pr.unseal_repository(root, key, asked = (row['uid'], pr.strict(row)))
+        except pr.Refused as ex:
+            return _err(str(ex))
+        except pr.Stopped as ex:
+            # (the writing back stopped at a file: a sealed file is removed only after its clear file is written
+            # whole, and _cmr.yaml is changed after all of them. What happened and what is known, and no more.)
+            return _err('the command stopped%s (%s), after it wrote %d file(s) '
+                        'back in clear%s. A sealed file is removed only after its clear file is written, and _cmr.yaml '
+                        'is changed only after all of them: this command did not change it.%s cx protection status %s '
+                        '--open counts what is in clear and what is still sealed'
+                        % (' at a file that could not be read or written' if isinstance(ex.cause, OSError) else '', ex, ex.done,
+                           ' (and removed the sealed file of %d more, which it found written back already)' % ex.found if ex.found else '',
+                           ' Every file is written back; the sealed list of the repository could not be written to say '
+                           'so.' if ex.listed is False else
+                           ' The sealed list of this sealed-only repository still names what was written back as '
+                           'sealed.' if (ex.done or ex.found) and pr.strict(row) else '', arg1))
+        except OSError as ex:
+            # (before a file was written back: the writer's turn, which another writer kept for longer than the
+            # engine waits - said in the turn's own words; or the look that the writing back takes first)
+            if isinstance(ex, TimeoutError):
+                return _err('%s (nothing is written back)' % ex)
+            return _err('a file of the repository could not be read at this moment (%s: %s): nothing is written back'
+                        % (type(ex).__name__, ex))
+        finally:
+            key = None
+        e = self._block(root, None, False, before = 'Every sealed file is written back in clear by now (%d file(s))' % n)
+        if e['return'] > 0:
+            return e
+        if not pr.forget_protected(self.cm, root) and con:
+            print('cMeta warning: the list of the repositories of this cMeta home could not be written at this moment: it '
+                  'still keeps this folder as a protected repository, and the folder stays locked here until "cx '
+                  'protection forget %s" (from a shell) or the next protect' % arg1)
+        # the list says "written back in clear" now. A copy of it can be put back later by somebody who holds no key:
+        # this machine keeps a note of this very list on its own side - under the repository's folder as this home
+        # plugged it, which no file of the folder says -, and its next protect counts on the note
+        # (a sealed-only repository alone has a list of its own: a file of that name in another one is not noted)
+        mark = pr.list_mark(root) if pr.strict(row) else ''
+        if pr.strict(row) and not mark and con:
+            print('cMeta warning: the sealed list that this command wrote could not be read at this moment, and this '
+                  'machine keeps no note of the unprotect: the protect that follows will ask for --take_clear')
+        if mark and not pr.keep_machine_note(self.cm, noted_as, mark) and con:
+            print('cMeta warning: this machine could not keep its note of the unprotect (the config artifact %s of this '
+                  'home): the protect that follows will ask for --take_clear' % pr.PINS)
+        e = self._reindex(root, con)
+        if e:
+            return e
+        if con:
+            print('cMeta info: %d file(s) written back in clear; _cmr.yaml says the repository is not protected' % n)
+        return {'return': 0, 'repository': root, 'unsealed': n}
+
+    ########################################################################################################
+    def forget_(self, ctx, arg1 = None, list_number = False):
+        """This machine forgets that the folder of a repository held a protected one: the word that the list of the
+        repositories of this cMeta home keeps of it (written when this machine opened the repository) is taken away,
+        and the folder is what its files say from now on - a protected repository while it holds its key file and
+        its block, a plain one otherwise. For a folder that was made plain on purpose (written back in clear on
+        another machine), or given to another repository. Nothing in the folder is touched. From a shell alone: a
+        call that was given a scope, or handed keys - a server's - is refused.
+
+        With --list_number the machine does ONE thing instead, and touches nothing else that it keeps of the folder:
+        it takes the sealed list that lies in the folder now, although it saw a higher number of that list. For an
+        OLDER state of a sealed-only repository that was put back on purpose - a restore from a backup -, which
+        reads as locked on a machine that saw a newer one. That ONE list counts from then on (its fingerprint is
+        kept beside the number); every other older list stays refused, the state that was left too; and what is
+        written next goes on above the highest number that the machine saw - other machines follow by themselves.
+        Let that next write be a command of this shell: a program that is handed its keys (a server) keeps no number
+        of its own and writes on from the list that was taken - its list is an older one for this machine again, and
+        this command is asked once more. The number is the one of the repository that this machine keeps for the
+        folder - where it keeps none, the one that this home registered the folder as; what the folder's own file
+        names counts only where the folder's line of the home's list holds no registered name (the home's own
+        repository, a line written by hand, a home of before the names were registered until its next index run).
+        No key is asked. Look first (cx protection status <repository> --open): an older state that nobody put back
+        on purpose is what the number is kept for. (A line of the number that is no number is emptied by the same
+        command: the machine then takes the number of the list that it sees next.)
+
+        Args:
+            arg1 (str): The repository.
+            list_number (bool): Take the sealed list that lies in the folder now, although this machine saw a higher
+                number of it - and nothing else.
+        """
+        from cmeta import protected as pr
+        if not hasattr(pr, 'forget_protected'):
+            # (a server that was not restarted after the engine was upgraded runs this file on its older core)
+            return _err('this process runs the engine of before this command - it was not started again after the engine was '
+                        'upgraded: nothing is forgotten (start it again, or ask from a shell)')
+        con = _control(ctx).get('con', False)
+        repos = self.cm.repos
+        why = repos.managing_refused() if hasattr(repos, 'managing_refused') else None
+        if why:
+            return _err(why)
+        if getattr(repos, 'given', None) or pr.keys_handed():
+            return _err('what this machine keeps of a folder is taken away from a shell, or by a call without a scope and '
+                        'with no keys handed to it')
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        pr.refresh()
+        here = [x for x in pr.rows() if x['cmp'] == pr._norm(root) + os.sep]
+        if list_number:
+            # (the number is kept under the UID that this machine keeps for the folder - where it keeps none, the
+            # one that this home REGISTERED the folder as. What the folder's own file names counts only where the
+            # folder's line of the list holds no registered name: somebody who writes two folders could make one of
+            # them name the repository of the other, and the owner's command for the one would take an older list
+            # of the other)
+            registered = pr.registered_as(root, pr.list_of(self.cm))
+            if registered is None:
+                return _err('the list of the repositories of this cMeta home cannot be read at this moment: nothing is '
+                            'done (again in a moment)')
+            if registered == pr.TWICE:
+                return _err(pr.not_as_registered((pr._row_at(root) or {}).get('uid') or '', registered,
+                                                 pr.lines_naming(root, pr.list_of(self.cm))))
+            uid = (((here[0].get('kept') or {}) if here else {}).get('uid')
+                   or (registered if pr.UID.match(str(registered or '')) else (pr._row_at(root) or {}).get('uid')) or '')
+            took = pr.forget_list_number(self.cm, uid, root)
+            if took is None:
+                return _err('what this machine keeps of the sealed list of this repository (the config artifact %s of this '
+                            'home) could not be read or written at this moment: nothing is done (again in a moment)' % pr.PINS)
+            if con:
+                print('cMeta info: %s' % {
+                    'taken': 'this machine takes the sealed list that lies in the folder of this repository now - that ONE '
+                             'list, although it saw a higher number: it counts again, every other older list stays '
+                             'refused, and what is written next goes on above the highest number that the machine saw '
+                             '(let the next write be a command of this shell: a program that is handed its keys - a '
+                             'server - keeps no number, and its write would be an older list for this machine again)',
+                    'emptied': 'the line that kept the number of the sealed list of this repository was no number, and is '
+                               'emptied: this machine takes the number of the list that it sees next'}.get(
+                    took, 'this machine keeps no number of the sealed list of this repository, or no sealed list lies in '
+                          'its folder: nothing is done'))
+            return {'return': 0, 'repository': root, 'list_number_forgotten': bool(took), 'list_number': took}
+        was = bool(here and (here[0].get('kept') or here[0].get('gone')))
+        if not pr.forget_protected(self.cm, root):
+            return _err('the list of the repositories of this cMeta home could not be written at this moment: nothing is '
+                        'forgotten (again in a moment)')
+        row = pr._row_at(root)
+        now = bool(row and pr._says_protected(row)) and os.path.isfile(os.path.join(root, pr.KEY_FILE))
+        if con:
+            print('cMeta info: %s. The folder is what its files say now: %s'
+                  % ('this machine no longer keeps that the folder holds a protected repository' if was else
+                     'this machine kept nothing of a protected repository in this folder',
+                     'a protected repository (its key file and its block are there) - the next command that opens its key '
+                     'keeps it again' if now else 'a plain repository - what a command writes into it is written in clear'))
+        return {'return': 0, 'repository': root, 'forgotten': was, 'protected': now}
+
     def info_(self, ctx, arg1 = None):
         """What a sealed file says of itself: the form, the cost of its key, the sizes. No key and no libsodium.
 

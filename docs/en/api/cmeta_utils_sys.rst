@@ -42,9 +42,13 @@ Functions
 
 .. autofunction:: cmeta.utils.sys.get_min_raw_host_info
 
+.. autofunction:: cmeta.utils.sys.hidden_as_before
+
 .. autofunction:: cmeta.utils.sys.load_module
 
 .. autofunction:: cmeta.utils.sys.no_window_flags
+
+.. autofunction:: cmeta.utils.sys.open_interactive_shell
 
 .. autofunction:: cmeta.utils.sys.pid_exists
 
@@ -57,6 +61,8 @@ Functions
 .. autofunction:: cmeta.utils.sys.run
 
 .. autofunction:: cmeta.utils.sys.run_command_with_timeout_tree_kill_on_windows
+
+.. autofunction:: cmeta.utils.sys.script_env_line
 
 .. autofunction:: cmeta.utils.sys.system_code_pages
 

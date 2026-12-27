@@ -157,22 +157,36 @@ def _session_secret():
 
     `--param.session_secret=random` asks for a new key at each start and keeps nothing (a test or a throwaway
     server): every restart - and every reload of `--reload` - signs every browser out.
+
+    A start that was not asked for a random key and has no kept one all the same - the config could not be read at
+    that moment, the file cannot be read or written, or is empty - says so in one line (_session_key_not_kept).
+    Without that line such a start signed every browser out, as did the next one, and nothing said why.
     """
     given = os.environ.get('CSERVER_SESSION_SECRET', '').strip()
     if given.lower() == 'random':
         return secrets.token_urlsafe(32)
     if given:
         return given
+
+    # the folder of the config artifact
+    not_read = ''
     try:
         # a plain CMeta for this one call: CMetaAsync.access_sync cannot serve a command that calls cm.access itself
         # (the nested call lands on the coroutine), and the config's "get" does
         from cmeta.core import CMeta
         r = CMeta(debug=cm_debug).access({'category': 'config,cc6bfe174be847ed', 'command': 'get', 'arg1': 'cserver', 'con': False})
         folder = ((r.get('artifact') or {}).get('path') or '') if r.get('return', 1) == 0 else ''
-    except Exception:
+        if not folder:
+            not_read = str(r.get('error') or 'its folder is not in the answer')
+    except Exception as e:
         folder = ''
+        not_read = '%s: %s' % (type(e).__name__, e)
     if not folder:
+        _session_key_not_kept('the config "cserver" could not be read when the server started (%s)' % _one_line(not_read),
+                              'Try "cx config get cserver": once it answers, a restart takes the kept key again')
         return secrets.token_urlsafe(32)
+
+    # the kept key
     path = os.path.join(folder, 'session-secret')
     try:
         with open(path, encoding='utf-8') as f:
@@ -181,6 +195,8 @@ def _session_secret():
             return value
     except OSError:
         pass
+
+    # none yet: made once and kept; what cannot be kept is said
     value = secrets.token_urlsafe(32)
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)      # made once: a worker that lost the race reads the winner's
@@ -189,12 +205,43 @@ def _session_secret():
     except FileExistsError:
         try:
             with open(path, encoding='utf-8') as f:
-                value = f.read().strip() or value
-        except OSError:
-            pass
-    except OSError:
-        pass
+                kept = f.read().strip()
+            if kept:
+                value = kept
+            else:
+                _session_key_not_kept('the file %s is empty' % path,
+                                      'Remove that file: the next start makes a new key and keeps it there')
+        except OSError as e:
+            _session_key_not_kept('the file %s cannot be read (%s)' % (path, _one_line('%s: %s' % (type(e).__name__, e.strerror or e))),
+                                  'Check whose that file is, and its rights: the account that runs the server has to read it')
+    except OSError as e:
+        _session_key_not_kept('the file %s cannot be written (%s)' % (path, _one_line('%s: %s' % (type(e).__name__, e.strerror or e))),
+                              'Check the rights of its folder: the account that runs the server writes the file there, once')
     return value
+
+
+def _one_line(text, most=300):
+    """The first line of a reason, cut: an error of several lines stays one line of the console."""
+    line = (str(text).strip().splitlines() or [''])[0].strip()
+    return line if len(line) <= most else line[:most] + ' ...'
+
+
+def _warning(text):
+    """One warning line of this server on the standard output, as every warning of cMeta. A line that cannot be
+    written - a console that is gone, a letter its encoding has not - never stops the server. Returns the line."""
+    try:
+        return cm.utils.common.console_line('cserver: ' + text, 'warning')
+    except (OSError, ValueError):
+        return 'cMeta warning: cserver: ' + text
+
+
+def _session_key_not_kept(why, do):
+    """The one line of a start whose cookie key is random although nobody asked for that: what it means for whoever
+    signs in, why, and what to do. It is said before the config is read: also where the server asks nobody for
+    anything, and no browser was signed in. Returns the line (for a test)."""
+    return _warning('every browser that was signed in to this server has to sign in again now, and again after its next '
+                    'restart - the key that signs the session cookie is a random one made for this start and kept nowhere, '
+                    'because %s. %s' % (why, do))
 
 
 session_secret = _session_secret()
@@ -227,6 +274,8 @@ async def test_cmeta_repos():
     cfg_path = (r.get('artifact') or {}).get('path', '') or ''      # the folder: the e-mailed login codes live there
 
     await _resolve_cfg_paths()
+
+    _renew_days_said()
 
 
 # The keys of the config that name a file and may name it as {{{cRef}}}/<path> (a file of a secret artifact): the
@@ -314,6 +363,19 @@ async def _resolve_cfg_paths():
 # The right password opens a half sign-in (15 minutes) and mails the code to the address (with several, a button
 # each); only the code then opens the pages, for as long as the password's tick says (a week, else 12 hours). No code
 # is mailed or taken before the password; a session from before with one way in is asked again.
+#
+# A sign-in made with the tick, prolonged by use - off until `session_renew_days` is set:
+#
+#   cx config set cserver --meta.session_renew_days=30   # a whole number of days; 0 or no key = off
+#
+# The tick's week (session_max_age) counts from the sign-in and no use prolongs it: a browser that is used every day
+# is asked again on the eighth. With this key each use of such a sign-in - a request that its cookie opens the gate
+# for - moves its end to a week after that use, and never past that many days after the sign-in itself: then the
+# password is asked again whatever the use, and with login_mfa the code after it. That cap is what keeps the second
+# step from being given once and never again, and a copied cookie from being good for ever. Never prolonged: a
+# sign-in without the tick (12 hours), one by a code alone (login_days), one that ran out, and one made before the
+# key was set (its cookie does not say when it was made: the next sign-in is prolonged). The key never shortens a
+# sign-in: days that are not above the tick's own change nothing. A value that prolongs nothing is said at the start.
 
 LOGIN_PATH = '/_cserver_login'
 
@@ -613,6 +675,69 @@ def _session_open(request, wanted):
     return False
 
 
+def _renew_seconds():
+    """How long after the sign-in itself a sign-in made with the tick may be prolonged to by use, in seconds:
+    session_renew_days of the config, a whole number of days. 0 = never prolonged, as before the key: it is not set,
+    is not such a number, or is not above the tick's own time (session_max_age) - it never shortens a sign-in."""
+    try:
+        # (a century at most: no number of days breaks the sums)
+        seconds = min(int(str(cfg.get('session_renew_days') or 0).strip()), 36500) * 86400
+    except ValueError:
+        return 0
+    return seconds if seconds > session_max_age else 0
+
+
+def _renew_days_said():
+    """What a start says when session_renew_days is set and prolongs nothing: one line with the value and why. The
+    server starts all the same and sign-ins last as without the key. Returns the lines (for a test)."""
+    given = cfg.get('session_renew_days')
+    if not given or str(given).strip() in ('', '0') or _renew_seconds():
+        return []
+
+    text = _one_line(given, 40)
+    tick = _days_text(session_max_age)
+    try:
+        whole = int(text) > 0
+    except ValueError:
+        whole = False
+    if whole:
+        why = ('is not above the %s of the tick "Keep me signed in" (a sign-in ends %s after it was made, as without the '
+               'key): give more days than that' % (tick, tick))
+    else:
+        why = 'is not a whole number of days above zero (30, for example): it counts as not set'
+
+    return [_warning('session_renew_days "%s" %s - no sign-in is prolonged by use' % (text, why))]
+
+
+def _renewable(request, keep):
+    """Writes down when a sign-in with the tick was made (auth_since) where session_renew_days lets use prolong it:
+    _renew counts its cap from there. Every other sign-in carries no such time, so nothing prolongs it; with the key
+    not set the session cookie holds what it always held."""
+    if keep and _renew_seconds():
+        request.session['auth_since'] = _later(0)
+    else:
+        request.session.pop('auth_since', None)
+
+
+def _renew(request):
+    """A use of a sign-in made with the tick prolongs it (session_renew_days): its end moves to session_max_age after
+    this request, and never past the cap counted from the sign-in itself - auth_since, written once by _renewable and
+    never moved. Called for a request that the session cookie opens the gate for: a sign-in that ran out is not
+    brought back. The end is written again only when it moves by an hour or more (a hundredth of session_max_age
+    when that is less), not at every request of a page: each writing sends the whole cookie again."""
+    cap = _renew_seconds()
+    since = request.session.get('auth_since')
+    if not cap or since is None:
+        return
+
+    try:
+        end = min(_later(session_max_age), float(since) + cap)
+        if end - float(request.session.get('auth_until') or 0) >= min(3600, session_max_age / 100):
+            request.session['auth_until'] = end
+    except (TypeError, ValueError, OverflowError):
+        pass
+
+
 # Headers a reverse proxy adds. Anyone can send them, so they are never trusted for the loopback exemption.
 FORWARDING_HEADERS = ('x-forwarded-for', 'x-real-ip', 'forwarded')
 
@@ -795,6 +920,15 @@ def _days_text(seconds):
     return '%d hour%s' % (hours, '' if hours == 1 else 's')
 
 
+def _keep_text():
+    """What the tick "Keep me signed in for ..." promises: its own time, and - where use prolongs such a sign-in
+    (session_renew_days) - that this time counts from the last use, with the most it can come to."""
+    cap = _renew_seconds()
+    if cap:
+        return '%s after the last use, %s at most' % (_days_text(session_max_age), _days_text(cap))
+    return _days_text(session_max_age)
+
+
 def _login_page(request, next_url, message='', status_code=status.HTTP_401_UNAUTHORIZED, sent_to=None, ok=False, mfa=0):
     """A self-contained prompt: no assets to fetch, so it renders before anything else is authorised.
 
@@ -833,7 +967,7 @@ def _login_page(request, next_url, message='', status_code=status.HTTP_401_UNAUT
                      % (LOGIN_PATH,
                         'Checking the password, then sending the code by e-mail ...' if mfa == 1 else 'Checking the password ...',
                         hidden_next, '<p class="or">or the password</p>' if emails else '',
-                        '' if emails else ' autofocus', _days_text(session_max_age), ' class="second"' if emails else '',
+                        '' if emails else ' autofocus', _keep_text(), ' class="second"' if emails else '',
                         'Next: a code by e-mail' if mfa == 1 else 'Open'))
     if mfa == 1:
         lead = 'This server asks for its password, then for a code it sends by e-mail, before showing its pages.'
@@ -1018,11 +1152,13 @@ async def password_gate(request: Request, call_next):
                     keep = bool(request.session.get('mfa_keep'))
                     request.session['auth'] = wanted
                     request.session['auth_until'] = _later(session_max_age if keep else min(session_max_age, 12 * 3600))
+                    _renewable(request, keep)
                     for k in ('mfa_pass', 'mfa_until', 'mfa_keep', 'mfa_sent'):
                         request.session.pop(k, None)
                 else:
                     request.session.pop('auth', None)
                     request.session['auth_until'] = _later(max(1, _cfg_int('login_days', 30)) * 86400)
+                    _renewable(request, False)
                 return RedirectResponse(url=next_url, status_code=status.HTTP_303_SEE_OTHER)
             _login_failures[ip] = [fails + 1, since or now]
             return _login_page(request, next_url, 'Wrong or expired code.', sent_to=i, mfa=2 if mfa else 0)
@@ -1033,7 +1169,7 @@ async def password_gate(request: Request, call_next):
             _login_failures.pop(ip, None)
             keep = str(form.get('keep', '') or '') != ''              # the tick "Keep me signed in": a week (session_max_age), else 12 hours
             if mfa:
-                for k in ('auth', 'auth_email', 'auth_until'):
+                for k in ('auth', 'auth_email', 'auth_until', 'auth_since'):
                     request.session.pop(k, None)
                 request.session['mfa_pass'] = wanted
                 request.session['mfa_until'] = _later(MFA_STEP)
@@ -1044,13 +1180,15 @@ async def password_gate(request: Request, call_next):
             request.session.pop('auth_email', None)
             request.session['auth'] = wanted
             request.session['auth_until'] = _later(session_max_age if keep else min(session_max_age, 12 * 3600))
+            _renewable(request, keep)
             return RedirectResponse(url=next_url, status_code=status.HTTP_303_SEE_OTHER)
 
         _login_failures[ip] = [fails + 1, since or now]
         return _login_page(request, next_url, 'Wrong password.' if digest else 'Ask for a code first.', mfa=1 if mfa else 0)
 
-    # already in, or exempt
+    # already in (a use of the sign-in: it may prolong one made with the tick), or exempt
     if _session_open(request, wanted):
+        _renew(request)
         return await call_next(request)
     if path == '/favicon.ico':
         return await call_next(request)

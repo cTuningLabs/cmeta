@@ -102,9 +102,10 @@ def parse_cmd(
                 except Exception as e:
                     return _error(f'Failed to delete temporary file "{filename}"', 1, e, fail_on_error)
 
-        # Handle invalid triple-dash flags
+        # Handle invalid triple-dash flags (the flag is named without its value: a value may be a secret)
         elif argument.startswith('---'):
-            return _error(f'Flag "{argument}" has unknown prefix "---"', 1, None, fail_on_error)
+            flag = argument.split('=', 1)[0]
+            return _error(f'Flag "{flag}" has unknown prefix "---"', 1, None, fail_on_error)
 
         # A negative number is a positional argument, not a flag
         elif NEGATIVE_NUMBER.match(argument):
@@ -262,7 +263,8 @@ def _split_flag(
         
         # Set the final value
         if not isinstance(current_dict, dict):
-            raise TypeError(f"{current_dict} must be a dict, not {type(current_dict).__name__}")
+            # (the word is named by its key, never by its value: a value may be a secret)
+            raise TypeError(f'"{".".join(key_parts[:-1])}" must be a dict, not {type(current_dict).__name__}')
 
         put(current_dict, key_parts[-1])
     else:
