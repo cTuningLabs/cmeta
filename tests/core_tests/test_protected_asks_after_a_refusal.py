@@ -299,6 +299,7 @@ def test_unprotect_asks_when_the_key_file_opens_another_key_under_the_folders_ow
     soft = add_other(home, tmp_path, name = 'r-soft', uid = SOFT_UID, strict = False)
     put(team, files_of(soft))                             # another repository in the folder, whole ...
     artifact_line(team, 'r-team', TEAM_UID)               # ... under the UID that the folder had
+    A.the_key_file_names(home, team, TEAM_UID)            # ... with its key file written for that UID, by a holder of that other key
     assert unprotect_answer(home)['rc'] != 0              # (the pin that this machine keeps under that UID refuses its key)
     assert line(home, TEAM_UID, 'set', '')['there']       # a hand took the pin's line out
     before = files_of(team)

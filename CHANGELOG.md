@@ -35,7 +35,31 @@ All notable changes to cMeta are documented here, newest first.
   refuses) and what it holds opens for nobody. `cx repo reindex <folder> --take_identity` is for a shell: refused
   for a call that was given a scope or handed keys, and no longer refused only because a protected repository of
   the home is locked or sealed-only. `cx repo duplicates` moves no artifact to the trash unasked for a copy in a
-  folder that is not as registered. A `_cmr.yaml` that is no UTF-8 no longer stops the protection commands of the
+  folder that is not as registered. A key file names its repository: it seals the repository's UID with the key,
+  and whatever opens a key file opens nothing with the file of another repository (copied into a folder that keeps
+  its own line, with its sealed files). A key file seals its readers too: `readers --add / --remove` take the
+  readers that stay from what is sealed, never from the description in clear (a name put into the description by
+  somebody who writes the folder is said and not sealed for), and `status --open` says when the two differ. A
+  reader is not replaced by `readers --add`: a key of a reader's name with another public half is refused (taken
+  off and added in one command, it is); a first `protect --for` and `readers --add` say the fingerprint and the
+  folder of the key artifact of every key that they seal for. What the protection commands and the cleanup of
+  duplicates ask of the home's list of repositories, they ask of the caller's own home (a process may serve two
+  homes; what opens by itself for a call goes by the home that the process looked at last, as before), the refusal
+  for a folder that the list names twice names the lines, and a `_cmr.yaml` that cannot be read or written when its
+  block is written ends the command in a sentence; so does a file that goes away, or cannot be read or written,
+  while `protect` seals or `unprotect` writes back: the sentence says how many files were sealed or written back
+  before (a file counts once its sealed, or clear, file is in place), and what a sealing sealed until it stopped
+  is named in the sealed list of a sealed-only repository that has its list, where it stops - at a stop that is
+  no file error too (said with the file that the command was at, in quotes); where the list cannot be put in
+  place the sentence says that, and the list's own temporary file is removed (unless, on Windows, another
+  program has that very file open: it stays, and is removed by hand). A writing back that could not remove a
+  sealed file after its clear file was written goes on at the next `unprotect` (in a sealed-only repository:
+  where nothing else that it wrote back waits in clear); a writing back takes the files of a folder, then its
+  folders, in the order of their names on every system (it followed the order in which the system lists a
+  folder: how far a stop had come differed between Windows and Linux or macOS). `readers --add` compares a key
+  with the readers by its UID: a key artifact under a reader's UID with another public half is refused however
+  its alias is written. A clear part of a meta that does not read is written again from the sealed whole by
+  `protect`. A `_cmr.yaml` that is no UTF-8 no longer stops the protection commands of the
   home. `cmeta/protected.py` (new), `core.py`, `repos.py`, `category_api_v1.py`, `utils/files.py`, the categories
   `protection`, `cserver.browse` and `cserver.cref`; docs: `docs/protected-repositories.md`; tests:
   `test_protected_*.py`, `test_cserver_browse_protected*.py`.

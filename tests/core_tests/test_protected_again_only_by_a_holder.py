@@ -66,10 +66,38 @@ import os
 got = {}
 r = cm.access({'category': 'protection', 'command': 'open', 'arg1': os.path.join(sys.argv[1], pr.KEY_FILE), 'unattended': True,
                'into': got, 'con': False})
-key = (got.pop('content', b'') or b'').decode('ascii') if r['return'] == 0 else None
+key = (got.pop('content', b'') or b'').decode('utf-8').split(' ')[0] if r['return'] == 0 else None   # (the key, then a space and its repository's UID; its readers follow)
 row = pr._row_at(sys.argv[1])
 L = pr.sealed_list(row, key) or {}
 sys.stdout.write('LIST serial %s open %s files %d' % (L.get('serial'), bool(L.get('open')), len(L.get('files') or {})))
+'''
+
+# The key file of a folder sealed anew FOR the readers it names, with another UID inside - as somebody writes it who
+# holds the repository key that the file seals (a holder of the repository that a copy came from; or whoever made
+# the key up): to seal for a reader needs the reader's public half alone.
+NAMES = '''
+import base64
+import os
+import sys
+from cmeta import CMeta
+from cmeta import protected as pr
+cm = CMeta()
+pr.home_of(cm)
+root, uid = sys.argv[1], sys.argv[2]
+got = {}
+r = cm.access({'category': 'protection', 'command': 'open', 'arg1': os.path.join(root, pr.KEY_FILE), 'unattended': True,
+               'into': got, 'con': False})
+assert r['return'] == 0, r.get('error')
+key = (got.pop('content', b'') or b'').decode('utf-8').split(' ')[0]
+readers = []
+for h in pr.key_file_readers(root)[1]:
+    s = cm.access({'category': 'protection.key', 'command': 'status', 'arg1': h['key'], 'con': False})
+    assert s['return'] == 0, s.get('error')
+    row = s['keys'][0]
+    readers.append({'key': row.get('name') or h['key'], 'kind': row.get('kind'), 'who': h.get('who'), 'public': base64.b64decode(row['public'])})
+pr.write_key_file(root, readers, key, uid)
+key = None
+sys.stdout.write('NAMES %d reader(s)' % len(readers))
 '''
 
 MEMORY = '''
@@ -154,6 +182,14 @@ class Home:
     def list(self, root):
         out = self.run(['-c', LIST, str(root)])[1]
         return out[out.index('LIST '):] if 'LIST ' in out else out[-300:]
+
+
+def the_key_file_names(home, folder, uid):
+    """The key file in `folder` names the repository `uid` from now on (NAMES): the key file of a copy names the
+    repository it was copied from, and opens nothing under another UID - until somebody who holds its key writes it
+    for that UID."""
+    out = home.run(['-c', NAMES, str(folder), uid])[1]
+    assert 'NAMES ' in out and ' reader(s)' in out, out[-800:]
 
 
 def write(path, text):

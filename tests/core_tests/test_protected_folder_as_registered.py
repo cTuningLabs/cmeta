@@ -2,14 +2,15 @@
 What a folder IS, is the home's word.
 
 The cMeta home registers every plugged folder with the name its `_cmr.yaml` said then (`repos.json`, the home's own
-list of repositories - outside every folder), keeps that name against a file that changed, and lets it follow with
+list of repositories - a file of the home, not of the folder), keeps that name against a file that changed, and lets it follow with
 `cx repo reindex <folder> --take_identity`. The line `artifact:` of `_cmr.yaml` is a word of whoever writes the
 folder. Somebody who writes a folder and holds no key copies ANOTHER repository of the same machine into it, whole -
 its sealed files, its sealed list, its key file, its block - under that repository's UID or under a made-up one (to
 copy needs no key). Then:
 
 - `protect` (with or without `--take_clear`), `unprotect`, `readers` and `status --open` do nothing in that folder:
-  no key is opened, nothing is written back in clear, and this machine writes nothing down;
+  no key is opened, nothing is written back in clear, and this machine writes down nothing new (a `protect` uses
+  the note of an earlier unprotect up, as it always does);
 - what the folder holds opens for nobody, and the repository that really has that UID goes on as before;
 - `status` says it (`not as registered`);
 - with the line put back everything goes on; a folder that its holder gave to another repository goes on after the
@@ -387,6 +388,10 @@ def test_the_question_and_the_pin_go_by_one_look_at_the_folders_file(tmp_path, c
     """Somebody else writes the folder's _cmr.yaml while a command runs: the look that the command asks its question of
     cannot read the file, or reads the registered line - and every later look reads the made-up one."""
     home, team, other, mine = the_other_copied_in(tmp_path, False, MADE_UP)
+    if first != 'nothing':
+        # (the key file that the copy brought, written for the folder's registered UID by a holder of that other key:
+        # as it came it names the other repository, and the command stops at the key file itself)
+        A.the_key_file_names(home, team, TEAM_UID)
     before, lines, key_file = files_of(team), lines_kept(home), (team / pr.KEY_FILE).read_bytes()
     a = told(home, ONE_LOOK, command, 'r-team', first)
     assert a['rc'] != 0, a
@@ -788,7 +793,7 @@ def test_the_word_sealed_only_put_in_after_the_command_asked_stops_the_commands_
 
 
 def test_what_writes_back_and_what_seals_look_at_the_folders_file_once(tmp_path):
-    """Inside its turn as the repository's one writer the function looks at _cmr.yaml ONCE and goes by that look to
+    """What seals a repository, and what writes it back, looks at _cmr.yaml ONCE and goes by that look to
     its end: what it asks of the sealed list, what it writes back, the list that it makes. (Called here as a program
     calls them, with the key - a look that changed in between decided nothing.)"""
     home, team, people = make(tmp_path, strict = True)

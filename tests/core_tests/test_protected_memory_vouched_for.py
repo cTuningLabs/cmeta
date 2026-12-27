@@ -113,8 +113,8 @@ pr.home_of(cm)
 real = pr.write_key_file
 
 
-def and_then_the_line(root, readers, key):
-    real(root, readers, key)
+def and_then_the_line(root, readers, key, uid):
+    real(root, readers, key, uid)
     p = pathlib.Path(root) / '_cmr.yaml'
     lines = p.read_text(encoding = 'utf-8').split(chr(10))
     p.write_text(chr(10).join('artifact: %s,%s' % (sys.argv[2], sys.argv[3]) if l.startswith('artifact:') else l for l in lines), encoding = 'utf-8')
@@ -146,10 +146,13 @@ def no_block(folder):
 
 
 def a_twin(home, box, team):
-    """A second folder of the home that opens the SAME key: a copy of the repository with a name and a UID of its own."""
+    """A second folder of the home that opens the SAME key: a copy of the repository with a name and a UID of its own,
+    and a key file that a holder of the key wrote for that UID (the key file of a copy names the repository it was
+    copied from, and opens nothing under another UID)."""
     twin = box / 'r-twin'
     shutil.copytree(team, twin)
     artifact_line(twin, 'r-twin', TWIN_UID)
+    A.the_key_file_names(home, twin, TWIN_UID)
     assert home.cx('repo', 'plug', str(twin), '-q')[0] == 0 and home.cx('--reindex', '-q')[0] == 0
     assert routine(home, 'r-twin', '--take_clear')['rc'] == 0      # (its list was written for the other UID: said once)
     return twin
@@ -314,6 +317,7 @@ def test_another_key_under_the_folder_s_own_uid_is_asked_about_once_its_pin_is_o
     other = add_other(home, tmp_path)
     put(team, files_of(other))                            # the other repository's files and key file ...
     artifact_line(team, 'r-team', TEAM_UID)               # ... under the UID line of this folder
+    A.the_key_file_names(home, team, TEAM_UID)            # ... and its key file written for this UID, by a holder of that other key
     a = routine(home)
     assert a['rc'] != 0 and 'not the one this machine kept' in a['tail'], a      # the pin: said, and nothing done
     assert line(home, TEAM_UID, 'set', '')['there']       # a hand takes the pin's line out, as that warning says

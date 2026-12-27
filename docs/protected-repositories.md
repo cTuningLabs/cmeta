@@ -122,11 +122,16 @@ another UID - a made-up one, or the UID of another repository that somebody copi
 key file -, `protect`, `unprotect`, `readers` and `status --open` do nothing in the folder, with or without
 `--take_clear`, and what the folder holds opens for nobody; `status` says `not as registered`. The commands ask one
 look at the file, before any key is opened: a file that cannot be read at that moment refuses too ("again in a
-moment"), and what a command keeps of a key is kept under the UID that it asked about; a line - or the word
-`sealed_only` - that somebody changes while a command runs stops the command before it seals or writes anything back
-("changed while this command ran"). The same holds for a folder
-that the home's list names twice under two names - plugged a second time under another way to write its path -:
-unplug the line that is not the repository's. Otherwise: look at what the folder holds, then put the line back. When
+moment"), and what a command keeps of a key is kept under the UID that it asked about. What seals a repository and
+what writes it back look at the file once more themselves, and stop when the line - or the word `sealed_only` - is
+no longer what the command asked about ("changed while this command ran": nothing more is written). That is one more
+look, not a watch: a change after it is not seen by that command, `readers` has no such second look, and a `protect`
+that is stopped there has written what came before - a first key file, the block, its pin. The same holds for a
+folder that the home's list names twice under two names: it was plugged a second time under another way to write
+its path - or the folder of ANOTHER line was replaced by a link to this one, which needs no key and no command of
+yours (whoever may replace that folder locks this repository with it, until that line is unplugged). The refusal
+names the lines; unplug the one that is not the repository's (`cx repo unplug <the path as that line writes it>`).
+Otherwise: look at what the folder holds, then put the line back. When
 you gave the folder to another repository yourself, let the home take its new name first, from a shell:
 `cx repo reindex <folder> --take_identity` (a repository of that name that is plugged in another folder is unplugged
 first; a call that was given a scope or handed keys - a server's - is refused).
@@ -139,12 +144,37 @@ memory that a hand damaged is named by the commands, with the command that empti
 ## 6. Who may open it
 
 ```bash
-cx protection readers people                                 # who may open it; no key needed
+cx protection readers people                                 # who may open it, as its description says; no key needed
 cx protection readers people --add=example-team-key          # one more reader
 cx protection readers people --remove=my-key                 # one reader less
 ```
 
 - To add or take off a reader seals the one small key file again; no file of the repository is touched.
+- The key file seals its readers: with the repository key it seals who it is sealed for (name, kind, public
+  half), written by the holder who sealed it. `readers --add` and `--remove` take the readers that stay from
+  there - never from the description at the head of the file, which is in clear so that anybody can ask who reads
+  a repository, and which anybody who writes the folder can change. A name that the description gives and that
+  the file was not sealed for opens nothing and is not taken on; a reader that it leaves out is sealed for again
+  at the next change. `status --open` and `protect` say when the two differ (`readers changed`); any change of
+  the readers writes the description anew from what is sealed - `readers <repository> --add=<key>` with a key of
+  this home that the key file is sealed for is such a change, and changes no reader (the warning says which keys
+  those are). A key that the file is not sealed for is added as a reader: your own key, in a repository that is
+  sealed for a team alone.
+- A reader that stays needs no key artifact on the machine that changes the readers: its public half is in the
+  key file. A key that is added is found by its name among the key artifacts (`protection.key`) of every plugged
+  repository, as `--for` finds it: a first `protect --for` and `readers --add` say the public fingerprint of each
+  key that they seal for and the folder of its key artifact - compare them with what the reader gave you.
+- A reader is not replaced by `--add`. A key is a reader by its UID - a name changes, and an alias is read without
+  its capitals: a key artifact that is found under a reader's UID with another public half is refused, however
+  its alias is written (both fingerprints and the folder are said), and so is a name without its UID that is a
+  reader and is found as another key. Taken off and added in one command - `--remove=<the reader's name as the
+  key file holds it> --add=<the name of the key that this home finds>`, the two words that the refusal names -,
+  a reader is replaced; a key of a reader's alias with another UID is added beside it when it is named whole
+  (`alias,UID`).
+- The key file names its repository: with the repository key it seals the UID of the repository whose key it is.
+  The key file of another repository - copied into a folder with its sealed files by somebody who holds no key -
+  opens nothing there, on any machine: `protect`, `unprotect`, `readers` and `status --open` say "the key file of
+  ANOTHER repository", and a call that opens keys by itself leaves the folder locked and says why.
 - A team is one key, kept once per holder ([protection.md](protection.md), section 3): whoever holds it opens
   what is sealed for the team with their own key.
 - A machine that must open by itself (`--unattended`: a server, a job at night) does not go through a team: its
@@ -157,7 +187,9 @@ cx protection readers people --remove=my-key                 # one reader less
 `cx protection status <repository>` counts, without a key: sealed files, files that wait in clear, a clear file
 beside a sealed one, sealed Python files. With `--open` (your passphrase is asked) or `--unattended` (a key of this
 machine that needs none) it also says the sealed files that do not open and, for a sealed-only repository, what its
-sealed list does not name or names with other bytes. It never prints a file's content or a key.
+sealed list does not name or names with other bytes; and whom the key file was sealed for (`sealed_for`), with
+`readers changed` when the description at the head of the key file names other readers than that (section 6). It
+counts; it never prints a file's content or a key.
 
 ## 8. Dated records
 
@@ -196,15 +228,65 @@ change before the release.
   stops `protect` and `unprotect` instead). A folder that its owner moved, or plugged again at another path, is
   another folder for the memory; the key of its repository is remembered still.
 - Between your `unprotect` and your `protect`, whatever is in the folder is taken as the repository.
+- A sealing, or a writing back, that stops half-way - a file that goes away, or cannot be read or written - says
+  so: how many files it sealed (or wrote back) before - a file counts once its sealed (or clear) file is in
+  place - and what is known then; `status --open` counts the rest. A clear file is removed only after its sealed
+  file is written, and a sealed file only after its clear file is written. In a repository that is not
+  sealed-only the same command again goes on; after a first `protect --for` that stopped, that is `protect` with
+  no `--for`. Where a writing back left a clear file beside its sealed file - the sealed file could not be
+  removed -, the next one finds that the clear file is that file byte for byte, and has only the removal left;
+  any other file in that place stops it before a file is written.
+- In a sealed-only repository that has its sealed list, what a sealing sealed until it stopped is named in the list
+  where it stops, and is read like every other sealed file. The list of a first sealing is made at its end: after
+  one that stopped there is no list, nothing of the repository is read, and `protect` again says what it needs
+  (`--take_clear`). A writing back that stops there leaves what it wrote back waiting in clear, while the list
+  still names it as sealed: `protect` then refuses and names that cause among those that such files can have,
+  and `protect --take_clear` takes them. `unprotect` refuses in the same way, with one exception: where all
+  that the stop left in clear is one plain file beside its own sealed file (the first sealed file could not be
+  removed), the next `unprotect` has only that removal left, there too, and goes on. (A writing back takes the
+  files of a folder, then its folders, each in the order of their names, at every depth - the same order on every
+  system.)
+- Where the sealed list itself cannot be put in place - at the end of a sealing, or at such a stop: another
+  program has it open at that moment, for one (on Windows the engine tries again for a moment first) - the
+  sentence says so: what that run sealed is not vouched for by the list - a file that it sealed new is named by
+  no list, a file that it sealed again is named there with the bytes of before -, is read by nobody, and
+  `protect` does not take it. The list's own temporary file is removed - unless, on Windows, another program has
+  that very file open at that moment: it stays then (`_cmr.sealed.fpk.tmp-<8 hex digits>`), is counted as a clear
+  file that waits, and is removed by hand. The list of a sealed-only
+  repository is made anew from what the folder holds on your word alone: with the list file taken out of the
+  folder, `protect` refuses, says so and asks for `--take_clear` -
+  and then takes every sealed file of the folder that opens with the key, as it is. Look first, while the list
+  is still in the folder (`status --open`: without the list none of these kinds is counted). The run's own work
+  is counted so: `not_listed` - a file that it sealed new; `other_bytes` - a file that it sealed again (a program
+  wrote a new version of a file that has a sealed file; the whole meta of a known artifact written anew is one
+  too); `meta_not_vouched` - an artifact that it sealed new; `meta_changed` - a known artifact whose meta it
+  sealed again with other clear keys. `not_listed` and `other_bytes` together count exactly as many files as the
+  sentence said were sealed (the sealed files that the run put in place; a clear part that it wrote again is not
+  one). More than that: a sealed file is in the folder that the run did not put there - an older one put back,
+  for one. Fewer: a sealed file of the run was taken away, or the one of before put back in its place. The
+  counts are numbers, not names: they do not tell a sealed file of the run that was taken away while another was
+  put back - in another place, or in its own.
 - A folder is the repository that the home registered it as (section 5). That does not reach: the home's own
   repository `local` and a line of the list written by hand, which have no registered name; whoever writes the
   home's folder, who writes the list (a repository that holds the home inside its own folder is one); a folder that
   you unplug and plug again, or give its new name (`--take_identity`), after a copy came - the home then registers
   what the file says, so look first; a server that hands a visitor's `repo` commands on with no write scope (such a
-  call may unplug and plug); and a copy of another repository's key file and sealed files put into a folder that
-  keeps its **own** line `artifact:`, on a machine that has not pinned the key of that folder yet - a plain
-  repository that was never protected there is one: what the copy holds is then read through that folder by a call
-  that holds this machine's keys.
+  call may unplug and plug). (A copy of another repository's key file and sealed files put into a folder that
+  keeps its **own** line `artifact:` opens nothing: the key file names its repository - section 6.)
+- A key file is not carried from one UID to another: a copy of a protected repository that gets a UID of its own
+  opens nothing. To give what a protected repository holds another UID: `unprotect`; change the line and let the
+  home take the name (`cx repo reindex <the folder> --take_identity`); take the key file away; then `protect
+  --for=<key>` - a new key. The machine that sealed a sealed-only repository remembers its folder under the old
+  UID: there this `protect` is refused, and the refusal names the command that empties what the machine remembers
+  of the folder; after it, `protect --for=<key> --sealed_only`.
+- An older key file of the same repository, put back by somebody who writes the folder, is the repository's key
+  file again - the same key, the same UID. Its readers are those of that day: a reader that was taken off since is
+  a reader again, and stays one at the next change of the readers; a reader that was added since is none. No
+  command says so. Only a new repository key ends it (not there yet).
+- Somebody who writes a folder can seal a key file of their own FOR the readers of its repository (to seal for a
+  key needs its public half alone), with a key that they made up and the folder's own UID inside. A machine that
+  has opened the repository before refuses it (the key is not the one it kept); a machine that sees the repository
+  for the first time has nothing to compare with.
 - `cx repo duplicates` settles no pair unasked whose copy in the index lies in a folder that is not as registered
   (the other repository's own artifact is not moved to the trash for a copy). Until such a folder is put right, an
   artifact whose UID a copy in an earlier folder of the list carries is not found; one index run after the cure

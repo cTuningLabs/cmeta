@@ -262,6 +262,7 @@ def test_a_second_folder_of_the_same_key_put_into_the_first_is_asked_about_and_t
     text = (twin / '_cmr.yaml').read_text(encoding = 'utf-8')
     assert text.count('r-team,' + R.TEAM_UID) == 1
     (twin / '_cmr.yaml').write_text(text.replace('r-team,' + R.TEAM_UID, 'r-twin,' + R.TWIN_UID), encoding = 'utf-8')
+    A.the_key_file_names(home, twin, R.TWIN_UID)          # (by a holder of the key: a copy's key file names the repository it came from)
     assert home.cx('repo', 'plug', str(twin), '-q')[0] == 0 and home.cx('--reindex', '-q')[0] == 0
     assert routine(home, 'r-twin', '--take_clear')['rc'] == 0      # (its list was written for the other UID: said once)
     of_the_twin = files_of(twin)

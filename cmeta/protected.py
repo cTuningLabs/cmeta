@@ -88,13 +88,14 @@ repositories, repos.json - the home's file, not the folder's; the engine keeps t
 and `cx repo reindex <folder> --take_identity` lets it follow - from a shell: not for a call that was given a scope
 or handed keys). The line `artifact:` of `_cmr.yaml` is a word of whoever writes the folder. Where it names ANOTHER
 UID than the registered one - or the home's list names the folder more than once and not under ONE name (plugged
-again under another way to write its path: TWICE) -: `protect`, `unprotect`, `readers` and `status --open` do nothing
+again under another way to write its path, or the folder of another line replaced by a link to this one: TWICE) -:
+`protect`, `unprotect`, `readers` and `status --open` do nothing
 in the folder (not_as_registered); `status` says it; and what the folder holds opens for nobody (_key: locked for
 every call, under the UID that the index knows the folder by). The commands ask ONE look at the file, before a key
 is made or opened: a file that cannot be read at that look refuses, as a list that cannot be read does, and what a
 command keeps of a key is kept under the UID of that look - never under what the file says later. What seals a
-repository and writes it back (seal_repository, unseal_repository) reads the file itself - once, inside its turn as
-the repository's one writer: it is handed what the command went by (the UID of that look, and whether the repository
+repository and writes it back (seal_repository, unseal_repository) reads the file itself - once, before it seals
+or writes anything back: it is handed what the command went by (the UID of that look, and whether the repository
 is sealed-only) and stops where the file says otherwise by then (_as_asked). So a copy of
 another repository put into a folder - whole, under that repository's UID or a made-up one - is not written back in
 clear there by the holder's own `unprotect`, and is not read through that folder. What this does not reach: a folder
@@ -151,6 +152,8 @@ META_SEALED = '_cmeta.sealed'                          # the whole meta of an ar
 CLEAR_META = ('artifact', 'category', 'tags', 'creation_timestamp', 'last_update_timestamp')   # what stays in clear (tags too: the index finds by them without a key)
 CODE_FOLDERS = frozenset(['category'])                  # category definitions: code and schema, never sealed
 GENERATED = re.compile(r'^[A-Za-z0-9_-]{43}$')
+KEY_LINE = re.compile(r'^([A-Za-z0-9_-]{43}) ([0-9a-f]{16})\Z')        # the first line of what a repository's key file seals: the key, one space, the UID of the repository whose key it is
+READER_KIND = re.compile(r'^[a-z][a-z0-9._-]{0,31}\Z')                  # the kind of a reader's key (person, team)
 UID = re.compile(r'^[0-9a-f]{16}\Z')                    # a repository's UID as cMeta makes one: what a pin is kept under (16 hex digits and nothing after them - no line feed either)
 CACHE_LIMIT = 256 * 1000 * 1000                         # bytes of opened content kept in a process (memory only)
 REFRESH = 2.0                                           # seconds a look at the registered repositories is kept
@@ -164,6 +167,61 @@ class Refused(ValueError):
 
 ###########################################################################################################
 # the sealing code of the engine (category protection), loaded once by its path
+
+class Stopped(OSError):
+    """A sealing, or a writing back, that stopped on its way. `cause`: what stopped it - an OSError where it stopped
+    at a file that went away or could not be read or written. `done`: the files that the call sealed - the sealed
+    files that it put in place; a clear part of a meta that it wrote again is not one - or wrote back, each counted
+    once its sealed (or clear) file is in place. `found`, for a writing back: the files that it found written back
+    already, byte for byte, and whose sealed file it removed. `listed`, for a sealed-only repository: True - what
+    the call sealed is named in the repository's sealed list (or, after a writing back, the list says "written
+    back"); False - the list could not be written; None - no list is kept at such a stop (a list that is made from
+    the whole folder, at the end: a first sealing, or one that makes it anew), or the repository is not sealed-only.
+    `at`: the file that the call was at when it stopped (its place in the repository). The text of a stop says it,
+    in quotes - unless the cause names its file itself: a file error that carries a file's name, a refusal of this
+    module."""
+
+    def __init__(self, cause, done, listed = None, found = 0, at = None):
+        # (a file error that carries a file's name says it itself, in quotes, and so do the refusals of this module
+        # that a stop can carry - each is made at a file; anything else is said with the file that the call was at,
+        # in quotes too: a file's name is the word of whoever writes the folder, and must not read as words of the
+        # sentence that carries it)
+        itself = isinstance(cause, Refused) or (isinstance(cause, OSError) and cause.filename is not None)
+        super().__init__('%s: %s%s' % (type(cause).__name__, cause, '; the file it was at: %r' % at if at and not itself else ''))
+        self.cause, self.done, self.listed, self.found, self.at = cause, done, listed, found, at
+
+
+def _drop(path):
+    """A temporary file of this process taken away, when it is there (nothing is said when it is not)."""
+    try:
+        if path:
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _put(tmp, path):
+    """A file put in the place of another by one replace. On Windows the replace is refused for an instant while
+    another program has the file open: tried again for a moment (an eighth of a second in all) before the refusal
+    counts."""
+    delay = 0.001
+    while sys.platform == 'win32' and delay < 0.1:
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            time.sleep(delay)
+            delay *= 2
+    return os.replace(tmp, path)
+
+
+def _same_bytes(path, data):
+    """Whether a plain file - no link, no folder - holds exactly these bytes. False where it cannot be read."""
+    try:
+        return (os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) == len(data)
+                and _read(path) == data)
+    except OSError:
+        return False
+
 
 _P = None
 _P_lock = threading.Lock()
@@ -389,20 +447,36 @@ def other_than_registered(named, registered):
     return bool(UID.match(named)) and bool(UID.match(registered)) and named != registered
 
 
-def registered_as(root):
+def list_of(cm):
+    """The file of the list of repositories (repos.json) of a CMeta object's OWN home, for what is asked of that
+    home's list (registered_as, not_as_registered_at, lines_naming): a process may serve more than one home, and
+    "the home that this process looked at last" is then another thread's."""
+    return str(getattr(getattr(cm, 'repos', None), 'repos_config_path', '') or '') or None
+
+
+def _home_list(home = None):
+    """The home's list of repositories as it is now: of the home whose file `home` is (list_of) - else of the home
+    that this process looked at last. None when it cannot be read."""
+    h = _current_home
+    path = home or (h.repos_json if h is not None else None)
+    if not path:
+        return None
+    try:
+        listed = json.loads(_read(path).decode('utf-8'))
+    except (OSError, ValueError):
+        return None
+    return listed if isinstance(listed, dict) else None
+
+
+def registered_as(root, home = None):
     """The UID that this home registered the folder `root` with, read now from the home's own list of repositories
     (repos.json: the home's file, written by the engine - plug, unplug, --take_identity, the index). Every line that
     names THIS folder counts, however its path is written there (_folder_id). '' when the list keeps no name for the
     folder (a folder that the list does not name is no plugged repository); TWICE when its lines keep more than one
-    name; None when the list cannot be read - the commands then refuse, and status says so."""
-    h = _current_home
-    if h is None:
-        return None
-    try:
-        listed = json.loads(_read(h.repos_json).decode('utf-8'))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(listed, dict):
+    name; None when the list cannot be read - the commands then refuse, and status says so. `home`: the list of the
+    caller's own home (list_of(cm)); not given: of the home that this process looked at last."""
+    listed = _home_list(home)
+    if listed is None:
         return None
     here = _folder_id(root)
     names = set(_registered_uid(entry) for p, entry in listed.items() if _folder_id(p) == here)
@@ -411,16 +485,31 @@ def registered_as(root):
     return names.pop() if names else ''
 
 
-def not_as_registered(named, registered):
+def lines_naming(root, home = None):
+    """The lines of the home's list that name the folder `root`, however each writes its path: [(the path as the
+    line writes it, the name that it keeps - '<alias>,<UID>', or '')]. [] when the list cannot be read."""
+    here, out = _folder_id(root), []
+    for p, entry in (_home_list(home) or {}).items():
+        if _folder_id(p) == here:
+            meta = entry.get('meta') if isinstance(entry, dict) else None
+            name = meta.get('registered') if isinstance(meta, dict) else None
+            out.append((str(p), name if isinstance(name, str) else ''))
+    return out
+
+
+def not_as_registered(named, registered, lines = None):
     """What the commands say in a folder whose _cmr.yaml names another repository than the home registered it as -
-    or that the home's list names more than once, under two names (TWICE)."""
+    or that the home's list names more than once, under two names (TWICE; `lines`: those lines, lines_naming)."""
     if registered == TWICE:
+        which = '; '.join('%s - registered as %s' % (p, '"%s"' % n if n else 'no name') for p, n in lines or [])
         return ('the list of the repositories of this cMeta home names this folder more than once, and not under one '
-                'name (the folder was plugged again under another way to write its path - other letters, a link; "cx '
-                'repo list" shows the lines): nothing is done in this folder, and no key is opened - what a folder is, '
-                'is ONE line of the home\'s list. Look at what the folder holds and at the line "artifact:" of its '
-                '_cmr.yaml first; then unplug the line that is not this repository\'s (cx repo unplug <the path as '
-                'that line writes it>), and again')
+                'name%s: nothing is done in this folder, and no key is opened - what a folder is, is ONE line of the '
+                'home\'s list. It comes about in two ways: the folder was plugged again under another way to write its '
+                'path (other letters, a link); or the folder of ANOTHER line was replaced by a link to this one (by '
+                'whoever may replace that folder - no key and no command of yours is needed for it). Look at what the '
+                'folder holds and at the line "artifact:" of its _cmr.yaml first; then unplug the line that is not this '
+                'repository\'s (cx repo unplug <the path as that line writes it>), and again'
+                % (' (the lines: %s)' % which if which else ''))
     return ('the line "artifact:" of _cmr.yaml in this folder names another UID (%s) than the one this cMeta home '
             'registered the folder with (%s - kept in the home\'s own list of repositories, not in the folder): nothing '
             'is done in this folder, and no key is opened - what a folder is, is not taken from a file of the folder. '
@@ -430,20 +519,17 @@ def not_as_registered(named, registered):
             'another folder is unplugged first: one UID names one repository) -, then again' % (named, registered))
 
 
-def not_as_registered_at(path):
+def not_as_registered_at(path, home = None):
     """Whether `path` lies in a folder of the home's list - any repository, protected or not - that is not the
     repository the home registered it as: its _cmr.yaml names another UID now, or the list names the folder more than
     once under two names. Asked now. False for a path in no listed folder; None when the home's list or the folder's
-    file cannot be read (nothing is decided on that)."""
-    h = _current_home
-    if h is None:
-        return None
+    file cannot be read (nothing is decided on that). `home`: the list of the caller's own home (list_of(cm))."""
+    listed = _home_list(home)
     try:
-        listed = json.loads(_read(h.repos_json).decode('utf-8'))
         p = _norm(path) + os.sep
     except (OSError, TypeError, ValueError):
         return None
-    if not isinstance(listed, dict):
+    if listed is None:
         return None
     best = None
     for q in listed:
@@ -455,7 +541,7 @@ def not_as_registered_at(path):
             best = (c, q)
     if best is None:
         return False
-    registered, named = registered_as(best[1]), _read_cmr(best[1])
+    registered, named = registered_as(best[1], home), _read_cmr(best[1])
     if registered is None or named is None:
         return None
     return other_than_registered(named[1], registered)
@@ -730,7 +816,7 @@ def _as_asked(row, asked):
     """A command that asked what a folder is - one look at its _cmr.yaml - hands what it went by on to what seals the
     repository and writes it back: `asked` = (the UID of that look, whether the repository is sealed-only - the word
     of that look, or the one that the command wrote itself since). `row`: the look of the function that seals or
-    writes back, inside its turn. Where the file names another UID by now, says the other word, or cannot be read,
+    writes back - its one look. Where the file names another UID by now, says the other word, or cannot be read,
     somebody else wrote it meanwhile: Refused, before anything is sealed, written back or put into a sealed list -
     under a UID that was not asked about, or without what a sealed-only repository asks. (No `asked`: a caller that
     asked nothing - as before.)"""
@@ -903,9 +989,16 @@ def _write_list(row, key, L):
     blob = P().seal(data, key, place = LIST_PLACE, sodium = sodium())
     p = os.path.join(row['root'], LIST_FILE)
     tmp = p + '.tmp-' + os.urandom(4).hex()
-    with builtins.open(tmp, 'xb') as h:
-        h.write(blob)
-    os.replace(tmp, p)
+    made = False
+    try:
+        with builtins.open(tmp, 'xb') as h:
+            made = True
+            h.write(blob)
+        _put(tmp, p)
+    except BaseException:
+        if made:
+            _drop(tmp)                                  # (not left behind: it would count as a clear file that waits)
+        raise
     return L
 
 
@@ -921,8 +1014,8 @@ def write_sealed_list(root, key, asked = None):
 
 
 def _list_of_now(root, row, key):
-    """write_sealed_list() for a writer that has looked at the folder's _cmr.yaml already, inside its turn (`row`:
-    that look - the file is not read a second time)."""
+    """write_sealed_list() for a caller that has looked at the folder's _cmr.yaml already (`row`: that look - the
+    file is not read a second time)."""
     S = sodium()
     files, arts = {}, {}
     for r, dirs, fs in os.walk(root):
@@ -952,6 +1045,22 @@ def _list_of_now(root, row, key):
     with _list_lock:
         old = sealed_list(row, key)
         return _write_list(row, key, {'serial': (old or {}).get('serial', 0), 'files': files, 'artifacts': arts})
+
+
+def _name_in_list(root, row, key, L, hashes, renewed):
+    """What a sealing sealed, named in the repository's sealed list `L` (the list as the sealing read it): the hash
+    of each sealed file that it put in place, and the artifacts they are in vouched for (their _cmeta as it is
+    now). Called at the end of a sealing, and where a sealing stops at a file."""
+    with _list_lock:
+        L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
+        L['files'].update(hashes)
+        folders = set(_artifact_folder(row, os.path.join(root, *pl.split('/'))) for pl in hashes)
+        folders |= set(os.path.dirname(p) for p in renewed)
+        for f in folders - {None}:
+            mp, uid = _meta_of(f)
+            if mp and uid:
+                L['artifacts'][uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
+        return _write_list(row, key, L)
 
 
 def write_sealed(row, key, path, data):
@@ -1118,7 +1227,8 @@ def index_not_clear(repos, root):
     folder, ext = getattr(repos, 'index_path', None), getattr(repos, 'index_extension', '.pkl')
     if row is None or not folder or not os.path.isdir(str(folder)):
         return 0
-    reg = registered_as(root)                           # (the index knows a folder by its registered UID)
+    # (the index knows a folder by its registered UID - in the list of the home whose index this is)
+    reg = registered_as(root, str(getattr(repos, 'repos_config_path', '') or '') or None)
     uid, n = str(reg if reg and reg != TWICE else row['uid']).lower(), 0
     for name in sorted(os.listdir(str(folder))):
         # (the records of repositories and of category definitions are not sealed: they stay as they are)
@@ -1706,8 +1816,8 @@ def status(root, key = None, row = False):
             waiting.append(place)
     found = {}
     for r, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in ('.git',)]
-        for f in files:
+        dirs[:] = sorted(d for d in dirs if d != '.git')    # (the names of not_opening: in one order on every system)
+        for f in sorted(files):
             if f.endswith(SUFFIX) and f not in HIDDEN_FILES:
                 sealed += 1
                 code += f.endswith('.py' + SUFFIX)
@@ -1724,7 +1834,7 @@ def status(root, key = None, row = False):
     out = {'sealed': sealed, 'waiting': waiting, 'clear_beside_sealed': both, 'not_opening': broken, 'code_sealed': code,
            'meta_sealed': sum(1 for p in metas if os.path.isfile(_meta_sealed(p) + SUFFIX)),
            'meta_waiting': [os.path.relpath(p, root).replace(os.sep, '/') for p in metas if _meta_waiting(p)]}
-    if row is False:                                    # (`row`: the look of a caller that has one - a command's, a writer's in its turn)
+    if row is False:                                    # (`row`: the look of a caller that has one - a command's, or the one of what seals or writes back)
         row = _row_at(root)
     if row is not None and strict(row):
         out['sealed_only'] = True
@@ -1798,93 +1908,119 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
                       'repository, say so with take_clear and the list is made from it')
     metas = [p for p in _meta_items(root) if _meta_waiting(p)]     # metas written whole in clear
     if st and L is not None and (items or metas) and not take_clear:
-        raise Refused('%d clear file(s) wait in a sealed-only repository: written without the key, or by a program that '
-                      'does not seal as it writes - look at them (status), then seal them with take_clear or remove '
-                      'them' % (len(items) + len(metas)))
+        raise Refused('%d clear file(s) wait in a sealed-only repository: written without the key, by a program that '
+                      'does not seal as it writes, or by a writing back of this repository that stopped (unprotect) - '
+                      'look at them (status), then seal them with take_clear or remove them' % (len(items) + len(metas)))
     hashes = {}
-    for p in metas:
-        # the whole meta sealed beside it, the file itself left with its clear part
-        with builtins.open(p, 'rb') as h:
-            data = h.read()
-        ms = _meta_sealed(p)
-        place = os.path.relpath(ms, root).replace(os.sep, '/')
-        clear = _meta_text(os.path.basename(p), clear_meta(_parse_meta(os.path.basename(p), data)))
-        blob = P().seal(data, key, place = place, sodium = S)
-        if P().unseal(blob, key, place = place, sodium = S) != data:
-            raise Refused('%s did not open back to the same bytes: nothing changed' % place)
-        tmp = ms + SUFFIX + '.tmp-' + os.urandom(4).hex()
-        with builtins.open(tmp, 'xb') as h:
-            h.write(blob)
-        os.replace(tmp, ms + SUFFIX)
-        hashes[place] = hashlib.sha256(blob).hexdigest()
-        tmp = p + '.tmp-' + os.urandom(4).hex()
-        with builtins.open(tmp, 'xb') as h:
-            h.write(clear)
-        os.replace(tmp, p)
-        _full.pop(_norm(os.path.dirname(p)), None)
-        done += 1
     renewed = []
-    for p in _meta_items(root):
-        # a meta sealed with another clear part (the clear keys changed since): its clear part written again from the
-        # whole sealed meta - in a sealed-only repository only a sealed meta its list names
-        ms = _meta_sealed(p)
-        if p in metas or not os.path.isfile(ms + SUFFIX):
-            continue
-        place = os.path.relpath(ms, root).replace(os.sep, '/')
-        with builtins.open(ms + SUFFIX, 'rb') as h:
-            blob = h.read()
-        if st and (L is None or L['files'].get(place) != hashlib.sha256(blob).hexdigest()):
-            continue
-        name = os.path.basename(p)
-        try:
-            whole = P().unseal(blob, key, place = place, sodium = S)
-        except Exception:
-            # a sealed meta that this key does not open - sealed with another key (the folder held another repository,
-            # or its key file was replaced), or damaged - is not this repository's to write again: it is left as it
-            # is, nobody reads it, and `status` counts it with what does not open
-            continue
-        want = clear_meta(_parse_meta(name, whole))
-        with builtins.open(p, 'rb') as h:
-            now = _parse_meta(name, h.read())
-        if now == want:
-            continue
-        tmp = p + '.tmp-' + os.urandom(4).hex()
-        with builtins.open(tmp, 'xb') as h:
-            h.write(_meta_text(name, want))
-        os.replace(tmp, p)
-        _full.pop(_norm(os.path.dirname(p)), None)
-        renewed.append(p)
-        done += 1
-    for i, (p, place) in enumerate(items):
-        with builtins.open(p, 'rb') as h:
-            data = h.read()
-        blob = P().seal(data, key, place = place, sodium = S)
-        if P().unseal(blob, key, place = place, sodium = S) != data:
-            raise Refused('%s did not open back to the same bytes: nothing removed' % place)
-        tmp = p + SUFFIX + '.tmp-' + os.urandom(4).hex()
-        with builtins.open(tmp, 'xb') as h:
-            h.write(blob)
-        hashes[place] = hashlib.sha256(blob).hexdigest()
-        os.replace(tmp, p + SUFFIX)
-        if remove_plain:
-            os.remove(p)
-        done += 1
-        if progress and (i + 1) % 500 == 0:
-            progress(i + 1, len(items))
+    tmp = at = None
+    try:
+        for p in metas:
+            # the whole meta sealed beside it, the file itself left with its clear part
+            at = os.path.relpath(p, root).replace(os.sep, '/')
+            with builtins.open(p, 'rb') as h:
+                data = h.read()
+            ms = _meta_sealed(p)
+            place = os.path.relpath(ms, root).replace(os.sep, '/')
+            clear = _meta_text(os.path.basename(p), clear_meta(_parse_meta(os.path.basename(p), data)))
+            blob = P().seal(data, key, place = place, sodium = S)
+            if P().unseal(blob, key, place = place, sodium = S) != data:
+                raise Refused('%r did not open back to the same bytes: this meta is left as it was' % place)
+            tmp = ms + SUFFIX + '.tmp-' + os.urandom(4).hex()
+            with builtins.open(tmp, 'xb') as h:
+                h.write(blob)
+            os.replace(tmp, ms + SUFFIX)
+            hashes[place] = hashlib.sha256(blob).hexdigest()    # (sealed by this call once its sealed file is IN PLACE: a stop counts it then)
+            done += 1                                   # (what a whole run returns)
+            tmp = p + '.tmp-' + os.urandom(4).hex()
+            with builtins.open(tmp, 'xb') as h:
+                h.write(clear)
+            os.replace(tmp, p)
+            _full.pop(_norm(os.path.dirname(p)), None)
+        for p in _meta_items(root):
+            at = os.path.relpath(p, root).replace(os.sep, '/')
+            # a meta sealed with another clear part (the clear keys changed since): its clear part written again from the
+            # whole sealed meta - in a sealed-only repository only a sealed meta its list names
+            ms = _meta_sealed(p)
+            if p in metas or not os.path.isfile(ms + SUFFIX):
+                continue
+            place = os.path.relpath(ms, root).replace(os.sep, '/')
+            with builtins.open(ms + SUFFIX, 'rb') as h:
+                blob = h.read()
+            if st and (L is None or L['files'].get(place) != hashlib.sha256(blob).hexdigest()):
+                continue
+            name = os.path.basename(p)
+            try:
+                whole = P().unseal(blob, key, place = place, sodium = S)
+            except Exception:
+                # a sealed meta that this key does not open - sealed with another key (the folder held another repository,
+                # or its key file was replaced), or damaged - is not this repository's to write again: it is left as it
+                # is, nobody reads it, and `status` counts it with what does not open
+                continue
+            want = clear_meta(_parse_meta(name, whole))
+            with builtins.open(p, 'rb') as h:
+                raw = h.read()
+            try:
+                same = _parse_meta(name, raw) == want
+            except Exception:
+                # (a clear part that does not read as a meta - cut, or written over by whoever writes the folder -
+                # is one that differs: written again from the sealed whole, like any other)
+                same = False
+            if same:
+                continue
+            tmp = p + '.tmp-' + os.urandom(4).hex()
+            with builtins.open(tmp, 'xb') as h:
+                h.write(_meta_text(name, want))
+            os.replace(tmp, p)
+            _full.pop(_norm(os.path.dirname(p)), None)
+            renewed.append(p)
+            done += 1
+        for i, (p, place) in enumerate(items):
+            at = place
+            with builtins.open(p, 'rb') as h:
+                data = h.read()
+            blob = P().seal(data, key, place = place, sodium = S)
+            if P().unseal(blob, key, place = place, sodium = S) != data:
+                raise Refused('%r did not open back to the same bytes: this file is left as it was' % place)
+            tmp = p + SUFFIX + '.tmp-' + os.urandom(4).hex()
+            with builtins.open(tmp, 'xb') as h:
+                h.write(blob)
+            os.replace(tmp, p + SUFFIX)
+            hashes[place] = hashlib.sha256(blob).hexdigest()    # (sealed by this call once it is IN PLACE: a stop names it, and counts it, then)
+            done += 1                                   # (what a whole run returns)
+            if remove_plain:
+                os.remove(p)
+            if progress and (i + 1) % 500 == 0:
+                progress(i + 1, len(items))
+    except BaseException as e:
+        # The sealing stops - at a file that went away or could not be read or written, at anything else that went
+        # wrong on the way, or because the process itself is stopped. What THIS call sealed until here is named in
+        # the list that was there, as at the end of a sealing - its own bytes; nothing else is vouched for by that -
+        # so that nothing of the call is left that no list names (such a file is read by nobody, and no later
+        # sealing takes it). The temporary file of the file in progress is not left behind (it would wait in clear).
+        # A list that is made from the whole folder - a first sealing, or one that makes the list anew - is made at
+        # the END only: none is kept here.
+        _drop(tmp)
+        listed = None
+        if st and L is not None:
+            listed = True
+            if hashes or renewed:
+                try:
+                    _name_in_list(root, row, key, L, hashes, renewed)
+                except OSError:
+                    listed = False
+        if not isinstance(e, Exception):
+            raise                                       # (the process is stopped: the stop goes on as it came)
+        # (what it SEALED: the sealed files that it put in place - a clear part that it wrote again is not one)
+        raise Stopped(e, len(hashes), listed, at = at) from e
     if st:
-        if L is None:
-            _list_of_now(root, row, key)
-        elif hashes or renewed:
-            with _list_lock:
-                L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
-                L['files'].update(hashes)
-                folders = set(_artifact_folder(row, os.path.join(root, *pl.split('/'))) for pl in hashes)
-                folders |= set(os.path.dirname(p) for p in renewed)
-                for f in folders - {None}:
-                    mp, uid = _meta_of(f)
-                    if mp and uid:
-                        L['artifacts'][uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
-                _write_list(row, key, L)
+        try:
+            if L is None:
+                _list_of_now(root, row, key)
+            elif hashes or renewed:
+                _name_in_list(root, row, key, L, hashes, renewed)
+        except OSError as e:
+            raise Stopped(e, len(hashes), False) from e     # (everything is sealed, and its list could not be written)
     return done
 
 
@@ -1922,12 +2058,15 @@ def unseal_repository(root, key, asked = None):
                       'counts, nothing written back - protect first: it says what it needs (a look at what the folder '
                       'holds, then --take_clear)')
     if odd:
-        raise Refused('this sealed-only repository holds what its sealed list does not vouch for (%s): nothing written '
-                      'back - look at them (status with the key), put each right or remove it, then again'
+        raise Refused('this sealed-only repository holds what its sealed list does not vouch for (%s) - written '
+                      'without the key, or left by a command of a holder that stopped at a file: nothing written back. '
+                      'Status with the key counts each kind'
                       % ', '.join('%s: %d' % (w, n) for w, n in odd.items()))
     todo = []
     for r, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d != '.git']
+        # (in the order of the names, on every system: how far a writing back that stops has come - what it wrote
+        # back, the file that it was at - does not depend on the order in which a system lists a folder)
+        dirs[:] = sorted(d for d in dirs if d != '.git')
         for f in sorted(files):
             if not f.endswith(SUFFIX) or f in HIDDEN_FILES:
                 continue
@@ -1939,39 +2078,68 @@ def unseal_repository(root, key, asked = None):
                 mp = next((os.path.join(r, n) for n in META_NAMES if os.path.isfile(os.path.join(r, n))), None)
                 if mp is None:
                     raise Refused('%s: the clear part of this meta is not there: nothing written back' % s)
-            elif os.path.exists(p):
-                raise Refused('%s is there in clear already: nothing written back' % p)
+            # (a clear file beside its sealed file: when it IS that file, byte for byte - what a writing back leaves
+            # where it wrote the clear file and could not remove the sealed one - only the removal is left to do;
+            # anything else in its place stops the command before a file is written)
+            there = mp is None and os.path.exists(p)
             try:
                 with builtins.open(s, 'rb') as h:
-                    P().unseal(h.read(), key, place = place, sodium = S)
+                    data = P().unseal(h.read(), key, place = place, sodium = S)
             except Exception as e:
+                if there:
+                    raise Refused('%s is there in clear already: nothing written back' % p)
                 raise Refused('%s does not open (%s): nothing written back' % (place + SUFFIX, e))
-            todo.append((s, p, place, mp))
-    done = 0
-    for s, p, place, mp in todo:
-        with builtins.open(s, 'rb') as h:
-            data = P().unseal(h.read(), key, place = place, sodium = S)
-        if mp is not None:
-            # the whole meta back in its file, byte for byte
-            tmp = mp + '.tmp-' + os.urandom(4).hex()
-            with builtins.open(tmp, 'xb') as h:
-                h.write(data)
-            os.replace(tmp, mp)
-            _full.pop(_norm(os.path.dirname(mp)), None)
-        else:
-            with builtins.open(p, 'xb') as h:
-                h.write(data)
-        os.remove(s)
-        done += 1
+            if there and not _same_bytes(p, data):
+                raise Refused('%s is there in clear already: nothing written back' % p)
+            todo.append((s, p, place, mp, there))
+    done = found = 0
+    tmp = at = None
+    try:
+        for s, p, place, mp, there in todo:
+            at = place
+            with builtins.open(s, 'rb') as h:
+                data = P().unseal(h.read(), key, place = place, sodium = S)
+            if there:
+                # (looked at above, and once more now: the sealed file goes only while the clear one is that file)
+                if not _same_bytes(p, data):
+                    raise Refused('%r changed while the command ran: its sealed file is not removed' % p)
+                os.remove(s)
+                found += 1
+                continue
+            if mp is not None:
+                # the whole meta back in its file, byte for byte
+                tmp = mp + '.tmp-' + os.urandom(4).hex()
+                with builtins.open(tmp, 'xb') as h:
+                    h.write(data)
+                os.replace(tmp, mp)
+                _full.pop(_norm(os.path.dirname(mp)), None)
+            else:
+                with builtins.open(p, 'xb') as h:
+                    tmp = p                             # (begun by this call: not left half-written where it stops)
+                    h.write(data)
+                tmp = None
+            done += 1                                   # (written back by this call once its clear file is whole IN PLACE)
+            os.remove(s)
+    except BaseException as e:
+        # The writing back stops - at a file, at anything else that went wrong on the way, or with the process: a
+        # sealed file is removed only after its clear file is written whole, and what the call began and did not
+        # finish is not left behind. The list still names what is sealed.
+        _drop(tmp)
+        if not isinstance(e, Exception):
+            raise                                       # (the process is stopped: the stop goes on as it came)
+        raise Stopped(e, done, found = found, at = at) from e
     if st:
         # the holder's word that the repository was written back in clear - kept in its sealed list, written with the
         # key (the list names nothing any more). A COPY of that file can be put back later by anybody: the command
         # that calls this keeps a note of this very list on the machine's own side (machine_note), and a sealing that
         # follows takes what is there on that note, or on the holder's own word
-        with _list_lock:
-            old = sealed_list(row, key)
-            _write_list(row, key, {'serial': (old or {}).get('serial', 0), 'files': {}, 'artifacts': {}, 'open': True})
-    return done
+        try:
+            with _list_lock:
+                old = sealed_list(row, key)
+                _write_list(row, key, {'serial': (old or {}).get('serial', 0), 'files': {}, 'artifacts': {}, 'open': True})
+        except OSError as e:
+            raise Stopped(e, done, False, found) from e     # (everything is written back, and the list could not say so)
+    return done + found
 
 
 ###########################################################################################################
@@ -2096,10 +2264,114 @@ def moved(src, dst, copy = False):
     return len(sealed)
 
 
-def write_key_file(root, readers, key):
-    """The repository key sealed FOR readers into _cmr.protected.fpk (a file sealed for keys, CMLOCK1)."""
+KEY_OF_ANOTHER = ('the key file in this folder (' + KEY_FILE + ') is the key file of ANOTHER repository: inside what is sealed it '
+                  'names the UID %s, and this folder is the repository %s. Nothing is opened with it - a key file is not '
+                  'moved from one repository to another. Put this repository\'s own key file back')
+KEY_NAMES_NONE = ('the key file in this folder (' + KEY_FILE + ') names no repository: a key file seals, with the repository key, '
+                  'the UID of the repository whose key it is, and this one holds a key alone. Nothing is opened with it')
+KEY_NAMES_NO_READERS = ('the key file in this folder (' + KEY_FILE + ') does not say whom it was sealed for: a key file seals, with '
+                        'the repository key and the UID of its repository, the readers that it is sealed for, and this one '
+                        'holds no such list that can be read. Nothing is opened with it')
+
+
+def _reader_line(reader):
+    """One reader as a key file seals it - one line of JSON: the public half (base64), the kind of the key, its name,
+    the words of who it is."""
+    name, kind, who, public = (str(reader.get('key') or '').strip(), str(reader.get('kind') or 'person'),
+                               str(reader.get('who') or ''), reader.get('public'))
+    if not name or not READER_KIND.match(kind) or not isinstance(public, bytes) or len(public) != 32:
+        raise Refused('a key file is written for readers that each have a name, a kind and a public half (32 bytes)')
+    return json.dumps([base64.b64encode(public).decode('ascii'), kind, name, who], ensure_ascii = False)
+
+
+def _readers_in_file(text):
+    """The readers that a key file was sealed for, out of the lines after its first one: [{'key', 'kind', 'who',
+    'public': 32 bytes}]. Read strictly - one reader at least, every line as _reader_line writes it, no public half
+    twice: what is anything else names no readers. Raises Refused."""
+    out, seen = [], set()
+    for line in text.split('\n'):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            row = None
+        if not (isinstance(row, list) and len(row) == 4 and all(isinstance(x, str) for x in row)):
+            raise Refused(KEY_NAMES_NO_READERS)
+        try:
+            public = base64.b64decode(row[0].encode('ascii'), validate = True)
+        except ValueError:
+            public = b''
+        if len(public) != 32 or public in seen:
+            raise Refused(KEY_NAMES_NO_READERS)
+        seen.add(public)
+        reader = {'key': row[2], 'kind': row[1], 'who': row[3], 'public': public}
+        try:
+            same = _reader_line(reader) == line
+        except Refused:
+            same = False
+        if not same:
+            raise Refused(KEY_NAMES_NO_READERS)
+        out.append(reader)
+    return out
+
+
+def key_in_file(content, uid, readers = None):
+    """The repository key out of what a key file sealed - `content` - for the folder that the caller asked about, and
+    that its home registered under `uid`. A key file names the UID of its repository INSIDE what is sealed
+    (write_key_file): the file of another repository - put into this folder whole, with its sealed files, by somebody
+    who writes the folder and holds no key - opens nothing here, on any machine, whatever the folder's own _cmr.yaml
+    says. And it names, inside what is sealed too, the readers that it was sealed for: `readers`, a list, is given
+    them when the key comes back ([{'key', 'kind', 'who', 'public': 32 bytes}], as the holder who sealed the file
+    wrote them - the description at the head of the file says the same names in clear, and anybody who writes the
+    folder can change that). Raises Refused."""
+    try:
+        text = bytes(content).decode('utf-8') if isinstance(content, (bytes, bytearray)) else str(content or '')
+    except UnicodeDecodeError:
+        text = ''
+    first, _, rest = text.partition('\n')
+    m = KEY_LINE.match(first)
+    if not m:
+        raise Refused(KEY_NAMES_NONE if len(text) == 43 and GENERATED.match(text) else '%s holds no repository key' % KEY_FILE)
+    sealed_for = _readers_in_file(rest)
+    if not UID.match(str(uid or '')):
+        raise Refused('the line "artifact:" of _cmr.yaml of this repository names no UID (16 hex digits): nothing is opened')
+    if m.group(2) != str(uid):
+        raise Refused(KEY_OF_ANOTHER % (m.group(2), uid))
+    if readers is not None:
+        readers.extend(sealed_for)
+    return m.group(1)
+
+
+def readers_differ(described, sealed):
+    """What the description of a key file says other than what the file was sealed for: (the names that it gives and
+    that the file was not sealed for, the names that the file was sealed for and that it leaves out). `described`:
+    the rows of the description (key_file_readers - in clear, no key needed to read or to change them); `sealed`:
+    what key_in_file handed out. A reader is a public half (here by its fingerprint) under a name and a kind."""
+    fp = P().public_fingerprint
+    inside = [(fp(s['public']), str(s['key']), str(s.get('kind') or 'person')) for s in sealed or []]
+    said = [(str(d.get('public_fingerprint') or ''), str(d.get('key') or ''), str(d.get('kind') or 'person')) for d in described or []]
+    return [n[1] for n in said if n not in inside], [n[1] for n in inside if n not in said]
+
+
+def write_key_file(root, readers, key, uid):
+    """The repository key sealed FOR readers into _cmr.protected.fpk (a file sealed for keys, CMLOCK1) - and with
+    it, inside what is sealed, the UID of the repository whose key it is and the readers that it is sealed for
+    (key_in_file)."""
+    if not (len(str(key or '')) == 43 and GENERATED.match(str(key))) or not UID.match(str(uid or '')):
+        raise Refused('a key file is written for a repository key and for the UID of its repository')
+    lines, seen = [], set()
+    for r in readers or []:
+        line = _reader_line(r)
+        if r['public'] not in seen:                         # (one copy for one public half: as the description has it)
+            seen.add(r['public'])
+            lines.append(line)
+    try:
+        content = '\n'.join(['%s %s' % (key, uid)] + lines).encode('utf-8')
+    except UnicodeEncodeError:
+        raise Refused('a key file is written for readers whose names are text')
+    if lines and key_in_file(content, uid) != key:          # (never a key file that this code would not read)
+        raise Refused('the key file was not written: what it would seal does not read back')
     out = io.BytesIO()
-    P().seal_for_stream(io.BytesIO(key.encode('ascii')).read, out.write, readers,
+    P().seal_for_stream(io.BytesIO(content).read, out.write, readers,
                         {'name': KEY_FILE, 'kind': 'repository key'}, sodium())
     path = os.path.join(root, KEY_FILE)
     tmp = path + '.tmp-' + os.urandom(4).hex()
@@ -2115,8 +2387,11 @@ def key_file_readers(root):
     return d, [{k: h.get(k) for k in ('key', 'kind', 'who', 'public_fingerprint')} for h in d['holders']]
 
 
-def open_key_file_with_team(root, team_key):
-    """The repository key, from the copy kept for a team (its key in memory): None when the team is no reader."""
+def open_key_file_with_team(root, team_key, uid = None, readers = None):
+    """The repository key, from the copy kept for a team (its key in memory): None when the team is no reader.
+    `uid`: the UID that the caller asked about and found registered for the folder (not given: what the folder's
+    _cmr.yaml says at this moment). A key file that names another repository, or none, is refused (key_in_file).
+    `readers`: a list that is given the readers that the file was sealed for (key_in_file)."""
     with builtins.open(os.path.join(root, KEY_FILE), 'rb') as h:
         blob = h.read()
     stream = io.BytesIO(blob)
@@ -2129,10 +2404,7 @@ def open_key_file_with_team(root, team_key):
             fkey = P().reader_key(d, h, public, private, S)
             out = io.BytesIO()
             P().open_stream(stream.read, out.write, fkey, None, S)
-            key = out.getvalue().decode('ascii')
-            if not GENERATED.match(key):
-                raise Refused('the repository key file holds no key')
-            return key
+            return key_in_file(out.getvalue(), uid if uid is not None else (_row_at(root) or {}).get('uid'), readers)
     return None
 
 
@@ -2447,8 +2719,9 @@ def machine_keys(cm):
             if r['cmp'] not in _said_strange:
                 _said_strange.add(r['cmp'])
                 print('cMeta warning: the protected repository in %s stays locked - %s' % (r['root'], not_as_registered(
-                    r['uid'], TWICE if r.get('twice') else r['registered']).replace('nothing is done in this folder, and no key is opened',
-                                                       'nothing of it is opened')), flush = True)
+                    r['uid'], TWICE if r.get('twice') else r['registered'],
+                    lines_naming(r['root'], list_of(cm)) if r.get('twice') else None).replace('nothing is done in this folder, and no key is opened',
+                                                                                             'nothing of it is opened')), flush = True)
             continue
         if r['uid'] in _machine:
             if _machine[r['uid']]:
@@ -2463,11 +2736,19 @@ def machine_keys(cm):
         finally:
             _tls.opening = False
             set_keys(prev)
-        key = (got.pop('content', b'') or b'').decode('ascii', 'replace') if x.get('return') == 0 else ''
-        if GENERATED.match(key) and not _machine_pin(cm, r, key):
+        content, key = ((got.pop('content', b'') or b'') if x.get('return') == 0 else b''), ''
+        if content:
+            try:
+                # (the UID that the folder's file names - the registered one wherever the home registered a
+                # name for the folder: asked above)
+                key = key_in_file(content, r['uid'])
+            except Refused as e:
+                print('cMeta warning: the protected repository in %s stays locked - %s' % (r['root'], e), flush = True)
+            content = None
+        if key and not _machine_pin(cm, r, key):
             key = ''
-        _machine[r['uid']] = key if GENERATED.match(key) else ''
-        if _machine[r['uid']]:
+        _machine[r['uid']] = key
+        if key:
             out[r['uid']] = key
     return out
 

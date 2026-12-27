@@ -2716,8 +2716,9 @@ class Category(InitCategory):
             against a file that changed). Said before it is done - what changes, and what a scope of a call that
             names the old UID or alias means afterwards - and asked at a console, as a deletion is: -f takes it
             without a question, -q takes the default answer (no), a run without a terminal gets the error that
-            names -f, a call without a console takes it. Refused: under a scope, for the home's own repository and
-            the engine's (known by their folders), and for a name that another registered repository has.
+            names -f, a call without a console takes it. Refused: for a call that was given a scope or handed keys,
+            for the home's own repository and the engine's (known by their folders), and for a name that another
+            registered repository has.
 
             Returns:
                 dict: {'return': 0, 'identity': {'path', 'registered', 'file', 'taken'}} - nothing is indexed here.
@@ -3181,8 +3182,9 @@ class Category(InitCategory):
         another UID now, or the home's list names the folder twice) - or that could not be read at this moment."""
         from cmeta import protected as _pr
 
-        asked = getattr(_pr, 'not_as_registered_at', None)
-        v = asked(d['kept']) if asked is not None else False
+        asked, own = getattr(_pr, 'not_as_registered_at', None), getattr(_pr, 'list_of', None)
+        # (asked of the list of THIS home; a core that cannot say is taken as "could not be read": left alone)
+        v = None if asked is None else asked(d['kept'], own(self.cm)) if own is not None else asked(d['kept'])
 
         if v is None:
             return 'whether the folder of the copy in the index is the repository this home registered it as could not be read at this moment'

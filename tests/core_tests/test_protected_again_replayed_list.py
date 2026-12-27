@@ -728,7 +728,9 @@ def routine(home, repo = 'r-team', *more):
 
 @pytest.fixture(scope = 'module')
 def twins(tmp_path_factory):
-    """Two repositories of one home that open ONE key: a copied folder that got a name and a UID of its own. The
+    """Two repositories of one home that open ONE key: a copied folder that got a name and a UID of its own - and a
+    key file written for that UID by somebody who holds the key (the key file of a copy names the repository it was
+    copied from, and opens nothing under another UID). The
     holder unprotects the first; the routine goes over the twin; then somebody who writes the first one's folder and
     holds no key removes its list and plants a file."""
     box = tmp_path_factory.mktemp('twins')
@@ -739,6 +741,7 @@ def twins(tmp_path_factory):
     text = (twin / '_cmr.yaml').read_text(encoding = 'utf-8')
     assert text.count('r-team,' + TEAM_UID) == 1
     (twin / '_cmr.yaml').write_text(text.replace('r-team,' + TEAM_UID, 'r-twin,' + TWIN_UID), encoding = 'utf-8')
+    A.the_key_file_names(home, twin, TWIN_UID)
     assert home.cx('repo', 'plug', str(twin), '-q')[0] == 0 and home.cx('--reindex', '-q')[0] == 0
     # (its list was written for the other UID: the holder says once what the folder is)
     s['twin_word'] = routine(home, 'r-twin', '--take_clear')
