@@ -24,7 +24,9 @@ cx protection status people                         # what is there: counts only
 - Every file of its artifacts becomes `<file>.fpk`, sealed with the repository key and bound to its place in the
   repository: a sealed file moved to another place does not open.
 - What stays readable: `_cmr.yaml`; of every `_cmeta` the alias, the UID, the category, the tags and the times (the
-  index finds artifacts without a key); the names of folders and files; the category definitions (`category/`).
+  index finds artifacts without a key); the names of folders and files; the category definitions (`category/`);
+  the engine's lock of a file while it is written (`<file>.lock`, which holds nothing or one short line of the
+  engine's own: no content).
   So name an artifact by something that may be read - a UID rather than a person's address.
 - The repository key is in `_cmr.protected.fpk`, sealed **for** the readers named with `--for` (one more with each
   `--for+=<key>`): a person's, a team's or a machine's key of `protection.key`. Nothing secret is needed for the
@@ -195,6 +197,76 @@ the matter. In a sealed-only repository:
 - a clear file that waits in the folder is sealed by `protect` only with `--take_clear`, after a look at `status`:
   it was not written by a holder of the key.
 
+**Several writers at once.** A sealed write changes two things: the sealed file, and the list that names it. The
+engine does both for one writer at a time, and so that a reader beside a writer reads - the file of before, or the
+new one:
+
+- **One writer at a time.** A writer - a thread of a server, another server, a command line - waits for its turn (at
+  most the engine's lock timeout: 30 s, `CMETA_LOCK_TIMEOUT`; a move between two sealed-only repositories waits so
+  for the turn of each). One that did not get it says that it wrote nothing: the write is asked again. While a
+  write runs, the file `_cmr.sealed.fpk.lock` is in the repository's folder: the engine's lock, not content - never
+  sealed, not counted by `status`, taken by the next writer when a killed one left it. While `protect` seals a
+  repository, or `unprotect` writes it back, it is that one writer: the others wait, or say that they wrote
+  nothing. A write of the engine holds the lock of its own file too (`<file>.lock`, beside the file), also while it
+  waits for its turn, and takes it away when it ends. In every protected repository such a file is the engine's
+  lock, not content - never sealed, not counted by `status` - by its name AND by what it holds: nothing; or an
+  empty first line and a note of at most 512 bytes after it (the note of its holder); or the one line that a lock
+  holds on a drive without locks of its own (`<pid> <host> <time> <system>`, or its mark `released <pid>`). For a
+  moment a lock on such a drive also uses the names `<file>.lock.take-<8 hex digits>` and
+  `<file>.lock.probe-<pid>-<thread>`. A file of such a name that holds anything else is content like any other. So
+  give no file of your own a name that ends in `.lock` (a `notes.lock` that holds one line like `12 apples 3` has
+  the shape of a lock's line): it could stay in clear, and `status` would say that nothing waits. A name of a lock
+  that cannot be opened at one moment (another program has it for itself) counts as content - the safe side: it
+  waits, and `protect` refuses until it can be looked at.
+- **The list first.** The list names the new bytes of a file and still names the bytes of before; then the file is
+  put in place; then the list names the new bytes alone. A reader takes no lock: it gets the file of before or the
+  new one, and looks up to three times before a refusal counts (three whole writes of ONE file, each between two
+  looks of one read, refuse that read once: it is asked again). Nothing is put back.
+- **A write that was cut.** Where the file could not be put in place, the list says so again at once - by what
+  lies at the file's place: where that cannot be read at that moment either (another program has the file for
+  itself), BOTH versions stay named, the file of before is read on, and a write of that very file is refused until
+  what lies there can be read. A writer that is killed half-way leaves both versions of the one file that it was
+  writing named too. The next writer of the repository - a write, a `protect` - settles it by what lies in the
+  folder THEN: both versions are a holder's own bytes, and whoever writes the folder decides by that which of the
+  two stays. `status --open` says `list_under_way` meanwhile (a meta counts twice there: its sealed whole, and its
+  line). What a killed writer leaves beside the file's place (`<file>.fpk.tmp-...`) waits there like a clear file,
+  until it is removed: in a sealed-only repository `protect` refuses while it is there.
+- **The meta of an artifact** is vouched for with the bytes that the holder's own command wrote - not with what
+  lies in the file a moment later. A file written into an artifact tells the list nothing of its meta. A meta is two
+  files - its clear part, and the sealed whole beside it - and the clear part is put first: a write that was cut
+  between the two leaves the new clear part beside the whole of before (beside none, for a new artifact). The
+  artifact then has its line of before again (a new one: no line): the clear part that lies there is vouched for by
+  nothing, `status --open` counts it (`meta_changed`; `meta_not_vouched` for a new artifact), and
+  `cx protection protect` writes it again from the sealed whole (after a writer that was KILLED: once what it left
+  beside the file's place is removed - above) - for a new artifact, its write is asked again. A `_cmeta` that lies
+  deeper inside an artifact is a file of the artifact like any other: the artifact's line is the meta of its own
+  folder. A move hands on the line that the list had for the artifact where it was: an artifact of a sealed-only
+  repository that had none gets none by a move. And a move looks at the lists of the two repositories BEFORE the
+  folder is moved, inside the writer's turn: where the list of a sealed-only one of the two is not there, does not
+  open, or cannot be read at that moment, nothing is moved, and the command says which (for a list that cannot be
+  read: "again in a moment").
+- **What cannot be read settles nothing - for a writer too.** A sealed list that is there and cannot be read at one
+  moment (another program has the file for itself, a drive that does not answer) is not "no list": a write of a
+  file, `protect` (with `--take_clear` too), `unprotect` and a move refuse then and say so, before anything is
+  written; nothing is made anew, and nothing is written back, by what was read before. A reader is told that there
+  is no list for its call, and the next look reads the file again. `status --open` says `list_unread`, and names
+  the places of a write that stays under way (`list_under_way_at`). Every writer looks at the list once, at its
+  start, inside its turn: a sealing and a writing back write the list at their end by that look, and nothing is
+  left at their end that could refuse after the files were written. What lies under the list's name and is no
+  plain file - a folder, a pipe, a link that leads to a pipe or round in a circle - is no list: it is not read,
+  and nobody waits at it.
+
+What this does not reach: a program that writes the folder without the engine, and an engine of before this, take
+no turn - beside them a line of the list can be lost, as before. And the lock is a lock of ONE folder on one system:
+two machines that each write their own copy and sync the copies meet as files do. Inside one process the sealed
+lists are read one thread at a time: while the list of one sealed-only repository is read from a slow drive, the
+readers and the writers of the others in that process wait for it. On Windows, where a file cannot be opened for
+an instant while a writer puts a new one in its place, a list that cannot be read is tried patiently (for an eighth
+of a second) by the first reader that meets it; the readers of the quarter of a second after a failed try each try
+once, without waiting. Elsewhere a read is tried once. A look that fails also drops what the process kept of that
+list: from then until the file reads again, the readers of that process are told that there is no list - they
+are not served by what was read before.
+
 ## 5. What a machine keeps by itself
 
 Somebody who can write the repository's folder - a push to its git repository, a sync - and holds no key cannot
@@ -204,7 +276,7 @@ home's own repository (never into the protected repository), keep them from chan
 | What | Written when | What it is for |
 |---|---|---|
 | a **pin**: the fingerprint of the repository key, under the repository's UID | this machine first opens the repository | a key file replaced by one of another key is refused and said; the repository stays locked |
-| a **note** of an unprotect, under the repository's folder | `unprotect` | the first `protect` of that folder on this machine after it, the same day, asks nothing (section 3); it serves once, however that `protect` ends |
+| a **note** of an unprotect, under the repository's folder | `unprotect` | the first `protect` of that folder on this machine after it, the same day, asks nothing (section 3); it serves once, however that `protect` ends - but for a `protect` that could not read the sealed list at that moment: it decides nothing, leaves the folder as it was, and puts the note back |
 | the **memory** of a sealed-only repository: its key, and its folder with the repository's UID | this machine seals it sealed-only or writes it back, on what a key vouched for or on your own word (`--sealed_only`) | for that key and in that folder `protect` ends sealed-only or does nothing - whatever `_cmr.yaml` says by then |
 
 You never write these in ordinary use, and no set-up is needed. A command asks only when the folder changed in a way
@@ -290,7 +362,8 @@ cx protection readers people --remove=my-key                 # one reader less
 `cx protection status <repository>` counts, without a key: sealed files, files that wait in clear, a clear file
 beside a sealed one, sealed Python files. With `--open` (your passphrase is asked) or `--unattended` (a key of this
 machine that needs none) it also says the sealed files that do not open and, for a sealed-only repository, what its
-sealed list does not name or names with other bytes; and whom the key file was sealed for (`sealed_for`), with
+sealed list does not name or names with other bytes, and `list_under_way` when a write is under way at that moment
+or was cut (section 4); and whom the key file was sealed for (`sealed_for`), with
 `readers changed` when the description at the head of the key file names other readers than that (section 6). It
 counts; it never prints a file's content or a key.
 

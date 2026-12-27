@@ -77,12 +77,25 @@ All notable changes to cMeta are documented here, newest first.
   a folder left out lies in a protected repository, a copy in the index that is given another UID hands the record
   over at once, as a delete does. What a machine remembers of its protected repositories is read for a lookup with
   nothing of the call set aside. Threads that work for one call through one engine object share its scope: what that
-  means for a page is said where a page with threads reads (`carry`). Where the sealed meta of an artifact of a
-  protected repository does not open for a call, which artifact its folder holds is read from the clear part of the
-  meta: a key that opens nothing makes no folder count as gone. The control word `protection_keys` is a program's: a
-  command line that spells it is refused, before a log keeps the line. `cmeta/protected.py` (new), `core.py`,
-  `cli.py`, `repos.py`, `category_api_v1.py`, `utils/files.py`, the categories `protection`, `repo`,
-  `cserver.browse` and `cserver.cref`; docs: `docs/protected-repositories.md`, `docs/using-cmeta.md`; tests:
+  means for a page is said where a page with threads reads (`carry`). Several writers of a sealed-only repository at
+  once: one writer at a time has the turn (the engine's lock of the list's file, `_cmr.sealed.fpk.lock`, among
+  threads and between processes; one that does not get it in time says that it wrote nothing), a writer reads the
+  list inside its turn, and the list comes first - it names the new bytes of a file and keeps the line of before
+  until the file is in place, so a reader meets the file of before or the new one and reads either (before, two
+  writers could write over each other's lines of the list, and a reader could meet a file that the list did not name
+  yet); a write that was cut is settled by what lies in place, at once or by the next writer; the list vouches for
+  the meta of an artifact with the bytes that the holder's own call wrote (before: with what lay in the file when
+  the list was written), a file written into an artifact no longer vouches for its meta, and a write of a meta that
+  is refused changes neither of its two files. A sealed list that is there and cannot be read at one moment is not
+  "no list" for a writer: a write of a file, a sealing, a writing back and a move refuse on it before anything is
+  written (each looks at the list once, at its start), and a move looks at the lists of the two repositories before
+  the folder is moved - a refusal leaves the folder where it was. What is no plain file under the list's name (a
+  pipe, a link that leads to one or round in a circle) is not read and not waited for, on every system. Where the sealed meta of an artifact of a protected repository does not open for a call,
+  which artifact its folder holds is read from the clear part of the meta: a key that opens nothing makes no folder
+  count as gone. The control word `protection_keys` is a program's: a command line that spells it is refused, before
+  a log keeps the line. `cmeta/protected.py` (new), `core.py`, `cli.py`, `repos.py`, `category_api_v1.py`,
+  `utils/files.py`, the categories `protection`, `repo`, `cserver.browse` and `cserver.cref`; docs:
+  `docs/protected-repositories.md`, `docs/using-cmeta.md`; tests:
   `test_protected_*.py`, `test_cserver_browse_protected*.py`.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
   The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that

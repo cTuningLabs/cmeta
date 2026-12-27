@@ -664,6 +664,100 @@ class LockFileRefused(PermissionError):
     pass
 
 
+# What the one line of a soft lock looks like (`pid host time` and, since the fourth word exists, `system`), and the
+# mark that a holder leaves in a soft lock that it could not remove. The two names that a soft lock uses beside its
+# own for a moment: the file of a waiter that takes a stale lock over, and the question whether a folder takes files.
+_LOCK_SOFT_LINE = re.compile(rb'(?:\d{1,10} \S{1,255} \d{1,12}(?:\.\d{1,9})?(?: \S{1,64})?\n|released \d{1,10}\r?\n)\Z')
+_LOCK_TAKE_NAME = re.compile(re.escape(LOCK_SUFFIX) + r'\.take-[0-9a-f]{8}\Z')
+_LOCK_PROBE_NAME = re.compile(re.escape(LOCK_SUFFIX) + r'\.probe-\d+-\d+\Z')
+
+
+def lock_file_state(
+    path: str,  # A file.
+):
+    """
+        What lies under a name that this module gives to a lock: 'lock' - a lock file of this module, by its name
+        AND by what it holds; 'content' - another name, no plain file, or a file that was read and holds what no
+        lock holds; 'gone' - nothing is there (a lock file that its holder took away since the name was seen);
+        'busy' - a file is there and cannot be opened at this moment (Windows: a lock file in the moment in which
+        its holder removes it - or content that another program has for itself).
+
+        The names: `<x>.lock`, and for a moment each `<x>.lock.take-<8 hex>` (a waiter takes a stale soft lock
+        over) and `<x>.lock.probe-<pid>-<thread>` (the question whether a folder takes files).
+        What a lock holds: nothing; the note of its holder (`write_note`: a first byte that stays free - a line
+        feed -, then at most LOCK_NOTE_MAX bytes, with or without a line feed after them); the one line of a soft
+        lock (`pid host time system`) or its mark `released <pid>` (with the line end of either system: a module
+        of before wrote the mark as text); or it is held at this moment and cannot be read (Windows locks the
+        first byte of a held lock). A take file holds nothing or the line of a soft lock, a probe nothing. A file
+        of such a name that holds anything else is somebody's content - also one of more than LOCK_SOFT_READ_MAX
+        bytes, which is not read at all. 'busy' is also the answer where the folder above the name cannot be
+        looked into, and where a take or a probe file is there and cannot be read. Reads at most
+        LOCK_SOFT_READ_MAX + 1 bytes.
+
+        Args:
+            path: A file.
+
+        Returns:
+            str: 'lock', 'content', 'gone' or 'busy'.
+    """
+    name = str(path)
+    if name.endswith(LOCK_SUFFIX):
+        kind = 'lock'
+    elif LOCK_SUFFIX + '.' not in name:
+        return 'content'
+    elif _LOCK_TAKE_NAME.search(name):
+        kind = 'take'
+    elif _LOCK_PROBE_NAME.search(name):
+        kind = 'probe'
+    else:
+        return 'content'
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return 'gone'
+    except OSError:
+        return 'busy'
+    if not stat.S_ISREG(st.st_mode) or st.st_size > LOCK_SOFT_READ_MAX:
+        return 'content'
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+    except (FileNotFoundError, NotADirectoryError):
+        return 'gone'
+    except OSError:
+        return 'busy'
+    try:
+        try:
+            data = os.read(fd, LOCK_SOFT_READ_MAX + 1)
+        except OSError:
+            return 'lock' if kind == 'lock' else 'busy'   # held: its first byte is locked (Windows)
+    finally:
+        os.close(fd)
+    if not data:
+        return 'lock'
+    if kind == 'probe':
+        return 'content'
+    if data[:1] == b'\n':
+        note = data[1:-1] if len(data) > 1 and data.endswith(b'\n') else data[1:]            # the note of its holder
+        return 'lock' if kind == 'lock' and len(note) <= LOCK_NOTE_MAX else 'content'
+    return 'lock' if _LOCK_SOFT_LINE.match(data) is not None else 'content'
+
+
+def is_lock_file(
+    path: str,  # A file.
+):
+    """
+        Whether the file at `path` is a lock file of this module, by its name and by what it holds
+        (lock_file_state says 'lock'). False for anything else, and where nothing is there.
+
+        Args:
+            path: A file.
+
+        Returns:
+            bool: True for a lock file of this module.
+    """
+    return lock_file_state(path) == 'lock'
+
+
 class PathLock:
     """
         An exclusive lock on a path for processes and threads, through the sidecar file `<path>.lock`
@@ -1445,8 +1539,8 @@ class PathLock:
                     break
 
             try:
-                with open(self.lock_file, 'w') as f:
-                    f.write(f"released {os.getpid()}\n")
+                with open(self.lock_file, 'wb') as f:    # (bytes: one line feed on every system)
+                    f.write(b'released %d\n' % os.getpid())
             except OSError:
                 pass
             self.logger.warning(f"utils.files.PathLock - the soft lock file {self.lock_file} could not be removed and was marked released")

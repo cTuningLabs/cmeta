@@ -3231,52 +3231,86 @@ class Category(InitCategory):
                 print (command2.capitalize() + f" {path} -> {path_to_target_artifact} ...")
 
             if not os.path.isdir(path_to_target_artifact):
-                # The folders above the target that are made here, removed again when nothing is moved
-                made = []
-                parent = os.path.dirname(path_to_target_artifact)
-                while parent and not os.path.isdir(parent) and os.path.dirname(parent) != parent:
-                    made.append(parent)
-                    parent = os.path.dirname(parent)
-                if made:
-                    os.makedirs(made[0], exist_ok=True)
-
-                if copy:
-                    # A copy follows the links inside the folder, as before - but not out of the repository: what
-                    # lies elsewhere would become plain files of the copy. Such links are left out of it, and said
-                    links_left = []
-
-                    try:
-                        shutil.copytree(path, path_to_target_artifact, copy_function=shutil.copy2, ignore_dangling_symlinks=False,
-                                        ignore=utils.files.ignore_links_out(self._wall_of(artifact, walls), links_left))
-                        r = {'return':0}
-                    except Exception as e:
-                        r = {'return':1, 'error': f'error {command2} artifact {path} to {path_to_target_artifact} - {e}'}
-
-                    if len(links_left) > 0:
-                        links_left_out.extend(links_left)
-                        utils.common.console_line(f'{len(links_left)} entr{"y" if len(links_left) == 1 else "ies"} of "{path}" not copied - '
-                                                  f'a link is not followed out of the repository it is in (the first: "{links_left[0]}")',
-                                                  'warning', logger=self.logger, con=con)
-                else:
-                    # Renamed or copied whole, never half; a folder in use is refused on Windows by the system
-                    r = utils.files.move_folder(path, path_to_target_artifact)
-                    if r['return'] == 0 and r.get('warning') and con:
-                        print('cMeta warning: ' + r['warning'])
-
-                if r['return']>0:
-                    for folder in made:
+                # (a protected repository: the writers' turns of the sealed-only repositories of the two are taken, and
+                # their sealed lists read, BEFORE the folder is moved - where a list cannot be gone by at this moment,
+                # nothing is moved. The turns are held until the files were sealed again for where they are now)
+                import contextlib as _contextlib
+                turns_of_move = _contextlib.ExitStack()
+                try:
+                    if _pr.rows():
                         try:
-                            os.rmdir(folder)
-                        except OSError:
-                            break
-                    return {'return':1, 'error': r['error'], 'in_use': bool(r.get('in_use'))}
+                            why_not = turns_of_move.enter_context(_pr.move_turns(path, path_to_target_artifact))
+                        except (ValueError, OSError) as e:
+                            why_not = str(e)
+                        if why_not:
+                            return {'return':1, 'error':f'{command2} an artifact: "{path}" is where it was, nothing of it was moved or copied - {why_not}'}
 
-                # (a protected repository: the sealed files that came along are sealed again for where they are now)
-                if _pr.rows():
-                    try:
-                        _pr.moved(path, path_to_target_artifact, copy=copy)
-                    except (ValueError, OSError) as e:
-                        return {'return':1, 'error':f'{command2} an artifact: its sealed files were not sealed again for "{path_to_target_artifact}" - {e}'}
+                    # The folders above the target that are made here, removed again when nothing is moved
+                    made = []
+                    parent = os.path.dirname(path_to_target_artifact)
+                    while parent and not os.path.isdir(parent) and os.path.dirname(parent) != parent:
+                        made.append(parent)
+                        parent = os.path.dirname(parent)
+                    if made:
+                        os.makedirs(made[0], exist_ok=True)
+
+                    if copy:
+                        # A copy follows the links inside the folder, as before - but not out of the repository: what
+                        # lies elsewhere would become plain files of the copy. Such links are left out of it, and said
+                        links_left = []
+
+                        try:
+                            shutil.copytree(path, path_to_target_artifact, copy_function=shutil.copy2, ignore_dangling_symlinks=False,
+                                            ignore=utils.files.ignore_links_out(self._wall_of(artifact, walls), links_left))
+                            r = {'return':0}
+                        except Exception as e:
+                            r = {'return':1, 'error': f'error {command2} artifact {path} to {path_to_target_artifact} - {e}'}
+
+                        if len(links_left) > 0:
+                            links_left_out.extend(links_left)
+                            utils.common.console_line(f'{len(links_left)} entr{"y" if len(links_left) == 1 else "ies"} of "{path}" not copied - '
+                                                      f'a link is not followed out of the repository it is in (the first: "{links_left[0]}")',
+                                                      'warning', logger=self.logger, con=con)
+                    else:
+                        # Renamed or copied whole, never half; a folder in use is refused on Windows by the system
+                        r = utils.files.move_folder(path, path_to_target_artifact)
+                        if r['return'] == 0 and r.get('warning') and con:
+                            print('cMeta warning: ' + r['warning'])
+
+                    if r['return']>0:
+                        for folder in made:
+                            try:
+                                os.rmdir(folder)
+                            except OSError:
+                                break
+                        return {'return':1, 'error': r['error'], 'in_use': bool(r.get('in_use'))}
+
+                    # (a protected repository: the sealed files that came along are sealed again for where they are now)
+                    if _pr.rows():
+                        try:
+                            _pr.moved(path, path_to_target_artifact, copy=copy)
+                        except (ValueError, OSError) as e:
+                            if getattr(e, 'nothing_sealed_again', False):
+                                # (refused before a file was sealed again: the folder goes back where it was - a
+                                # copy is removed -, so that nothing of it was moved or copied)
+                                if copy:
+                                    shutil.rmtree(path_to_target_artifact, ignore_errors=True)
+                                    back = not os.path.exists(path_to_target_artifact)
+                                else:
+                                    back = utils.files.move_folder(path_to_target_artifact, path)['return'] == 0
+
+                                if back:
+                                    for folder in made:
+                                        try:
+                                            os.rmdir(folder)
+                                        except OSError:
+                                            break
+
+                                    return {'return':1, 'error':f'{command2} an artifact: "{path}" is where it was, nothing of it was moved or copied - {e}'}
+
+                            return {'return':1, 'error':f'{command2} an artifact: its sealed files were not sealed again for "{path_to_target_artifact}" - {e}'}
+                finally:
+                    turns_of_move.close()
 
             # Update meta if update_uid
             if update_uid:

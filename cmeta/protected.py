@@ -107,6 +107,39 @@ folder whose key this machine has not pinned (a plain repository that was never 
 its holder unplugs and plugs again, or gives its new name (--take_identity), after such a copy came - the
 registration then says what the file says.
 
+SEVERAL WRITERS AT ONCE (a sealed-only repository: a sealed write changes a sealed file AND the list that names it).
+ONE WRITER AT A TIME: a writer takes its turn (turn) - among the threads of a process, and between processes by the
+engine's own lock of the list's file (its file `_cmr.sealed.fpk.lock` is in the repository's folder while a write
+runs; no content: never sealed, never a file that waits) - and reads the list inside its turn, from the file: two
+writers never write over each other's lines. A write of the engine waits for its turn with the lock of its own file
+taken (utils.files: `<file>.lock`, beside the file): that file is the engine's lock too - no content (plan,
+utils.files.is_lock_file). One that waited the engine's lock timeout in vain has done nothing, and says so. A whole repository sealed or written back holds ONE turn from its look at `_cmr.yaml` to its last write of
+the list (_one_writer); a move holds the turn of both repositories. A write that comes behind a writing back writes
+nothing: its list says "written back in clear", or the folder is no longer the sealed-only repository that the write
+began in (_still). THE LIST FIRST (_put_listed): the list names the new bytes at the file's place and keeps what it
+named there before (`was`); then the file is put in place; then the list is written without `was`. A reader takes
+no turn and creates nothing: it meets the file of before or the new one, the list names both meanwhile
+(_names_bytes), and before it refuses it looks again - at the file, and at the list (read from its file where this
+process kept it less than YOUNG seconds after it was written: another list may lie under the same stamp and size).
+Nothing is ever put back. A write that did not come whole is settled by what lies in place (_settled) - where that
+can be READ: a file that is there and cannot be read at that moment settles nothing, and both versions stay named -:
+at once where the file could not be put there; else - a writer that was KILLED between its two writes of the list - by the
+next writer of the repository that has its turn, and until then the bytes of before stay named beside the new ones
+for that one file (status: under_way). THE LIST VOUCHES FOR A META WITH THE BYTES THAT A HOLDER'S CALL WROTE
+(write_meta; a sealing that writes a clear part) - never with what lies in the file a moment later; a file written
+into an artifact's folder tells the list nothing of the artifact; a move carries the line that vouched for the
+artifact where it was. A META IS TWO FILES, the clear part put first: where its write was cut between the two - the
+new clear part lies beside the whole of before, or beside none - the settling gives the artifact its line of before
+back (a new artifact: none): the clear part that lies there is vouched for by nothing, status says so, and a sealing
+writes it again from the whole - what such a write left before there were turns. The holder's own word stays what it
+was: a first sealing, and a sealing with take_clear, take the clear part of every meta that they did not write
+themselves as it lies there then. NOT covered: a writer of an
+engine of before this, or a program that writes the folder without the engine, takes no turn - beside it lines are
+lost as before; the turn holds where the writers see ONE folder on one system (a sync carries no lock, a network
+file system carries it or not); what a killed writer leaves beside a place (`<file>.fpk.tmp-<8 hex>`) waits there
+as a clear file does, until it is removed; the files of a move that stops half-way are not named by the list
+(status says them), as before.
+
 DATED RECORDS (ck): `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml` inside ANY artifact, sealed or not. entries() lists
 them, records() reads them as of a date (the newest record of each name not later than it). THE DATE OF A RUN:
 `as_at` of a request holds for that call and every call it makes (nested calls that name no date get it); as_at()
@@ -123,8 +156,10 @@ import base64
 import builtins
 import datetime
 import calendar
+import contextlib
 import errno
 import fnmatch
+import functools
 import glob as _glob
 import hashlib
 import importlib.util
@@ -142,6 +177,7 @@ KEY_FILE = '_cmr.protected.fpk'
 LIST_FILE = '_cmr.sealed.fpk'                           # a sealed-only repository's list of its sealed files
 LIST_PLACE = '_cmr.sealed'
 LIST_FORMAT = 'cmeta-sealed-list-1'
+LIST_LOCK = LIST_FILE + '.lock'                         # the engine's own lock of the list's file (utils.files: <path>.lock): there while one writer has its turn
 HIDDEN_FILES = frozenset([KEY_FILE, LIST_FILE])
 WORD = 'protection_keys'
 NOT_ON_A_COMMAND_LINE = ('a key is not a word of a command line - it would stay in the history of the shell and show in the list of processes: '
@@ -160,6 +196,8 @@ READER_KIND = re.compile(r'^[a-z][a-z0-9._-]{0,31}\Z')                  # the ki
 UID = re.compile(r'^[0-9a-f]{16}\Z')                    # a repository's UID as cMeta makes one: what a pin is kept under (16 hex digits and nothing after them - no line feed either)
 CACHE_LIMIT = 256 * 1000 * 1000                         # bytes of opened content kept in a process (memory only)
 REFRESH = 2.0                                           # seconds a look at the registered repositories is kept
+LOOKS = 3                                               # how often a reader looks at a sealed file and at the list before a refusal counts
+YOUNG = 2.0                                             # seconds: a list that was kept this soon after its file was written is read again before it refuses
 
 _tls = threading.local()
 
@@ -876,18 +914,23 @@ def _opened(row, plain_path, key):
     the sealed file's identity and the key's fingerprint; served again only to a call that holds that key."""
     global _cache_bytes
     sealed = plain_path + SUFFIX
-    st = os.stat(sealed)
-    ck = (_norm(sealed), st.st_mtime_ns, st.st_size, fingerprint(key))
-    hit = _cache.get(ck)
-    if hit is not None:
-        return hit
-    with builtins.open(sealed, 'rb') as h:
-        blob = h.read()
-    if strict(row):
-        L = sealed_list(row, key)
-        if not L or L['files'].get(place_of(row, plain_path)) != hashlib.sha256(blob).hexdigest():
-            raise PermissionError('%s is not the sealed file the sealed list of its repository names (put back from '
-                                  'before, or written without naming it)' % plain_path)
+    look = None
+    for n in range(LOOKS):
+        st = os.stat(sealed)
+        ck = (_norm(sealed), st.st_mtime_ns, st.st_size, fingerprint(key))
+        hit = _cache.get(ck)
+        if hit is not None:
+            return hit
+        blob = _read(sealed)
+        if not strict(row) or _names_bytes(sealed_list(row, key, look), place_of(row, plain_path), hashlib.sha256(blob).hexdigest()):
+            break
+        # (before a refusal counts, the file and the list are looked at again: a holder's write may have gone by
+        # between the look at the one and the look at the other; and a list that this process kept YOUNG is read
+        # from its file)
+        look = 'again'
+    else:
+        raise PermissionError('%s is not the sealed file the sealed list of its repository names (put back from '
+                              'before, or written without naming it)' % plain_path)
     try:
         data = P().unseal(blob, key, place = place_of(row, plain_path), sodium = sodium())
     except P().Refused as e:
@@ -972,19 +1015,48 @@ def _readable(row, path):
     return parts[0] in CODE_FOLDERS or parts[0].startswith('.') or parts[-1] in NEVER_SEALED
 
 
+class _NoPlainFile(OSError):
+    pass
+
+
 def _read(path, patient = True):
-    """The bytes of a file. On Windows a file that is there cannot be opened for an instant while a writer puts a
-    new one in its place: tried again for a moment (an eighth of a second in all) before the refusal counts - with
-    patient = False it is tried once."""
-    delay = 0.001
-    while patient and sys.platform == 'win32' and delay < 0.1:
+    """The bytes of a file - of a PLAIN file alone: on every system the file is read from ONE handle that was looked
+    at itself, and what was OPENED is a plain file. (Somebody who writes the folder can put a pipe under a name
+    between a look at the name and the open - on Windows a link that leads to a pipe of the system; a link is
+    followed, as a look at the name follows it: the open does not wait for it, and the read is not begun -
+    _NoPlainFile, an OSError: the file cannot be read.) On Windows a file that is there cannot be opened for an
+    instant while a writer puts a new one in its place: tried again for a moment (an eighth of a second in all)
+    before the refusal counts - with patient = False it is tried once. Elsewhere `patient` means nothing: a read is
+    tried once."""
+    if sys.platform != 'win32':
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOCTTY', 0) | getattr(os, 'O_CLOEXEC', 0))
         try:
-            with builtins.open(path, 'rb') as h:
-                return h.read()
+            if not _stat.S_ISREG(os.fstat(fd).st_mode):
+                raise _NoPlainFile(errno.EINVAL, 'no plain file', path)
+            parts = []
+            while True:
+                part = os.read(fd, 1 << 20)
+                if not part:
+                    return b''.join(parts)
+                parts.append(part)
+        finally:
+            os.close(fd)
+    delay = 0.001
+    while patient and delay < 0.1:
+        try:
+            return _read_plain(path)
         except PermissionError:
             time.sleep(delay)
             delay *= 2
+    return _read_plain(path)
+
+
+def _read_plain(path):
+    """_read() on Windows, one try: the bytes of the file that was OPENED, where that is a plain file (a link can lie
+    in a folder there and lead to a pipe of the system: its open does not wait, a read of it would)."""
     with builtins.open(path, 'rb') as h:
+        if not _stat.S_ISREG(os.fstat(h.fileno()).st_mode):
+            raise _NoPlainFile(errno.EINVAL, 'no plain file', path)
         return h.read()
 
 
@@ -993,36 +1065,200 @@ def _hash_file(path):
         return hashlib.sha256(h.read()).hexdigest()
 
 
-_lists = {}
-_list_lock = threading.RLock()                          # taken again by sealed_list() inside a write that holds it
+NOT_READ = object()                                     # in the place of a hash: a file is there and cannot be read at this moment
+_lists = {}                                             # (the list's file, its stamp, its size, the key's fingerprint) -> (the list or False, whether it was kept YOUNG)
+_list_lock = threading.RLock()                          # the small dicts of this block are read and written inside it
 _serials = {}
+_turns = {}                                             # the folder of a repository -> [the turn among this process's threads, how deep it is taken, the engine's lock of the list's file]
 
 
-def sealed_list(row, key):
+def _after_fork_in_child():
+    """A forked child starts with locks of its own: a thread of the parent may have held one at that moment, and a
+    turn that the parent has is not the child's."""
+    global _list_lock
+    _list_lock = threading.RLock()
+    _turns.clear()
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child = _after_fork_in_child)
+
+
+@contextlib.contextmanager
+def turn(root):
+    """ONE WRITER of a sealed-only repository at a time - its TURN: among the threads of this process, and between
+    processes by the engine's own lock of the list's file (utils.files: `_cmr.sealed.fpk.lock` in the repository's
+    folder - there while the turn is held and removed with it; one that a killed writer left is taken by the next).
+    Whoever changes the list reads it INSIDE the turn, from its file (_list_to_write): two writers never write over
+    each other's lines. Taken again by the thread that has it, it counts. A writer that waited the engine's lock
+    timeout for another one - ONE wait, for the threads and then for the processes: what the first took is not
+    waited again - raises TimeoutError before it has done anything. Something under the name of the lock
+    that is no plain file (a folder, a link - somebody put it there) refuses at once. A reader takes no turn and
+    creates nothing."""
+    from .utils import files as _files
+    with _list_lock:
+        t = _turns.setdefault(_norm(root), [threading.RLock(), 0, None])
+    wait, since = float(_files.lock_timeout()), time.monotonic()
+    if not t[0].acquire(timeout = min(wait, threading.TIMEOUT_MAX)):
+        raise TimeoutError("another thread of this process is still writing the protected repository at '%s': nothing "
+                           "of this write was done - try again" % root)
+    try:
+        if t[1] == 0:
+            p, lock = os.path.join(root, LIST_FILE), os.path.join(root, LIST_LOCK)
+            try:
+                plain = _stat.S_ISREG(os.lstat(lock).st_mode)      # (ONE look at what is under the name - itself, not what a link leads to)
+            except FileNotFoundError:
+                plain = True
+            if not plain:
+                raise Refused("'%s' is no plain file (a folder, or a link) under the name of the lock of this "
+                              "repository's sealed list: no writer gets a turn while it is there, and nothing is "
+                              "written - somebody put it there: remove it" % lock)
+            try:
+                t[2] = _files._acquire_lock(p, timeout = max(wait - (time.monotonic() - since), 0.0),
+                                            what = "the write into the protected repository at '%s'" % root)
+            except TimeoutError as e:
+                raise TimeoutError('%s - another writer has the turn of this repository (the lock of its sealed list): '
+                                   'nothing of this write was done - try again' % e) from None
+        t[1] += 1
+        try:
+            yield
+        finally:
+            t[1] -= 1
+            if t[1] == 0:
+                lock, t[2] = t[2], None
+                _files._release_lock(os.path.join(root, LIST_FILE), lock)
+    finally:
+        t[0].release()
+
+
+def _one_writer(fn):
+    """fn(root, ..., row) - a whole repository sealed, written back or listed anew - is one writer among the others.
+    The ONE look at the folder's _cmr.yaml is taken here and handed to fn (`row`): where it says a sealed-only
+    repository, fn runs inside ONE turn (turn), to its last write of the list."""
+    @functools.wraps(fn)
+    def held(root, *args, **kwargs):
+        row = _row_at(root)
+        if row is None or not strict(row):
+            return fn(root, *args, row = row, **kwargs)
+        with turn(root):
+            return fn(root, *args, row = row, **kwargs)
+    return held
+
+
+LIST_UNREAD = ("the sealed list of this sealed-only repository ('%s') cannot be read at this moment - "
+               "another program has the file for itself, or the drive does not answer. What cannot be read settles "
+               "nothing: nothing is written - again in a moment")
+MOVE_NO_LIST = 'the sealed list of the sealed-only repository %s is not there or does not open'
+UNREAD_MOMENT = 0.25                                    # seconds for which "cannot be read" is kept: a reader of that moment tries once, without patience
+_unread = {}                                            # the list's file -> when a read of it failed (the monotonic clock)
+
+
+def list_look(row, key, look = None):
+    """sealed_list() with WHY there is no list: (the list, 'ok'), or (None, why) - 'key': the call holds no key;
+    'gone': no file; 'kind': no plain file lies under its name; 'closed': it does not open with the key, is no list
+    of this repository, or is older than one that this process saw; 'unread': the file - or its name: nothing says
+    then whether a file is there - CANNOT BE READ AT THIS MOMENT. A reader needs no more than "no list for this
+    call". A WRITER does: 'unread' settles nothing - it is not "not there" -, and every writer refuses on it before
+    it writes anything (list_for_writer): each looks at the list ONCE inside its turn, at its start, and writes the
+    list at its end by that look."""
+    return _look_at_list(row, key, look)
+
+
+def list_for_writer(row, key):
+    """Inside a writer's turn: (the list as its FILE holds it now - never as this process kept it -, why there is
+    none: list_look). A file that is there and cannot be read at this moment REFUSES the writer here: a writer that
+    went on would make the list anew, begin its serial again, write by a list of before, or hand on no line. That
+    refusal carries `list_unread` (an attribute of the exception): a command that did something for this writer
+    before - `protect` puts a block back - undoes it, and the same command a moment later does its work."""
+    L, why = _look_at_list(row, key, 'file')
+    if why == 'unread':
+        e = Refused(LIST_UNREAD % os.path.join(row['root'], LIST_FILE))
+        e.list_unread = True                            # (nothing was decided by the list, and this writer wrote nothing)
+        raise e
+    return L, why
+
+
+def sealed_list(row, key, look = None):
     """The sealed list of a sealed-only repository opened with its key: {'format', 'repo', 'serial', 'made', 'files':
     {place: sha256 of the sealed bytes}, 'artifacts': {UID: {'meta': place of its _cmeta, 'sha256': of its bytes}}} -
-    None when it is not there, does not open, or is older than one this process saw (then nothing of the repository
-    counts). Kept per its stat and the key."""
+    and, while a holder's write is under way (or after one that was cut), 'was': what the list named before that
+    write (_was). None when the call holds no key, when it is not there, is no plain file, does not open, or is older
+    than one this process saw (then nothing of the repository counts) - and where its file cannot be read at this
+    moment, which is not kept as a list: the next look reads the file again (for a quarter of a second -
+    UNREAD_MOMENT - a reader's look tries once, without patience). None has these six meanings, and a caller that
+    WRITES must tell the last from the others: list_look says which, list_for_writer refuses on it.
+    Kept per its stat and the key. `look`: None - as this process kept it; 'again' - read
+    from the file where the kept one was kept YOUNG (its file was written less than YOUNG seconds before: another
+    list may have followed it under the same stamp and size), which is what a reader asks before it refuses;
+    'file' - read from the file whatever is kept, which is what a writer asks inside its turn."""
+    return _look_at_list(row, key, look)[0]
+
+
+def _unread_now(name, look):
+    """Whether a read of the list's file `name` failed less than UNREAD_MOMENT ago - for a reader, whose try is then
+    made once, without patience: a writer inside its turn ('file') is always patient."""
+    if look == 'file':
+        return False
+    t = _unread.get(name)
+    return t is not None and 0 <= time.monotonic() - t < UNREAD_MOMENT
+
+
+def _look_at_list(row, key, look):
+    """list_look(): the one place that looks at the list's file to OPEN it (list_mark reads the same file, through
+    the same _read, for its hash alone)."""
     if not key:
-        return None
+        return None, 'key'
     p = os.path.join(row['root'], LIST_FILE)
     try:
         st = os.stat(p)
-    except OSError:
-        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None, 'gone'
+    except OSError as e:
+        if e.errno == errno.ELOOP or getattr(e, 'winerror', None) == 1921:
+            return None, 'kind'                          # (a link that leads round in a circle is no plain file, and a moment later it is none either)
+        return None, 'unread'                            # (the name cannot be looked at, at this moment: that settles nothing)
+    if not _stat.S_ISREG(st.st_mode):
+        return None, 'kind'                              # (a folder, a pipe ... under the list's name is no list: never opened)
     ck = (_norm(p), st.st_mtime_ns, st.st_size, fingerprint(key))
     hit = _lists.get(ck)
-    if hit is not None:
-        return hit or None
-    try:
-        with builtins.open(p, 'rb') as h:
-            d = json.loads(P().unseal(h.read(), key, place = LIST_PLACE, sodium = sodium()).decode('utf-8'))
-        if not isinstance(d, dict) or d.get('format') != LIST_FORMAT or str(d.get('repo') or '').lower() != row['uid'] \
-                or not isinstance(d.get('files'), dict) or not isinstance(d.get('artifacts'), dict):
-            d = False
-    except Exception:
-        d = False
+    if hit is not None and look != 'file' and not (look == 'again' and hit[1]):
+        return (hit[0] or None), ('ok' if hit[0] else 'closed')
+    opens, S = P(), sodium()
     with _list_lock:
+        # (the file is READ and its serial WEIGHED in one step among the threads of this process: a list read outside
+        # it can be older than the one that another thread reads, or writes, a moment later - and would count as put
+        # back. A thread that waited here for another one's read takes that read: one read of the file serves them
+        # all - but not one that asked to see the file ('again': the read that it would take may have been made
+        # before it asked; 'file': a writer inside its turn goes by the file alone)
+        read = _lists.get(ck)
+        if read is not None and read is not hit and look is None:
+            return (read[0] or None), ('ok' if read[0] else 'closed')
+        # (a read of this file failed a moment ago: the readers of that moment each try ONCE - a patient try lasts an
+        # eighth of a second inside this small lock, and the writers of every other repository of the process would
+        # wait behind each of them. A file that can be read again is read at once)
+        patient = not _unread_now(ck[0], look)
+        try:
+            raw = _read(p, patient)
+        except _NoPlainFile:
+            return None, 'kind'
+        except OSError:
+            # (the file is there and cannot be read at this moment - another program has it for itself -, or it went
+            # away: that settles nothing. Nothing is kept under its stamp as a list, and what WAS kept under it is
+            # dropped - it was not weighed against the file as it is now: the next look reads the file again)
+            _lists.pop(ck, None)
+            if len(_unread) > 256:
+                _unread.clear()
+            _unread[ck[0]] = time.monotonic()
+            return None, 'unread'
+        _unread.pop(ck[0], None)
+        try:
+            d = json.loads(opens.unseal(raw, key, place = LIST_PLACE, sodium = S).decode('utf-8'))
+            if not isinstance(d, dict) or d.get('format') != LIST_FORMAT or str(d.get('repo') or '').lower() != row['uid'] \
+                    or not isinstance(d.get('files'), dict) or not isinstance(d.get('artifacts'), dict):
+                d = False
+        except Exception:
+            d = False
+        young = abs(time.time() - st.st_mtime) < YOUNG
         if d:
             # a list from before (put back) is refused: the serial only grows in a process
             n = int(d.get('serial') or 0)
@@ -1032,13 +1268,41 @@ def sealed_list(row, key):
                 _serials[row['uid']] = n
         if len(_lists) > 256:
             _lists.clear()
-        _lists[ck] = d
-    return d or None
+        _lists[ck] = (d, young)
+    return (d or None), ('ok' if d else 'closed')
+
+
+def _was(L):
+    """What a list keeps of a write that is under way, or that was cut: ({place: the hash that the list named there
+    before that write - None: a new file}, {UID: the artifact's line before it - None: a new artifact})."""
+    w = L.get('was') if isinstance(L, dict) else None
+    if not isinstance(w, dict):
+        return {}, {}
+    f, a = w.get('files'), w.get('artifacts')
+    return (f if isinstance(f, dict) else {}), (a if isinstance(a, dict) else {})
+
+
+def _names_bytes(L, place, digest):
+    """Whether the list names these sealed bytes (their sha256) at this place: as the line of the place says - or,
+    while a holder's write of that very file is under way, as the line said before it. Both are bytes that a
+    holder's call made; nothing else is named."""
+    if not L:
+        return False
+    if L['files'].get(place) == digest:
+        return True
+    old = _was(L)[0].get(place)
+    return old is not None and old == digest
 
 
 def _listed(row, key, path):
+    """Whether the list names a sealed file at the place of `path`. Before "not named" counts, the list is looked at
+    again (sealed_list, 'again'): a holder's write may have gone by since this process kept it."""
+    place = place_of(row, path)
     L = sealed_list(row, key)
-    return bool(L) and place_of(row, path) in L['files']
+    if L and place in L['files']:
+        return True
+    L = sealed_list(row, key, 'again')
+    return bool(L) and place in L['files']
 
 
 def _view(row, key, path):
@@ -1087,12 +1351,17 @@ def _meta_of(folder):
                 m = yaml.safe_load(text)
         except Exception:
             return p, None
-        if not isinstance(m, dict):
-            return p, None
-        art = str(m.get('artifact') or '')
-        uid = (art.rpartition(',')[2] if ',' in art else str(m.get('uid') or art)).strip().lower()
-        return p, uid if re.match(r'^[0-9a-f]{16}$', uid) else None
+        return p, _uid_in(m)
     return None, None
+
+
+def _uid_in(meta):
+    """The UID that a meta names (its line `artifact:`), or None."""
+    if not isinstance(meta, dict):
+        return None
+    art = str(meta.get('artifact') or '')
+    uid = (art.rpartition(',')[2] if ',' in art else str(meta.get('uid') or art)).strip().lower()
+    return uid if re.match(r'^[0-9a-f]{16}$', uid) else None
 
 
 def _write_list(row, key, L):
@@ -1115,23 +1384,141 @@ def _write_list(row, key, L):
         if made:
             _drop(tmp)                                  # (not left behind: it would count as a clear file that waits)
         raise
+    with _list_lock:
+        # (what this process kept of the list is forgotten: another list may lie under the same stamp and size)
+        for ck in [c for c in _lists if c[0] == _norm(p)]:
+            del _lists[ck]
+        _serials[row['uid']] = max(_serials.get(row['uid'], 0), L['serial'])
     return L
 
 
-def write_sealed_list(root, key, asked = None):
+def _still(row):
+    """Inside a writer's turn: the folder is looked at again - the writer before this one may have written the
+    repository back in clear. Refused where its _cmr.yaml no longer says the sealed-only repository that the write
+    began in: nothing is sealed into a repository that is no longer one."""
+    now = _row_at(row['root'])
+    if now is None or now['uid'] != row['uid'] or not strict(now):
+        raise Refused("'%s' is not the sealed-only repository that it was when this write began (its _cmr.yaml says "
+                      "otherwise by now, or cannot be read: written back in clear, or changed, while the write waited "
+                      "for its turn): nothing written" % row['root'])
+
+
+def _settled(row, L):
+    """A list without what it kept of a write that did not finish (`was`: a writer that was killed between its two
+    writes of the list, or whose file could not be put in place) - a copy that the caller may change. For each line
+    of such a write, what lies at its place decides: the bytes that the writer meant - its line stands; the bytes of
+    before (or, for a new file, nothing) - the line of before comes back; anything else - the line stands as the
+    writer wrote it, and status says that other bytes lie there. Both hashes are a holder's own. THE LINE OF AN
+    ARTIFACT stands only where the sealed whole of its meta came too: a meta is two files, the clear part is put
+    first, and a write that was cut between the two leaves the new clear part beside the whole of before. The line of
+    before comes back then (for a new artifact: no line) - the clear part in place is vouched for by nothing, status
+    says so, and a sealing writes it again from the whole: what a cut write of a meta left before there were turns.
+    A META IS SETTLED WHOLE: where its clear part or its sealed whole cannot be read at this moment, the artifact's
+    line AND the line of its sealed whole stay under way together - a whole that was settled alone would read, at
+    the next settling, as "the whole came".
+    WHAT CANNOT BE READ SETTLES NOTHING: only a place where NOTHING lies counts as empty. Where a file is there and
+    cannot be read at this moment (another program has it for itself), the line stays as the writer wrote it AND
+    the list keeps what it kept of it (`was`, in the copy that is returned): both versions stay named, the file of
+    before is read on, and the next writer that has the turn asks again. A place that never reads keeps its lines
+    under way for as long as that lasts: status names such places (`under_way_at` of its list)."""
+    files, arts = _was(L)
+    meant = L['files']                                   # (the lines as the cut write named them)
+    L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
+    L.pop('was', None)
+    left = {'files': {}, 'artifacts': {}}                # what stays under way: a file of it cannot be read at this moment
+    asked = {}
+
+    def lies(place, suffix = ''):
+        # (the hash of what lies at a place - None: nothing lies there; NOT_READ: a file is there and cannot be read.
+        # Asked once per settling: every line weighs the same answer)
+        p = os.path.join(row['root'], *str(place).split('/')) + suffix
+        if p not in asked:
+            try:
+                asked[p] = hashlib.sha256(_read(p)).hexdigest()
+            except (FileNotFoundError, NotADirectoryError):
+                asked[p] = None
+            except OSError:
+                asked[p] = NOT_READ
+        return asked[p]
+
+    def whole_of(line):
+        # (the place of the sealed whole beside the clear part that a line names)
+        return str(line.get('meta') or '').rpartition('/')[0] + '/' + META_SEALED
+
+    waits, held = set(), set()                           # the artifacts that stay under way, and the places of their sealed wholes
+    for uid, old in arts.items():
+        lines = [x for x in (L['artifacts'].get(uid), old) if isinstance(x, dict)]
+        if any(lies(str(x.get('meta') or ''), '') is NOT_READ or lies(whole_of(x), SUFFIX) is NOT_READ for x in lines):
+            waits.add(uid)
+            held.update(whole_of(x) for x in lines)
+
+    for place, old in files.items():
+        now = lies(place, SUFFIX)
+        if now is NOT_READ or place in held:
+            left['files'][place] = old
+            continue
+        if now is not None and now == L['files'].get(place):
+            continue
+        if now == old:
+            if old is None:
+                L['files'].pop(place, None)
+            else:
+                L['files'][place] = old
+    def whole_came(line):
+        # (the sealed whole that this write named beside the clear part: the bytes that the writer meant lie there)
+        place = whole_of(line)
+        return place not in files or lies(place, SUFFIX) == meant.get(place)
+
+    for uid, old in arts.items():
+        new = L['artifacts'].get(uid)
+        if uid in waits:
+            left['artifacts'][uid] = old if isinstance(old, dict) else None
+            continue
+        came = isinstance(new, dict) and whole_came(new)
+        if came and lies(new.get('meta') or '') == new.get('sha256'):
+            continue
+        if not isinstance(old, dict):
+            if isinstance(new, dict) and (not came or lies(new.get('meta') or '') is None):
+                L['artifacts'].pop(uid, None)
+        elif (isinstance(new, dict) and not came) or lies(old.get('meta') or '') == old.get('sha256'):
+            # (a line that a write TOOK AWAY - the line of another UID at the meta that it wrote - comes back only
+            # where the bytes that it vouched for lie there again)
+            L['artifacts'][uid] = old
+    if left['files'] or left['artifacts']:
+        L['was'] = left
+    return L
+
+
+def _list_to_write(row, key):
+    """Inside a writer's turn: the list as its FILE holds it now (never as this process kept it), settled (_settled):
+    a copy that the writer changes and writes. None: no list that opens with the key. Refused where the file is
+    there and cannot be read at this moment (list_for_writer)."""
+    L = list_for_writer(row, key)[0]
+    return None if L is None else _settled(row, L)
+
+
+@_one_writer
+def write_sealed_list(root, key, asked = None, row = None):
     """The sealed list of a sealed-only repository made from what is there now: every sealed file that opens with the
     key at its place, every artifact's _cmeta as it is - the word of a holder of the key that this IS the repository
-    (its first sealing, or after a look at status). `asked`: what the command went by (_as_asked)."""
-    row = _row_at(root)
+    (its first sealing, or after a look at status). `asked`: what the command went by (_as_asked). One writer among
+    the others, and `row` its one look at the folder's _cmr.yaml (_one_writer)."""
     _as_asked(row, asked)
     if row is None or not strict(row):
         raise Refused('%s: not a sealed-only protected repository (protected: {sealed_only: yes} in _cmr.yaml)' % root)
     return _list_of_now(root, row, key)
 
 
-def _list_of_now(root, row, key):
+def _list_of_now(root, row, key, own = None, serial = None):
     """write_sealed_list() for a caller that has looked at the folder's _cmr.yaml already (`row`: that look - the
-    file is not read a second time)."""
+    file is not read a second time) and holds the turn. `own`: {UID: the line} of the artifacts whose clear part the
+    caller wrote itself - vouched for with the bytes that it wrote, not with what the file holds by now. The serial
+    goes on from the list of before as its file holds it: one that cannot be read at this moment refuses
+    (list_for_writer) - its serial would begin again, and this process would then refuse its own list. `serial`:
+    the serial of that list as a caller read it already inside this turn (a sealing looks at the list ONCE, at its
+    start: at its end, when every file is sealed, no look is left that could refuse)."""
+    if serial is None:
+        serial = (list_for_writer(row, key)[0] or {}).get('serial', 0)
     S = sodium()
     files, arts = {}, {}
     for r, dirs, fs in os.walk(root):
@@ -1158,31 +1545,33 @@ def _list_of_now(root, row, key):
                 mp, uid = _meta_of(ap)
                 if mp and uid:
                     arts[uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
-    with _list_lock:
-        old = sealed_list(row, key)
-        return _write_list(row, key, {'serial': (old or {}).get('serial', 0), 'files': files, 'artifacts': arts})
+    arts.update(own or {})
+    return _write_list(row, key, {'serial': serial, 'files': files, 'artifacts': arts})
 
 
-def _name_in_list(root, row, key, L, hashes, renewed):
-    """What a sealing sealed, named in the repository's sealed list `L` (the list as the sealing read it): the hash
-    of each sealed file that it put in place, and the artifacts they are in vouched for (their _cmeta as it is
-    now). Called at the end of a sealing, and where a sealing stops at a file."""
-    with _list_lock:
-        L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
-        L['files'].update(hashes)
-        folders = set(_artifact_folder(row, os.path.join(root, *pl.split('/'))) for pl in hashes)
-        folders |= set(os.path.dirname(p) for p in renewed)
-        for f in folders - {None}:
-            mp, uid = _meta_of(f)
-            if mp and uid:
-                L['artifacts'][uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
-        return _write_list(row, key, L)
+def _name_in_list(root, row, key, L, hashes, own):
+    """What a sealing sealed, named in the repository's sealed list `L` (the list as the sealing read it inside its
+    turn): the hash of each sealed file that it put in place; the artifacts that these files are in, vouched for
+    with their _cmeta as it is now - a sealing puts files in place on the holder's own word for what waits in clear
+    (take_clear) -; and, over that, `own`: {UID: the line} of the artifacts whose clear part the sealing wrote
+    itself, vouched for with the bytes that it wrote. Called at the end of a sealing, and where a sealing stops at
+    a file."""
+    L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
+    L['files'].update(hashes)
+    folders = set(_artifact_folder(row, os.path.join(root, *pl.split('/'))) for pl in hashes)
+    for f in folders - {None}:
+        mp, uid = _meta_of(f)
+        if mp and uid:
+            L['artifacts'][uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
+    L['artifacts'].update(own)
+    return _write_list(row, key, L)
 
 
 def write_sealed(row, key, path, data):
     """data sealed with the repository key into path + .fpk (bound to its place) by one replace - no clear copy on any
-    disk; in a sealed-only repository its place named in the sealed list with the hash of the sealed bytes, and the
-    artifact it is in vouched for (its _cmeta as it is now)."""
+    disk. In a sealed-only repository the writer takes its TURN (turn) and THE LIST COMES FIRST (_put_listed). A file
+    written into an artifact's folder tells the list nothing of that artifact: an artifact is vouched for where a
+    holder's call writes its meta (write_meta), with the bytes that the call wrote."""
     if not key:
         raise PermissionError('%s: a protected repository is written sealed by a holder of its key alone' % path)
     place = place_of(row, path)
@@ -1190,45 +1579,116 @@ def write_sealed(row, key, path, data):
     blob = P().seal(data, key, place = place, sodium = S)
     if P().unseal(blob, key, place = place, sodium = S) != data:
         raise Refused('%s did not open back to the same bytes: nothing written' % place)
+    if strict(row):
+        with turn(row['root']):
+            _put_listed(row, key, path, blob)
+        return
     if os.path.dirname(path):
         os.makedirs(os.path.dirname(path), exist_ok = True)
     tmp = path + SUFFIX + '.tmp-' + os.urandom(4).hex()
-    with builtins.open(tmp, 'xb') as h:
-        h.write(blob)
-    if not strict(row):
-        os.replace(tmp, path + SUFFIX)
-        return
-    with _list_lock:
-        L = sealed_list(row, key)
-        if L is None:
-            os.remove(tmp)
-            raise PermissionError('%s: this sealed-only repository has no sealed list that opens with the key - a holder '
-                                  'makes it first (its first sealing, or write_sealed_list)' % place)
-        L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
-        L['files'][place] = hashlib.sha256(blob).hexdigest()
-        folder = _artifact_folder(row, path)
-        if folder:
-            mp, uid = _meta_of(folder)
-            if mp and uid:
-                L['artifacts'][uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
-        os.replace(tmp, path + SUFFIX)
-        _write_list(row, key, L)
+    try:
+        with builtins.open(tmp, 'xb') as h:
+            h.write(blob)
+        _put(tmp, path + SUFFIX)
+    except BaseException:
+        _drop(tmp)
+        raise
 
 
-def vouch(row, key, folder):
-    """The artifact of a folder named in the sealed list with its _cmeta as it is now (a holder of the key wrote it)."""
-    if not (key and strict(row)):
-        return
-    mp, uid = _meta_of(folder)
-    if not (mp and uid):
-        return
-    with _list_lock:
-        L = sealed_list(row, key)
-        if L is None:
-            raise PermissionError('%s: this sealed-only repository has no sealed list that opens with the key' % folder)
-        L = dict(L, artifacts = dict(L['artifacts']))
-        L['artifacts'][uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
-        _write_list(row, key, L)
+def _put_listed(row, key, path, blob, clear = None):
+    """Inside the writer's turn, a sealed-only repository: the sealed bytes `blob` put at path + .fpk, THE LIST FIRST.
+    (1) The list is written: it names the new bytes at the file's place and keeps what it named there until now
+    (`was`). (2) The file is put in place by one replace. (3) The list is written without `was`. A reader meets the
+    file of before or the new one at any moment, and the list names both meanwhile (_names_bytes): nothing is ever
+    put back, and a reader that looks again reads (_opened: LOOKS looks). Where (2) cannot be done, the list is settled
+    again at once (_settled); a writer that is KILLED between (1) and (3) leaves the `was` of this one file in the
+    list - the bytes of before stay named beside the new ones until the next writer of the repository has its turn
+    and settles it. `clear`: None, or - the sealed file is the whole meta of an artifact - (the path of its _cmeta,
+    its clear part as bytes, the UID that it names or None): the clear part is put in place with it, before the
+    sealed whole, and the list vouches for the artifact with THESE bytes - never with what the file holds a moment
+    later - and keeps the line of before in `was` the same way. ONE line names a meta: a line that names this meta
+    under another UID (the meta of a copy came with the UID of what was copied) goes with this write, kept in `was`
+    like the line of before. A place whose earlier write was cut and could not be settled yet (what lies there
+    cannot be read) is not written over: this write is refused, and asked again."""
+    place = place_of(row, path)
+    _still(row)
+    L = _list_to_write(row, key)
+    if L is None:
+        raise PermissionError('%s: this sealed-only repository has no sealed list that opens with the key - a holder '
+                              'makes it first (its first sealing, or write_sealed_list)' % place)
+    if L.get('open'):
+        raise Refused('%s: the sealed list of this sealed-only repository says that a holder wrote it back in clear '
+                      '(unprotect): nothing is written sealed into it - cx protection protect seals it again first' % place)
+    # (what an earlier write that was cut still has under way - a file of it could not be read when it was settled -
+    # stays named beside this write's own. A place that is itself still under way is NOT written over: which of its
+    # two versions lies there is not known, and the list keeps ONE line of before per place)
+    kept = _was(L)
+    if place in kept[0]:
+        raise PermissionError('%s: an earlier write of it was cut and is not settled, because what lies there cannot be '
+                              'read at this moment (another program has the file for itself?): nothing is written over '
+                              'it - the write is asked again' % place)
+    # (ONE line names a meta - the line of the UID that the meta names: the lines that name this meta under ANOTHER
+    # UID go with this write. The meta of a copy came with the UID of what was copied, and is written with its own)
+    others = [] if clear is None or not clear[2] else sorted(
+        u for u, a in L['artifacts'].items() if u != clear[2] and isinstance(a, dict) and a.get('meta') == place_of(row, clear[0]))
+    under_way = [u for u in ([clear[2]] if clear is not None and clear[2] else []) + others if u in kept[1]]
+    if under_way:
+        # (the UID that this meta names is the UID of an artifact whose own earlier write is still under way, in
+        # this folder or in ANOTHER one: the list keeps ONE line of before per artifact, and this write would take
+        # it. A UID that the list names this meta under is weighed too: it is under way only where the sealed whole
+        # of this very meta is - a write that is cut leaves both under way together -, and that was refused above)
+        raise PermissionError('%s: the artifact that this meta names (%s) has an earlier write that was cut and is not '
+                              'settled, because what lies in its folder cannot be read at this moment (another program '
+                              'has the file for itself?): nothing is written - the write is asked again (cx protection '
+                              'status --open names the places that are under way)' % (place, under_way[0]))
+    was = {'files': dict(kept[0]), 'artifacts': dict(kept[1])}
+    was['files'][place] = L['files'].get(place)
+    L['files'][place] = hashlib.sha256(blob).hexdigest()
+    if clear is not None and clear[2]:
+        old = L['artifacts'].get(clear[2])
+        was['artifacts'][clear[2]] = old if isinstance(old, dict) else None
+        for u in others:
+            was['artifacts'][u] = L['artifacts'].pop(u)   # (a line of before, as the one above: a write that is cut is settled by what lies there)
+        L['artifacts'][clear[2]] = {'meta': place_of(row, clear[0]), 'sha256': hashlib.sha256(clear[1]).hexdigest()}
+    if os.path.dirname(path):
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+    tmp = tmp_clear = None
+    listed = False
+    try:
+        tmp = path + SUFFIX + '.tmp-' + os.urandom(4).hex()
+        with builtins.open(tmp, 'xb') as h:
+            h.write(blob)
+        if clear is not None:
+            tmp_clear = clear[0] + '.tmp-' + os.urandom(4).hex()
+            with builtins.open(tmp_clear, 'xb') as h:
+                h.write(clear[1])
+        L = _write_list(row, key, dict(L, was = was))
+        listed = True
+        if tmp_clear is not None:
+            _put(tmp_clear, clear[0])                   # (the clear part first: a crash never leaves a whole meta in clear)
+            tmp_clear = None
+        _put(tmp, path + SUFFIX)
+        tmp = None
+    except BaseException:
+        _drop(tmp)
+        _drop(tmp_clear)
+        if listed:
+            # the list names a write that did not come whole: it is settled by what lies in place now - and where
+            # even that cannot be written, by the next writer that has the turn
+            try:
+                _write_list(row, key, _settled(row, L))
+            except Exception:
+                pass
+        raise
+    done = {k: v for k, v in L.items() if k != 'was'}
+    if kept[0] or kept[1]:
+        done['was'] = {'files': dict(kept[0]), 'artifacts': dict(kept[1])}   # (still under way: not this write's to settle)
+    try:
+        _write_list(row, key, done)
+    except OSError:
+        # (the file is in place and the list names it: the write is done. What the list could not drop - the line of
+        # before of this one file - is settled by the next writer that has the turn)
+        pass
 
 
 _meta_seen = {}
@@ -1254,10 +1714,23 @@ def unlisted(cmeta_ref_parts, path = None):
             break
     if r is None or not strict(r):
         return False
-    L = sealed_list(r, key_of(r))
+    uid = str(cmeta_ref_parts.get('artifact_uid') or '').lower()
+    L = sealed_list(r, key_of(r)) or sealed_list(r, key_of(r), 'again')
     if not L:
         return True
-    a = L['artifacts'].get(str(cmeta_ref_parts.get('artifact_uid') or '').lower())
+    if not _not_vouched_by(r, L, uid, path, False):
+        return False
+    # (before the artifact is left out, its meta and the list are looked at again, from their files: a holder's write
+    # may have gone by between the look at the one and the look at the other)
+    L = sealed_list(r, key_of(r), 'again')
+    return not L or _not_vouched_by(r, L, uid, path, True)
+
+
+def _not_vouched_by(r, L, uid, path, again):
+    """unlisted() for one look at the list `L`: whether L does not vouch for the artifact - its line names another
+    folder, or the meta there holds other bytes than the line says (and than it said before a write of that meta
+    that is under way). `again`: the meta's bytes are read now, whatever this process kept of them."""
+    a = L['artifacts'].get(uid)
     if not isinstance(a, dict):
         return True
     meta = os.path.join(r['root'], *str(a.get('meta') or '').split('/'))
@@ -1269,10 +1742,16 @@ def unlisted(cmeta_ref_parts, path = None):
         return True
     ck = _norm(meta)
     seen = _meta_seen.get(ck)
-    if seen is None or seen[0] != (st.st_mtime_ns, st.st_size):
-        seen = ((st.st_mtime_ns, st.st_size), _hash_file(meta))
+    if again or seen is None or seen[0] != (st.st_mtime_ns, st.st_size):
+        try:
+            seen = ((st.st_mtime_ns, st.st_size), hashlib.sha256(_read(meta)).hexdigest())
+        except OSError:
+            return True
         _meta_seen[ck] = seen
-    return seen[1] != a.get('sha256')
+    if seen[1] == a.get('sha256'):
+        return False
+    old = _was(L)[1].get(uid)
+    return not (isinstance(old, dict) and old.get('meta') == a.get('meta') and seen[1] == old.get('sha256'))
 
 
 class _Sealing(io.BytesIO):
@@ -1441,8 +1920,10 @@ def _meta_items(root):
 
 def write_meta(row, key, path, data):
     """A whole _cmeta written by a holder of the key: its clear part in the file (put in place first: a crash never
-    leaves the whole in clear), the whole file sealed beside it (a sealed-only repository: named in its list, the
-    artifact vouched for with the clear part as it is now)."""
+    leaves the whole in clear), the whole file sealed beside it. A sealed-only repository: both in ONE turn of the
+    writer, the list first (_put_listed) - the sealed whole named in its list, the artifact vouched for with the
+    clear part that THIS call wrote; where the write is refused (no list that opens, a repository that is no longer
+    the one it was), neither file is changed."""
     if not key:
         raise PermissionError('%s: the meta of an artifact of a protected repository is written by a holder of its key alone' % path)
     name = os.path.basename(path)
@@ -1452,11 +1933,36 @@ def write_meta(row, key, path, data):
         raise Refused('%s: not a meta that reads (%s): nothing written' % (path, e))
     if not isinstance(meta, dict):
         raise Refused('%s: a meta holds keys (a mapping): nothing written' % path)
+    whole = data if isinstance(data, bytes) else data.encode('utf-8')
+    part = clear_meta(meta)
+    clear = _meta_text(name, part)
+    if strict(row):
+        ms = _meta_sealed(path)
+        place = place_of(row, ms)
+        S = sodium()
+        blob = P().seal(whole, key, place = place, sodium = S)
+        if P().unseal(blob, key, place = place, sodium = S) != whole:
+            raise Refused('%s did not open back to the same bytes: nothing written' % place)
+        # (a category definition is code: its meta gets no line of an artifact, as before)
+        # (and so does a `_cmeta` that lies deeper inside an artifact: the line of an artifact is the meta of its OWN
+        # folder - a deeper one is a file of the artifact like any other)
+        folder = _artifact_folder(row, path)
+        uid = _uid_in(part) if folder and _norm(os.path.dirname(path)) == _norm(folder) else None
+        try:
+            with turn(row['root']):
+                _put_listed(row, key, ms, blob, (path, clear, uid))
+        finally:
+            _full.pop(_norm(os.path.dirname(path)), None)
+        return
     tmp = path + '.tmp-' + os.urandom(4).hex()
-    with builtins.open(tmp, 'xb') as h:
-        h.write(_meta_text(name, clear_meta(meta)))
-    os.replace(tmp, path)
-    write_sealed(row, key, _meta_sealed(path), data if isinstance(data, bytes) else data.encode('utf-8'))
+    try:
+        with builtins.open(tmp, 'xb') as h:
+            h.write(clear)
+        _put(tmp, path)
+    except BaseException:
+        _drop(tmp)
+        raise
+    write_sealed(row, key, _meta_sealed(path), whole)
     _full.pop(_norm(os.path.dirname(path)), None)
 
 
@@ -1532,39 +2038,10 @@ def with_full_meta(artifacts):
     return out
 
 
-class _Vouching:
-    """A _cmeta of a sealed-only repository written in clear by a holder of the key: vouched for on close."""
-
-    def __init__(self, f, row, key, folder):
-        self._f, self._v = f, (row, key, folder)
-
-    def __getattr__(self, name):
-        return getattr(self._f, name)
-
-    def __iter__(self):
-        return iter(self._f)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, t, v, tb):
-        was = self._f.closed
-        self._f.close()
-        if t is None and not was:
-            vouch(*self._v)
-        return False
-
-    def close(self):
-        was = self._f.closed
-        self._f.close()
-        if not was:
-            vouch(*self._v)
-
-
 def _writer(row, key, path, mode, encoding, errors, newline):
     """A write into a protected repository where it cannot be a clear file: beside a sealed file, or anywhere in a
-    sealed-only repository. With the key: sealed in memory on close (a _cmeta, kept in clear, vouched for); without
-    it: refused."""
+    sealed-only repository. With the key: sealed in memory on close; without it: refused. (The meta of an artifact
+    that a holder writes does not come here: open() hands it to write_meta, whole.)"""
     if strict(row) and _readable(row, path) and os.path.basename(path) not in ('_cmeta.yaml', '_cmeta.json'):
         return builtins.open(path, mode, encoding = encoding, errors = errors, newline = newline)
     if not key:
@@ -1572,9 +2049,6 @@ def _writer(row, key, path, mode, encoding, errors, newline):
                               % (path, 'a sealed-only repository' if strict(row) else 'beside a sealed file, a protected repository'))
     if 'a' in mode or '+' in mode:
         raise PermissionError('%s: a sealed file is written whole (mode w or x), never appended to' % path)
-    if strict(row) and _readable(row, path):
-        return _Vouching(builtins.open(path, mode, encoding = encoding, errors = errors, newline = newline), row, key,
-                         os.path.dirname(path))
     if 'x' in mode and (os.path.exists(path + SUFFIX) or os.path.exists(path)):
         raise FileExistsError(errno.EEXIST, 'there already', path)
     b = _Sealing(row, key, path)
@@ -1921,14 +2395,43 @@ def snapshots(artifact_path, as_at_date = None, file = None, folder = 'ck'):
 ###########################################################################################################
 # a repository protected: sealed, opened, looked at (the category protection's commands call these)
 
+BUSY_PATIENCE = 0.125                                   # seconds for which ONE look at a folder looks again at names that cannot be opened
+
+
+def _lock_or_gone(p, patience = None):
+    """Whether a name of a folder's listing is no content because it is the engine's lock of a file
+    (utils.files.lock_file_state): it holds what a lock holds - or it is gone, taken away by its writer since the
+    folder was listed. One that is there and cannot be opened at this moment counts as CONTENT - the safe side: it
+    waits, and a sealing refuses -, after it was looked at again where that can be a short moment: on Windows, where
+    a holder that removes its lock has it for itself for an instant (elsewhere a name that cannot be opened - no
+    right to read it, a drive that fails - is not a short moment, and is not waited for). `patience`: a list of one
+    number, the seconds that are left for that - shared by all the names of ONE look at a folder (plan), so that
+    many such names cost the look an eighth of a second together, not each."""
+    from .utils import files as _files
+    if patience is None:
+        patience = [BUSY_PATIENCE]
+    delay = 0.001
+    while True:
+        state = _files.lock_file_state(p)
+        if state != 'busy' or sys.platform != 'win32' or patience[0] <= 0:
+            return state in ('lock', 'gone')
+        nap = min(delay, patience[0])
+        time.sleep(nap)
+        patience[0] -= nap
+        delay *= 2
+
+
 def plan(root):
     """The files of a repository to seal: every file of every artifact but the readable ones (_cmeta, _cmr.yaml), and
-    the repository's own files at its root; category definitions (category/) stay readable. [(path, place)]"""
+    the repository's own files at its root; category definitions (category/) stay readable. The engine's lock of a
+    file (`<file>.lock` that holds what a lock holds: utils.files.lock_file_state) is no content - a writer has it
+    while it writes, and while it waits for its turn, and takes it away when it ends (_lock_or_gone). [(path, place)]"""
     out = []
+    patience = [BUSY_PATIENCE]                           # (for the names of this look that cannot be opened: _lock_or_gone)
     for name in sorted(os.listdir(root)):
         full = os.path.join(root, name)
-        if os.path.isfile(full) and name not in NEVER_SEALED and name != KEY_FILE and not name.endswith(SUFFIX) \
-                and not name.startswith('.'):
+        if os.path.isfile(full) and name not in NEVER_SEALED and name not in (KEY_FILE, LIST_LOCK) and not name.endswith(SUFFIX) \
+                and not name.startswith('.') and not _lock_or_gone(full, patience):
             out.append((full, name))               # the repository's own files (README, IMPORT.md ...): sealed too
             continue
         if not os.path.isdir(full) or name.startswith('.') or name in CODE_FOLDERS:
@@ -1939,6 +2442,8 @@ def plan(root):
                 if f in NEVER_SEALED or f.endswith(SUFFIX) or f.endswith('.pyc'):
                     continue
                 p = os.path.join(r, f)
+                if _lock_or_gone(p, patience):
+                    continue                            # (the engine's lock of a file, held, left behind or just taken away: no content)
                 out.append((p, os.path.relpath(p, root).replace(os.sep, '/')))
     return out
 
@@ -1981,7 +2486,10 @@ def status(root, key = None, row = False):
     if row is not None and strict(row):
         out['sealed_only'] = True
         if key:
-            out.update(_list_report(row, sealed_list(row, key), found))
+            L, why = _look_at_list(row, key, None)
+            out.update(_list_report(row, L, found))
+            if why == 'unread':
+                out['list_unread'] = True               # (the list cannot be read at this moment: that is not "no list")
     return out
 
 
@@ -1992,13 +2500,22 @@ def _list_report(row, L, found):
            'not_listed': [], 'other_bytes': [], 'gone': [], 'meta_not_vouched': [], 'meta_changed': []}
     if L.get('open'):
         rep['list']['open'] = True                       # written back in clear by a holder, not sealed again yet
+    was_files, was_arts = _was(L)
+    if was_files or was_arts:
+        # a holder's write is under way at this moment - or one was cut: the next writer settles what it left
+        rep['list']['under_way'] = len(was_files) + len(was_arts)
+        # (the places: a line that cannot be settled - what lies there cannot be read - stays under way until it can,
+        # and a person finds it by its name)
+        metas = [str(((L['artifacts'].get(u) if isinstance(L['artifacts'].get(u), dict) else None) or
+                      (a if isinstance(a, dict) else None) or {}).get('meta') or u) for u, a in was_arts.items()]
+        rep['list']['under_way_at'] = sorted(set(list(was_files) + metas))
     for place, p in sorted(found.items()):
         h = L['files'].get(place)
         if h is None:
             rep['not_listed'].append(place)
-        elif _hash_file(p + SUFFIX) != h:
+        elif not _names_bytes(L, place, _hash_file(p + SUFFIX)):
             rep['other_bytes'].append(place)
-    rep['gone'] = sorted(pl for pl in L['files'] if pl not in found)
+    rep['gone'] = sorted(pl for pl in L['files'] if pl not in found and not (pl in was_files and was_files[pl] is None))
     vouched = {a.get('meta'): (u, a.get('sha256')) for u, a in L['artifacts'].items() if isinstance(a, dict)}
     for cat in sorted(os.listdir(row['root'])):
         cp = os.path.join(row['root'], cat)
@@ -2015,11 +2532,14 @@ def _list_report(row, L, found):
             if v is None or v[0] != uid:
                 rep['meta_not_vouched'].append(place_of(row, mp))
             elif _hash_file(mp) != v[1]:
-                rep['meta_changed'].append(place_of(row, mp))
+                old = was_arts.get(v[0])
+                if not (isinstance(old, dict) and old.get('meta') == place_of(row, mp) and _hash_file(mp) == old.get('sha256')):
+                    rep['meta_changed'].append(place_of(row, mp))
     return rep
 
 
-def seal_repository(root, key, remove_plain = True, progress = None, take_clear = False, anew = False, asked = None):
+@_one_writer
+def seal_repository(root, key, remove_plain = True, progress = None, take_clear = False, anew = False, asked = None, row = None):
     """Every file of plan(root) sealed with the repository key (bound to its place); the plain file removed when
     the sealed one opened back to the same bytes. A file sealed already and unchanged is not touched. A sealed-only
     repository: its first sealing writes its sealed list (everything there now - the holder's word for it); later the
@@ -2029,14 +2549,19 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
     sealing; the sealing that follows this machine's own unprotect; or the holder's own word that what is there is the
     repository): the list is then made from what is there, and its serial goes on. Whether an "open" list is the word
     of a holder NOW is not said by the list - anybody puts a copy of an old one back: the caller knows (machine_note,
-    note_is_for)."""
+    note_is_for). A sealed-only repository is sealed inside ONE turn of a writer: the other writers of the repository
+    wait, or say that they did nothing. `row`: the one look at the folder's _cmr.yaml (_one_writer)."""
     S = sodium()
     done = 0
     items = plan(root)
-    row = _row_at(root)
     _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
-    L = sealed_list(row, key) if st else None
+    L = _list_to_write(row, key) if st else None
+    # (the ONE look of this sealing at the list: a list that it makes anew at its end goes on from this serial)
+    serial = int((L or {}).get('serial') or 0)
+    # (what a write that was cut left under way is settled in this copy of the list: written at the end also where
+    # this sealing finds nothing to seal)
+    settles = L is not None and any(_was(sealed_list(row, key)))
     if L is not None and L.get('open'):
         if not anew:
             raise Refused('the sealed list of this sealed-only repository says that a holder of its key wrote it back in '
@@ -2052,9 +2577,11 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
     if st and L is not None and (items or metas) and not take_clear:
         raise Refused('%d clear file(s) wait in a sealed-only repository: written without the key, by a program that '
                       'does not seal as it writes, or by a writing back of this repository that stopped (unprotect) - '
-                      'look at them (status), then seal them with take_clear or remove them' % (len(items) + len(metas)))
+                      'look at them (status), then seal them with take_clear or remove them. (The name of a lock - '
+                      '<file>.lock - that could not be opened at this moment counts as one of them: another program '
+                      'has it for itself; again in a moment)' % (len(items) + len(metas)))
     hashes = {}
-    renewed = []
+    own = {}                                            # UID -> the line of an artifact whose clear part THIS call wrote (the bytes that it wrote)
     tmp = at = None
     try:
         for p in metas:
@@ -2064,7 +2591,8 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
                 data = h.read()
             ms = _meta_sealed(p)
             place = os.path.relpath(ms, root).replace(os.sep, '/')
-            clear = _meta_text(os.path.basename(p), clear_meta(_parse_meta(os.path.basename(p), data)))
+            part = clear_meta(_parse_meta(os.path.basename(p), data))
+            clear = _meta_text(os.path.basename(p), part)
             blob = P().seal(data, key, place = place, sodium = S)
             if P().unseal(blob, key, place = place, sodium = S) != data:
                 raise Refused('%r did not open back to the same bytes: this meta is left as it was' % place)
@@ -2078,6 +2606,8 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
             with builtins.open(tmp, 'xb') as h:
                 h.write(clear)
             os.replace(tmp, p)
+            if _uid_in(part):
+                own[_uid_in(part)] = {'meta': at, 'sha256': hashlib.sha256(clear).hexdigest()}
             _full.pop(_norm(os.path.dirname(p)), None)
         for p in _meta_items(root):
             at = os.path.relpath(p, root).replace(os.sep, '/')
@@ -2110,12 +2640,14 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
                 same = False
             if same:
                 continue
+            clear = _meta_text(name, want)
             tmp = p + '.tmp-' + os.urandom(4).hex()
             with builtins.open(tmp, 'xb') as h:
-                h.write(_meta_text(name, want))
+                h.write(clear)
             os.replace(tmp, p)
             _full.pop(_norm(os.path.dirname(p)), None)
-            renewed.append(p)
+            if _uid_in(want):
+                own[_uid_in(want)] = {'meta': at, 'sha256': hashlib.sha256(clear).hexdigest()}
             done += 1
         for i, (p, place) in enumerate(items):
             at = place
@@ -2146,9 +2678,9 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
         listed = None
         if st and L is not None:
             listed = True
-            if hashes or renewed:
+            if hashes or own or settles:
                 try:
-                    _name_in_list(root, row, key, L, hashes, renewed)
+                    _name_in_list(root, row, key, L, hashes, own)
                 except OSError:
                     listed = False
         if not isinstance(e, Exception):
@@ -2158,10 +2690,10 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
     if st:
         try:
             if L is None:
-                _list_of_now(root, row, key)
-            elif hashes or renewed:
-                _name_in_list(root, row, key, L, hashes, renewed)
-        except OSError as e:
+                _list_of_now(root, row, key, own, serial)
+            elif hashes or own or settles:
+                _name_in_list(root, row, key, L, hashes, own)
+        except (OSError, Refused) as e:
             raise Stopped(e, len(hashes), False) from e     # (everything is sealed, and its list could not be written)
     return done
 
@@ -2183,17 +2715,24 @@ def not_vouched(root, key, row = False):
     return {w: len(st[w]) for w in words if st.get(w)}
 
 
-def unseal_repository(root, key, asked = None):
+@_one_writer
+def unseal_repository(root, key, asked = None, row = None):
     """Every sealed file of a repository written back in clear. Nothing is written until everything was looked at:
     a sealed-only repository is what its sealed list vouches for (what the list does not name was never read, and
     does not become the repository's own content now) - one whose list is not there, or does not open, is not
     written back at all, also when nothing sealed is left in its folder: nothing says then what it holds, and a list
     "written back" made for it would vouch for whatever waits there in clear -, every sealed file opens with the
-    key, no clear file stands in its place."""
+    key, no clear file stands in its place. A sealed-only repository is written back inside ONE turn of a writer, to
+    the list that says "written back". `row`: the one look at the folder's _cmr.yaml (_one_writer)."""
     S = sodium()
-    row = _row_at(root)
     _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
+    first = None
+    if st:
+        # (inside the turn: the folder is weighed against the list as its FILE holds it now - one that cannot be read
+        # at this moment refuses: nothing is written back by what this process kept of it before. The ONE look of
+        # this writing back at the list: the list that says "written back", at its end, goes on from this serial)
+        first = list_for_writer(row, key)[0]
     odd = not_vouched(root, key, row)
     if 'no_list' in odd:
         raise Refused('the sealed list of this sealed-only repository is not there or does not open: nothing of it '
@@ -2276,10 +2815,8 @@ def unseal_repository(root, key, asked = None):
         # that calls this keeps a note of this very list on the machine's own side (machine_note), and a sealing that
         # follows takes what is there on that note, or on the holder's own word
         try:
-            with _list_lock:
-                old = sealed_list(row, key)
-                _write_list(row, key, {'serial': (old or {}).get('serial', 0), 'files': {}, 'artifacts': {}, 'open': True})
-        except OSError as e:
+            _write_list(row, key, {'serial': int((first or {}).get('serial') or 0), 'files': {}, 'artifacts': {}, 'open': True})
+        except (OSError, Refused) as e:
             raise Stopped(e, done, False, found) from e     # (everything is written back, and the list could not say so)
     return done + found
 
@@ -2329,15 +2866,17 @@ def move_refused(src, dst):
                 % (os.path.basename(src), to['alias']))
     L = None
     if strict(row):
-        L = sealed_list(row, key)
+        L, why = _look_at_list(row, key, None)
+        if why == 'unread':
+            return LIST_UNREAD % os.path.join(row['root'], LIST_FILE)
         if L is None:
-            return 'the sealed list of the sealed-only repository %s is not there or does not open' % row['alias']
+            return MOVE_NO_LIST % row['alias']
     S = sodium()
     for s in sealed:
         place = place_of(row, s[:-len(SUFFIX)])
         with builtins.open(s, 'rb') as h:
             blob = h.read()
-        if L is not None and L['files'].get(place) != hashlib.sha256(blob).hexdigest():
+        if L is not None and not _names_bytes(L, place, hashlib.sha256(blob).hexdigest()):
             return '%s is not what the sealed list of %s names (status says more)' % (place + SUFFIX, row['alias'])
         try:
             P().unseal(blob, key, place = place, sodium = S)
@@ -2346,64 +2885,181 @@ def move_refused(src, dst):
     return None
 
 
+def _lists_of_move(dst, row, to, key, key_to):
+    """Inside the turns of a move: (the list of the repository that the artifact goes to, the list of the one that it
+    leaves) - each None where that repository keeps none -, read from their files and settled. Raises where a
+    sealed-only repository of the two has no list that a move can go by: not there, does not open, written back in
+    clear - or there and not to be read at this moment (list_for_writer)."""
+    L_to = L_from = None
+    if strict(to):
+        _still(to)
+        L_to = _list_to_write(to, key_to)
+        if L_to is None:
+            raise PermissionError('%s: this sealed-only repository has no sealed list that opens with the key' % dst)
+        if L_to.get('open'):
+            raise Refused('%s: the sealed list of this sealed-only repository says that a holder wrote it back in clear '
+                          '(unprotect): nothing is sealed into it - cx protection protect seals it again first' % dst)
+    if strict(row):
+        L_from = L_to if to['uid'] == row['uid'] else _list_to_write(row, key)
+        if L_from is None:
+            # (the list of the sealed-only repository that the artifact leaves: nothing says what was vouched for there)
+            raise Refused(MOVE_NO_LIST % row['alias'])
+    return L_to, L_from
+
+
+@contextlib.contextmanager
+def move_turns(src, dst):
+    """BEFORE the artifact folder src is moved or copied to dst (move_refused() said it can be): the writers' turns
+    that moved() needs are taken - the same, in the same order: moved() takes them again inside -, and the sealed
+    lists of the sealed-only repositories of the two are read from their files. Yields None where the move can go
+    on, else WHY NOT - a list is not there, does not open or cannot be read at this moment (the list of the
+    repository that the artifact goes to: also where it says "written back"); or a turn was not had in time:
+    NOTHING WAS MOVED, and the caller moves nothing. The turns are held until the caller
+    leaves the block: the folder is moved, and its files are sealed again (moved), inside it - no other writer
+    changes a list between this look and that."""
+    row = row_of(src)
+    to = row_of(dst) if row is not None else None
+    if row is None or to is None or not _sealed_under(src):
+        yield None                                      # (nothing sealed moves, or move_refused said why not)
+        return
+    k = keys() or {}
+    key, key_to = _key(k, row), _key(k, to)
+    roots = {}
+    for r in (row, to):
+        if strict(r):
+            roots[_norm(r['root'])] = r['root']
+    if not roots or not key or not key_to:
+        yield None
+        return
+    with contextlib.ExitStack() as turns:
+        why = None
+        try:
+            for n in sorted(roots):                     # (always in one order: two moves never wait for each other)
+                turns.enter_context(turn(roots[n]))
+            _lists_of_move(dst, row, to, key, key_to)
+        except (ValueError, OSError) as e:
+            why = str(e)
+        yield why
+
+
 def moved(src, dst, copy = False):
     """After the artifact folder src was renamed or moved to dst, or copied there (move_refused() said it can be):
     every sealed file under dst is sealed again for the place it has now, with the key of the repository it is in now;
     the sealed lists of sealed-only repositories follow (a copy is vouched for when its own meta is written, with its
-    new UID). -> how many files were sealed again."""
+    new UID: until then the list of the repository that it went to names its meta under the UID that came along,
+    and that line goes with the write). The writer has its turn in every sealed-only repository of the two (always in one order; each turn is
+    waited for by itself), and looks at their lists before a file is sealed again. The artifact is vouched for where
+    it is now with the bytes that its line vouched for where it was (a meta is not changed by a move). With no such
+    line: where it comes from a repository that keeps no list, with its clear part as this call read it, once, and
+    only where that says the clear part of the sealed whole that came along; where it comes from a sealed-only
+    repository whose list did not vouch for it, with nothing - a move hands on no line that was not there. A
+    sealed-only repository of the two whose list cannot be gone by when the move has its turn - not there, does not
+    open, cannot be read at this moment - refuses before a file is sealed again; the caller asks that BEFORE it
+    moves the folder (move_turns), so that such a refusal leaves everything where it was. What refuses here for the
+    keys, the turns or the lists - before a file was sealed again - carries `nothing_sealed_again` (an attribute
+    of the exception): the caller that moved the folder puts it back. (A sealed file that does not open by then -
+    changed since move_refused looked at it - refuses without that word.)
+    -> how many files were sealed again."""
     row = row_of(src)
     if row is None:
         return 0
-    sealed = _sealed_under(dst)
-    if not sealed:
+    if not _sealed_under(dst):
         return 0
     to = row_of(dst)
+    roots = {}
+    for r in (row, to):
+        if r is not None and strict(r):
+            roots[_norm(r['root'])] = r['root']
+    with contextlib.ExitStack() as turns:
+        try:
+            for n in sorted(roots):                     # (always in one order: two moves never wait for each other)
+                turns.enter_context(turn(roots[n]))
+        except (ValueError, OSError) as e:
+            e.nothing_sealed_again = True               # (no turn: nothing of the move's sealing was begun)
+            raise
+        return _moved(src, dst, copy, row, to)
+
+
+def _moved(src, dst, copy, row, to):
+    """moved() inside the turns that it needs."""
+    sealed = _sealed_under(dst)
     k = keys() or {}
     key, key_to = _key(k, row), _key(k, to)
     if not key or not key_to:
-        raise Refused('%s: its sealed files are not sealed again without the keys of where it was and where it is' % dst)
+        e = Refused('%s: its sealed files are not sealed again without the keys of where it was and where it is' % dst)
+        e.nothing_sealed_again = True
+        raise e
+    same = to['uid'] == row['uid']
+    # the lists first - read from their files, inside the turn, before a file is sealed again
+    try:
+        L_to, L_from = _lists_of_move(dst, row, to, key, key_to)
+    except (ValueError, OSError) as e:
+        e.nothing_sealed_again = True                   # (for the caller: the folder can go back where it was)
+        raise
+    mp, uid = _meta_of(dst)
+    line = None
+    if mp and uid and L_from is not None:
+        line = L_from['artifacts'].get(uid)
+        if not (isinstance(line, dict) and line.get('meta') == place_of(row, os.path.join(src, os.path.basename(mp)))):
+            line = None                                 # (no line that vouched for this artifact where it was)
     S = sodium()
     hashes, old_places = {}, []
+    whole = None
     for s in sealed:
         new_plain = s[:-len(SUFFIX)]
         old_place = place_of(row, os.path.join(src, os.path.relpath(new_plain, dst)))
         new_place = place_of(to, new_plain)
         with builtins.open(s, 'rb') as h:
             data = P().unseal(h.read(), key, place = old_place, sodium = S)
+        if os.path.basename(new_plain) == META_SEALED and _norm(os.path.dirname(new_plain)) == _norm(dst):
+            whole = data
         blob = P().seal(data, key_to, place = new_place, sodium = S)
         if P().unseal(blob, key_to, place = new_place, sodium = S) != data:
             raise Refused('%s did not open back to the same bytes: left as it was' % new_place)
         tmp = s + '.tmp-' + os.urandom(4).hex()
-        with builtins.open(tmp, 'xb') as h:
-            h.write(blob)
-        os.replace(tmp, s)
+        try:
+            with builtins.open(tmp, 'xb') as h:
+                h.write(blob)
+            _put(tmp, s)
+        except BaseException:
+            _drop(tmp)
+            raise
         hashes[new_place] = hashlib.sha256(blob).hexdigest()
         old_places.append(old_place)
     for folder in (src, dst):
         _full.pop(_norm(folder), None)
-    same = to['uid'] == row['uid']
-    with _list_lock:
-        if strict(to):
-            L = sealed_list(to, key_to)
-            if L is None:
-                raise PermissionError('%s: this sealed-only repository has no sealed list that opens with the key' % dst)
-            L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
-            if same and not copy:
-                for place in old_places:
-                    L['files'].pop(place, None)
-            L['files'].update(hashes)
-            mp, uid = _meta_of(dst)
-            if mp and uid and (not copy or uid not in L['artifacts']):
-                L['artifacts'][uid] = {'meta': place_of(to, mp), 'sha256': _hash_file(mp)}
-            _write_list(to, key_to, L)
-        if strict(row) and not same and not copy:
-            L = sealed_list(row, key)
-            if L is not None:
-                gone = set(place_of(row, os.path.join(src, n)) for n in META_NAMES)
-                L = dict(L, files = {p: h for p, h in L['files'].items() if p not in set(old_places)},
-                         artifacts = {u: a for u, a in L['artifacts'].items() if not (isinstance(a, dict) and a.get('meta') in gone)})
-                _write_list(row, key, L)
+    if L_to is not None:
+        if same and not copy:
+            for place in old_places:
+                L_to['files'].pop(place, None)
+        L_to['files'].update(hashes)
+        if mp and uid and (not copy or uid not in L_to['artifacts']):
+            # (no line where it was: this move vouches for it only where the repository that it comes from is not
+            # sealed-only - the kind of the repository decides. A sealed-only one whose list cannot be gone by at
+            # this moment refused above: _lists_of_move)
+            digest = line.get('sha256') if line is not None else (_clear_part_read(mp, whole) if not strict(row) else None)
+            if digest:
+                L_to['artifacts'][uid] = {'meta': place_of(to, mp), 'sha256': digest}
+        _write_list(to, key_to, L_to)
+    if L_from is not None and not same and not copy:
+        gone = set(place_of(row, os.path.join(src, n)) for n in META_NAMES)
+        L_from['files'] = {p: h for p, h in L_from['files'].items() if p not in set(old_places)}
+        L_from['artifacts'] = {u: a for u, a in L_from['artifacts'].items() if not (isinstance(a, dict) and a.get('meta') in gone)}
+        _write_list(row, key, L_from)
     return len(sealed)
+
+
+def _clear_part_read(mp, whole):
+    """The sha256 of the clear _cmeta at mp as THIS call reads it, once - None where a sealed whole came along
+    (`whole`: its bytes) and the file does not say the clear part of that whole: such a meta is not vouched for by
+    a move (cx protection protect writes the clear part again from the whole)."""
+    try:
+        raw = _read(mp)
+        if whole is not None and _parse_meta(os.path.basename(mp), raw) != clear_meta(_parse_meta(os.path.basename(mp), whole)):
+            return None
+    except Exception:
+        return None
+    return hashlib.sha256(raw).hexdigest()
 
 
 KEY_OF_ANOTHER = ('the key file in this folder (' + KEY_FILE + ') is the key file of ANOTHER repository: inside what is sealed it '
@@ -2620,10 +3276,10 @@ NOTE = 'written-back-'                                  # + note_name(root), in 
 
 
 def list_mark(root):
-    """What tells one sealed list from every other, with no key: the SHA-256 of its file ('' when there is none)."""
+    """What tells one sealed list from every other, with no key: the SHA-256 of its file - '' when there is none,
+    when no plain file lies under its name (a pipe is not waited for: _read), and when it cannot be read."""
     try:
-        with builtins.open(os.path.join(root, LIST_FILE), 'rb') as h:
-            return hashlib.sha256(h.read()).hexdigest()
+        return hashlib.sha256(_read(os.path.join(root, LIST_FILE))).hexdigest()
     except OSError:
         return ''
 
@@ -2672,6 +3328,20 @@ def keep_machine_note(cm, name, mark):
     try:
         r = cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm),
                        'meta': {NOTE + name: ('%s@%d' % (mark, int(time.time()))) if mark else ''}, 'con': False})
+        return r.get('return') == 0
+    finally:
+        _tls.opening = False
+        set_keys(prev)
+
+
+def put_machine_note_back(cm, name, note):
+    """The note that a protect read (machine_note) and used, written back AS IT WAS - with its own time: the protect
+    could not read the sealed list at that moment, decided nothing by it and wrote nothing, and the protect of a
+    moment later counts on the note as this one would have. True when the config artifact took it."""
+    prev = set_keys({})
+    _tls.opening = True
+    try:
+        r = cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {NOTE + name: str(note or '')}, 'con': False})
         return r.get('return') == 0
     finally:
         _tls.opening = False

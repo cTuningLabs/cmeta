@@ -1615,6 +1615,9 @@ class Category(InitCategory):
         c = {k: (len(v) if isinstance(v, list) else v) for k, v in st.items() if k != 'list'}
         if isinstance(st.get('list'), dict) and st['list'].get('open'):
             c['list_open'] = True                       # the sealed list says: written back in clear (unprotect)
+        if isinstance(st.get('list'), dict) and st['list'].get('under_way'):
+            c['list_under_way'] = st['list']['under_way']    # lines of a write that is under way at this moment, or that was cut
+            c['list_under_way_at'] = ', '.join(st['list'].get('under_way_at') or [])
         return c
 
     def protect_(self, ctx, arg1 = None, sealed_only = False, take_clear = False, unattended = False, identity = None,
@@ -1883,10 +1886,20 @@ class Category(InitCategory):
             # before anything is written in the repository's folder (this machine's note was used first: above); the
             # sealing that follows may still refuse what waits in clear - the block is back by then, and the error
             # says so.
-            listed = pr.sealed_list(row, key) if has_list and row is not None else None
-            was_strict = pr.strict(row or {'block': block})
+            listed, list_why = pr.list_look(row, key) if has_list and row is not None else (None, 'gone')
             said_open = bool(listed) and bool(listed.get('open'))
-            mark = pr.list_mark(root)
+            # (the mark of a list that says "written back": what this machine's note is for. Its file is read once
+            # more for it - a moment after the look above)
+            mark = pr.list_mark(root) if said_open else ''
+            if list_why == 'unread' or (said_open and not mark):
+                # (a list that cannot be read at this moment is not one that "does not open": nothing is decided by
+                # it, and nothing is done. The note of this machine's unprotect, which this protect read and used
+                # above, is put back as it was: the protect of a moment later counts on it, as this one would have)
+                key = None
+                if pr.note_names_a_list(note):
+                    pr.put_machine_note_back(self.cm, noted_as, note)
+                return _err(pr.LIST_UNREAD % os.path.join(root, pr.LIST_FILE))
+            was_strict = pr.strict(row or {'block': block})
             mine = said_open and pr.note_is_for(note, mark)
             # this machine sealed this sealed-only repository, or wrote it back - or one in this folder: what it
             # remembers for good, or a note of its unprotect here that no protect has finished since
@@ -2054,6 +2067,19 @@ class Category(InitCategory):
                 n = pr.seal_repository(root, key, take_clear = bool(take_clear), anew = anew, asked = (went_by['uid'], pr.strict(went_by)),
                                        progress = (lambda i, t: print('cMeta info:   sealed %d of %d' % (i, t), flush = True)) if con else None)
             except pr.Refused as ex:
+                if getattr(ex, 'list_unread', False) and again and mine:
+                    # (the sealing looks at the list itself, inside its turn - a moment after this command did - and
+                    # could not read it: nothing is sealed. This command had put the block back on this machine's
+                    # note of its unprotect: it takes the block out again and puts the note back as it was -
+                    # everything is as before the command, and the same command a moment later does its work)
+                    e = self._block(root, None, False, before = 'Nothing is sealed (its sealed list could not be read at this moment)')
+                    if e['return'] > 0:
+                        return _err('%s (%s)' % (ex, e['error']))
+                    kept = pr.put_machine_note_back(self.cm, noted_as, note)
+                    return _err('%s (the block that this command had put back in _cmr.yaml is taken out again%s)'
+                                % (ex, ': everything is as before the command' if kept else
+                                   '; this machine could not keep its note of the unprotect (the config artifact %s of this '
+                                   'home): the protect that follows asks for --take_clear' % pr.PINS))
                 return _err(str(ex) + (' (_cmr.yaml says again that the repository is %s: cx protection status %s says what '
                                        'waits in clear)' % ('sealed-only' if word_back else 'protected', arg1) if again or word_back else ''))
             except pr.Stopped as ex:
@@ -2321,6 +2347,15 @@ class Category(InitCategory):
             if out['status'].get('list_file'):
                 print('cMeta info:   (list file: a file named %s is in the folder while _cmr.yaml does not say sealed-only: '
                       'status --open says what it is)' % pr.LIST_FILE)
+            if out['status'].get('list_under_way'):
+                print('cMeta info:   (list under way: the sealed list names two versions of %d file(s) or meta(s) - a write '
+                      'is under way at this moment, or one was cut: the next write into the repository settles it by what '
+                      'lies in the folder. Where it stays so, what lies at one of these places cannot be read: %s)'
+                      % (out['status']['list_under_way'], out['status'].get('list_under_way_at') or '-'))
+            if out['status'].get('list_unread'):
+                print('cMeta info:   (list not read: the sealed list cannot be read at this moment - another '
+                      'program has the file for itself, or the drive does not answer. That is not "no list": again in a '
+                      'moment)')
             if out['status'].get('index_not_clear'):
                 print('cMeta warning: the index of this cMeta keeps more than the clear part of the meta of %d artifact(s) of this '
                       'repository - it was indexed here before it was sealed: cx repo reindex %s'
@@ -2526,7 +2561,10 @@ class Category(InitCategory):
         pin, uid = pr.pin_of(key), (row or {}).get('uid') or ''
         at, was_uid = pr.known_at(memory, root), pr.known_uid(memory, root)
         note = pr.machine_note(self.cm, noted_as)
-        listed = pr.sealed_list(row, key) if row is not None and os.path.isfile(os.path.join(root, pr.LIST_FILE)) else None
+        listed, list_why = pr.list_look(row, key) if row is not None and os.path.isfile(os.path.join(root, pr.LIST_FILE)) else (None, 'gone')
+        if list_why == 'unread':
+            key = None
+            return _err(pr.LIST_UNREAD % os.path.join(root, pr.LIST_FILE))
         # (the hand's way out; the command is not the sentence's last word - protect says why)
         # (where the remembered KEY alone refuses there is no line of the folder to empty, and no command is said)
         lines = ([pr.KNOWN_AT + noted_as] if at else []) + ([pr.NOTE + noted_as] if note else [])
@@ -2604,6 +2642,9 @@ class Category(InitCategory):
         # plugged it, which no file of the folder says -, and its next protect counts on the note
         # (a sealed-only repository alone has a list of its own: a file of that name in another one is not noted)
         mark = pr.list_mark(root) if pr.strict(row) else ''
+        if pr.strict(row) and not mark and con:
+            print('cMeta warning: the sealed list that this command wrote could not be read at this moment, and this '
+                  'machine keeps no note of the unprotect: the protect that follows will ask for --take_clear')
         if mark and not pr.keep_machine_note(self.cm, noted_as, mark) and con:
             print('cMeta warning: this machine could not keep its note of the unprotect (the config artifact %s of this '
                   'home): the protect that follows will ask for --take_clear' % pr.PINS)
