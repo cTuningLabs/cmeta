@@ -20,6 +20,7 @@ use is never read or written.
 import base64
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -315,7 +316,11 @@ def test_a_file_sealed_for_keys_that_are_not_here(machine, tmp_path):
     with open(os.path.join(path, '_desc.yaml'), encoding = 'utf-8') as f:
         text = f.read()
     mine = bare.row('the-same-key-under-another-name')
-    text = text.replace(mine['public'], vm2['public']).replace(mine['public_fingerprint'], vm2['public_fingerprint'])
+    # (the fingerprint as the engine writes it, in quotes: twelve characters that are digits alone read as a number
+    # without them - the story of test_protection_fingerprint_as_text.py)
+    text = text.replace(mine['public'], vm2['public'])
+    assert len(re.findall(r'(?m)^public_fingerprint: .*$', text)) == 1, text
+    text = re.sub(r'(?m)^public_fingerprint: .*$', lambda m: "public_fingerprint: '%s'" % vm2['public_fingerprint'], text)
     with open(os.path.join(path, '_desc.yaml'), 'w', encoding = 'utf-8', newline = '\n') as f:
         f.write(text)
     with open(os.path.join(path, 'private.open'), 'wb') as f:

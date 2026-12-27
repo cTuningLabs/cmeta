@@ -692,12 +692,18 @@ sys.stdout.write('LATER ' + json.dumps({'rc': r.get('return', -1), 'error': str(
 
 INSIDE = """
 import json
+import os
 import sys
 from cmeta import CMeta
 from cmeta import protected as pr
 cm = CMeta()
 pr.home_of(cm)
 key = pr.machine_keys(cm)[sys.argv[2]]
+if sys.argv[3] == 'sealed':
+    # a first sealing's list is made by the sealing itself: the list goes once the program holds the key (a folder
+    # of a sealed-only repository that this machine remembers stays locked for whoever comes without the key then)
+    os.unlink(os.path.join(sys.argv[1], pr.LIST_FILE))
+    pr.refresh()
 real, looks, out = pr._row_at, [], {}
 
 
@@ -804,8 +810,7 @@ def test_what_writes_back_and_what_seals_look_at_the_folders_file_once(tmp_path)
     assert files_of(team) == before, 'what the sealed list does not vouch for was written back'
 
     home, team, people = make(tmp_path / 'second', strict = True)
-    (team / M.LIST_FILE).unlink()                         # a first sealing's list is made by the sealing itself
-    b = inside(home, team, 'sealed')
+    b = inside(home, team, 'sealed')                      # (the list is taken out there, once the key is held)
     assert b['looks'] == 1 and 'refused' not in b, b
     s = status(home, 'r-team', '--unattended')
     assert s['rc'] == 0 and s['status'].get('sealed_only') is True and s['status'].get('not_listed') == 0, s

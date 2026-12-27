@@ -446,7 +446,8 @@ def test_a_first_sealing_that_stops_says_that_its_list_is_not_made(tmp_path, str
     if strict:
         # nothing of the repository is read without its list; the same command again refuses and names what it
         # needs itself; with that word the list is made from what the folder holds, and everything is read
-        assert home.read(people / 'p1' / '_desc.yaml') == 'MISSING'
+        said = home.read(people / 'p1' / '_desc.yaml')      # (a sealed-only repository of this machine without its list: said)
+        assert said.endswith('MISSING') and 'stays locked - its sealed list' in said, said[-400:]
         rc, again, out = home.answer('protection', 'protect', 'r-team', '--unattended')
         assert rc != 0 and '--take_clear' in str(again.get('error') or out), out[-600:]
         rc, anew, out = home.answer('protection', 'protect', 'r-team', '--unattended', '--take_clear')
@@ -668,7 +669,7 @@ def test_in_a_sealed_only_repository_a_stop_that_left_one_clear_file_beside_its_
     assert 'The sealed list of this sealed-only repository still names what was written back as sealed' in a['error'], a
     no_advice(a['error'])
     after = names_of(team)
-    in_clear = [n for n in after if not n.endswith('.fpk') and not n.startswith('_cmr.') and '/_cmeta.' not in n]
+    in_clear = [n for n in after if not n.endswith('.fpk') and not n.startswith('_cmr.') and '/_cmeta.' not in n and n != '.gitattributes']
     assert in_clear == ['demo.person/p1/A-note.txt'] and 'demo.person/p1/A-note.txt.fpk' in after, after
     st = counts(home)
     assert st.get('clear_beside_sealed') == 1 and not st.get('waiting') and not st.get('meta_waiting'), st
@@ -756,7 +757,7 @@ def test_a_writing_back_that_found_a_file_and_wrote_none_still_says_what_the_lis
     after = names_of(team)
     assert 'demo.person/p1/A-note.txt' in after and 'demo.person/p1/A-note.txt.fpk' not in after, after
     assert 'demo.person/p1/B-note.txt.fpk' in after and (people / 'p1' / 'B-note.txt').is_dir(), after
-    in_clear = [n for n in after if not n.endswith('.fpk') and not n.startswith('_cmr.') and '/_cmeta.' not in n]
+    in_clear = [n for n in after if not n.endswith('.fpk') and not n.startswith('_cmr.') and '/_cmeta.' not in n and n != '.gitattributes']
     assert in_clear == ['demo.person/p1/A-note.txt'], after              # (the found file alone is in clear)
 
 

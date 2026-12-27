@@ -328,7 +328,10 @@ def test_the_last_reader_stays(story):
 def test_unprotect_writes_every_file_back_byte_for_byte(story):
     rc, r = story['unprotect']
     assert rc == 0 and r['unsealed'] == 6
-    assert story['after'] == story['before']
+    # (what `protect` wrote for git stays - the file that says a sealed file is bytes -, and no other file)
+    after = dict(story['after'])
+    assert after.pop('.gitattributes', None) is not None
+    assert after == story['before']
 
 
 def test_unprotect_takes_the_block_out_and_leaves_the_key_file(story):

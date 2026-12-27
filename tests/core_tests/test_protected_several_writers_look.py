@@ -919,6 +919,21 @@ def test_a_write_of_the_copys_own_meta_that_does_not_come_leaves_the_line_that_c
     assert {n: h for n, h in whole(rb).items() if n != pr.LIST_FILE} == {n: h for n, h in before.items() if n != pr.LIST_FILE}, rec
 
 
+def test_a_link_under_the_name_of_a_lock_is_no_lock_file(tmp_path):
+    """A lock is a plain file of the engine's own. A LINK under a lock's name - whatever it leads to: an empty file,
+    which is what a lock holds, or nothing - is somebody's content: the look asks the name itself and follows no
+    link. (A folder under such a name is asked the same; where a folder's size is above what a lock may hold, its
+    size alone answers - a story with a folder does not show that the question is asked.)"""
+    folder = tmp_path / 'f'
+    folder.mkdir()
+    (folder / 'empty').write_bytes(b'')
+    link_or_skip(folder / 'empty', folder / 'a.yaml.lock')
+    link_or_skip(folder / 'not-there', folder / 'b.yaml.lock')
+    got = {n: files.lock_file_state(str(folder / n)) for n in ('a.yaml.lock', 'b.yaml.lock')}
+    assert got == {'a.yaml.lock': 'content', 'b.yaml.lock': 'content'}, got
+    assert not files.is_lock_file(str(folder / 'a.yaml.lock')) and not files.is_lock_file(str(folder / 'b.yaml.lock'))
+
+
 ###########################################################################################################
 # an artifact that still waits: its UID is written nowhere else, and status names where it waits
 
@@ -985,6 +1000,234 @@ def test_status_says_when_the_list_cannot_be_read(tmp_path, monkeypatch):
 
 
 ###########################################################################################################
+# the line of a meta is the line of the UID that the meta names
+
+P2 = 'a1b2c3d4e5f60001'
+OTHER_UIDS = pytest.mark.parametrize('other', ['0000000000000001', 'ffffffffffffffff'],
+                                     ids = ['a UID that sorts before the one that the list had', 'a UID that sorts after it'])
+
+
+def meta_of(alias, uid, more = ''):
+    return ('artifact: %s,%s\ncategory: demo.person,3d4e5f6071829304\nname: Made Up %s\n%s' % (alias, uid, alias, more)).encode('utf-8')
+
+
+def lines_that_name(L, place):
+    return sorted(u for u, a in L['artifacts'].items() if isinstance(a, dict) and a.get('meta') == place)
+
+
+def counted(root, key):
+    """What status counts as not vouched for, sealed or read: {word: how many}."""
+    st = pr.status(str(root), key)
+    return {w: len(st[w]) for w in VOUCHED if st.get(w)}
+
+
+def test_an_artifact_renamed_to_the_name_of_one_that_was_deleted_takes_the_line_that_was_left_there(tmp_path, monkeypatch):
+    """A folder that goes without the engine - removed by hand here - tells the sealed list nothing: the line of
+    the artifact that was there stays, and names its meta. Another artifact is renamed to that name - as the command does it: the look, the turns, the folder, moved(). Its
+    meta arrives at the place that the line names, and the line goes with the move: the line of a meta is the line
+    of the UID that the meta names. status counts nothing, the artifact is read, and a writing back goes on."""
+    root, key, row = make(tmp_path)
+    as_a_home(monkeypatch, row)
+    pr.set_keys({row['uid']: key})
+    p1, p2 = root / 'demo.person' / 'p1', root / 'demo.person' / 'p2'
+    place, elsewhere = 'demo.person/p2/_cmeta.yaml', '00000000000000b3'
+    assert raised(lambda: pr.write_meta(row, key, str(root / 'demo.person' / 'p3' / '_cmeta.yaml'), meta_of('p3', elsewhere))) == ''
+    shutil.rmtree(str(p2))
+    left = lines_that_name(from_file(row, key), place)
+    looked = pr.move_refused(str(p1), str(p2))
+    with pr.move_turns(str(p1), str(p2)) as why:
+        os.rename(str(p1), str(p2))
+        said = raised(lambda: pr.moved(str(p1), str(p2)))
+    L = from_file(row, key)
+    pr.forget()
+    rec = {'the line that the delete left': left, 'the looks said': [looked, why], 'moved said': said or 'nothing',
+           'the lines that name the meta': lines_that_name(L, place), 'the UID of the one that was deleted has a line': P2 in L['artifacts'],
+           'the line of an artifact that lies elsewhere names': (L['artifacts'].get(elsewhere) or {}).get('meta'),
+           'counted': counted(root, key), 'left out': pr.unlisted({'repo_uid': row['uid'], 'artifact_uid': P1}, str(p2))}
+    rec['a writing back said'] = raised(lambda: pr.unseal_repository(str(root), key))[:200] or 'nothing'
+    assert left == [P2] and looked is None and why is None and said == '', rec
+    assert rec['the lines that name the meta'] == [P1] and not rec['the UID of the one that was deleted has a line'], rec
+    assert rec['the line of an artifact that lies elsewhere names'] == 'demo.person/p3/_cmeta.yaml', rec
+    assert rec['counted'] == {} and rec['left out'] is False and rec['a writing back said'] == 'nothing', rec
+
+
+def test_the_limit_an_artifact_whose_folder_was_removed_by_hand_and_is_put_back_as_it_was_is_vouched_for_again(tmp_path, monkeypatch):
+    """A folder that goes WITHOUT the engine - removed by hand here - tells the sealed list nothing: its lines stay,
+    and status counts their places as gone. Somebody who writes the folder and kept the files of the artifact puts
+    them back, byte for byte: the list vouches for them as before - the artifact is read again, and status counts
+    nothing. (A holder's delete tells the list, and an artifact that takes the name takes the folder in the list:
+    test_protected_delete_tells_list.py.)"""
+    root, key, row = make(tmp_path)
+    as_a_home(monkeypatch, row)
+    pr.set_keys({row['uid']: key})
+    p2 = root / 'demo.person' / 'p2'
+    shutil.copytree(str(p2), str(tmp_path / 'kept'))
+    shutil.rmtree(str(p2))
+    pr.forget()
+    gone = counted(root, key)
+    shutil.copytree(str(tmp_path / 'kept'), str(p2))
+    pr.forget()
+    rec = {'counted while it is gone': gone, 'counted when it is back': counted(root, key),
+           'left out when it is back': pr.unlisted({'repo_uid': row['uid'], 'artifact_uid': P2}, str(p2))}
+    assert rec['counted while it is gone'] == {'gone': 2}, rec
+    assert rec['counted when it is back'] == {} and rec['left out when it is back'] is False, rec
+
+
+@OTHER_UIDS
+def test_a_line_that_names_a_meta_under_another_uid_counts_for_nothing_and_goes_with_the_next_write(tmp_path, monkeypatch, other):
+    """However a second line came to name a meta, the line that counts is the line of the UID that the meta names -
+    as a reader asks. status counts nothing, whichever of the two UIDs sorts first (it does not keep one line per
+    place), and the artifact is read. The next write of that meta by a holder takes the other line away."""
+    root, key, row = make(tmp_path)
+    as_a_home(monkeypatch, row)
+    pr.set_keys({row['uid']: key})
+    place = 'demo.person/p1/_cmeta.yaml'
+    with pr.turn(str(root)):
+        L = pr._list_to_write(row, key)
+        L['artifacts'][other] = {'meta': place, 'sha256': '0' * 64}
+        pr._write_list(row, key, L)
+    pr.forget()
+    rec = {'the lines that name the meta': lines_that_name(from_file(row, key), place), 'counted': counted(root, key),
+           'left out': pr.unlisted({'repo_uid': row['uid'], 'artifact_uid': P1}, str(root / 'demo.person' / 'p1'))}
+    rec['a write of the meta said'] = raised(lambda: pr.write_meta(row, key, str(root / 'demo.person' / 'p1' / '_cmeta.yaml'),
+                                                                   meta_of('p1', P1, 'tags:\n- checked\n'))) or 'nothing'
+    rec['the lines that name the meta after it'] = lines_that_name(from_file(row, key), place)
+    rec['counted after it'] = counted(root, key)
+    assert rec['the lines that name the meta'] == sorted([P1, other]), rec              # the state: two lines for one meta
+    assert rec['counted'] == {} and rec['left out'] is False, rec
+    assert rec['a write of the meta said'] == 'nothing' and rec['the lines that name the meta after it'] == [P1], rec
+    assert rec['counted after it'] == {}, rec
+
+
+@OTHER_UIDS
+def test_while_the_write_of_a_copys_own_meta_is_under_way_the_line_of_before_is_its_line(tmp_path, monkeypatch, other):
+    """The write of a copy's own meta takes the line of the UID that came along out of the list, and the list keeps
+    it as a line of before. The writer is killed after its first write of the list, before a file is put in place:
+    the folder holds the meta that came along, byte for byte. Until the next writer settles it the line of before is
+    the line - a reader by the UID that the meta names is not left out, and status counts nothing, whichever of the
+    two UIDs sorts first. The next writer settles it: the line that came along is back."""
+    (ra, ka, rowa), (rb, kb, rowb), src, dst = two(tmp_path, monkeypatch)
+    shutil.copytree(str(src), str(dst))
+    assert raised(lambda: pr.moved(str(src), str(dst), copy = True)) == ''
+    pr.forget()
+    files_before = {n: h for n, h in whole(rb).items() if n != pr.LIST_FILE}
+    real, refused = pr._put, []
+
+    def put(tmp, path):
+        if os.path.basename(str(path)) == pr.LIST_FILE:
+            return real(tmp, path)
+        refused.append(os.path.basename(str(path)))
+        raise PermissionError(13, 'made up: the writer is stopped here', str(path))
+
+    with monkeypatch.context() as m:
+        seen = cut_at_the_second_write_of_the_list(m)       # (the list is written once, and never settled by this writer)
+        m.setattr(pr, '_put', put)
+        said = raised(lambda: pr.write_meta(rowb, kb, str(dst / '_cmeta.yaml'), meta_of('from-a', other)))
+    pr.forget()
+    pr._lists.clear()
+    L = from_file(rowb, kb)
+    rec = {'the write said': said[:60], 'writes of the list': len(seen), 'puts that did not come': refused,
+           'every file is the one of before': {n: h for n, h in whole(rb).items() if n != pr.LIST_FILE} == files_before,
+           'under way': sorted(pr._was(L)[1]), 'the lines that name the meta meanwhile': lines_that_name(L, COPIED),
+           'left out meanwhile': pr.unlisted({'repo_uid': rowb['uid'], 'artifact_uid': P1}, str(dst)), 'counted meanwhile': counted(rb, kb)}
+    settled = raised(lambda: pr.write_sealed(rowb, kb, str(rb / 'demo.person' / 'p2' / 'other.txt'), b'another file\n'))
+    pr.forget()
+    after = from_file(rowb, kb)
+    rec.update({'the next writer said': settled or 'nothing', 'the lines that name the meta after it': lines_that_name(after, COPIED),
+                'under way after it': bool(after.get('was')), 'counted after it': counted(rb, kb)})
+    # the state: the writer was stopped after its first write of the list, and no file of it came
+    assert said.startswith('Cut') and len(seen) == 2 and refused and rec['every file is the one of before'], rec
+    assert P1 in rec['under way'] and rec['the lines that name the meta meanwhile'] == [other], rec
+    assert rec['left out meanwhile'] is False and rec['counted meanwhile'] == {}, rec
+    assert rec['the next writer said'] == 'nothing' and rec['the lines that name the meta after it'] == [P1], rec
+    assert not rec['under way after it'] and rec['counted after it'] == {}, rec
+
+
+def test_a_line_of_before_that_comes_back_beside_the_line_of_a_meta_counts_for_nothing(tmp_path, monkeypatch):
+    """A line of BEFORE can come back for a meta that has its line by then. A holder writes the meta of p2 with the
+    UID of p1 while another program has p2's clear part for itself: nothing of that write comes, and it stays under
+    way - the list keeps the line of before of p1's UID, which names p1's meta. Meanwhile p1's meta is written with
+    a UID of its own. The other program lets go and the next writer settles: the first write did not come, and its
+    line of before is back - a second line for p1's meta, under a UID that the meta no longer names. It counts for
+    nothing: status counts nothing, the artifact is read under its own UID, and the next write of the meta takes
+    that line away."""
+    root, key, row = make(tmp_path)
+    as_a_home(monkeypatch, row)
+    pr.set_keys({row['uid']: key})
+    m1, m2 = root / 'demo.person' / 'p1' / '_cmeta.yaml', root / 'demo.person' / 'p2' / '_cmeta.yaml'
+    place, new = 'demo.person/p1/_cmeta.yaml', '0000000000000001'
+    real, refused = pr._put, []
+
+    def put(tmp, path):
+        if os.path.normcase(os.path.dirname(os.path.abspath(str(path)))) == os.path.normcase(str(m2.parent)):
+            refused.append(os.path.basename(str(path)))
+            raise PermissionError(13, 'made up: another program has this file for itself', str(path))
+        return real(tmp, path)
+
+    with monkeypatch.context() as m:
+        fired = cannot_be_read(m, m2)
+        m.setattr(pr, '_put', put)
+        first = raised(lambda: pr.write_meta(row, key, str(m2), meta_of('p2', P1)))
+        waits_for = sorted(pr._was(from_file(row, key))[1])
+        second = raised(lambda: pr.write_meta(row, key, str(m1), meta_of('p1', new)))
+    third = raised(lambda: pr.write_sealed(row, key, str(root / 'demo.person' / 'p2' / 'other.txt'), b'another file\n'))
+    pr.forget()
+    L = from_file(row, key)
+    rec = {'1 said': first[:90], 'puts that were refused': refused, 'reads that failed': len(fired), 'under way after 1': waits_for,
+           '2 said': second[:160] or 'nothing', '3 said': third or 'nothing', 'under way in the end': bool(L.get('was')),
+           'the lines that name the meta of p1': lines_that_name(L, place), 'counted': counted(root, key),
+           'left out': pr.unlisted({'repo_uid': row['uid'], 'artifact_uid': new}, str(m1.parent))}
+    rec['a write of the meta said'] = raised(lambda: pr.write_meta(row, key, str(m1), meta_of('p1', new, 'tags:\n- checked\n'))) or 'nothing'
+    rec['the lines that name the meta after it'] = lines_that_name(from_file(row, key), place)
+    rec['counted after it'] = counted(root, key)
+    assert first.startswith('PermissionError') and refused and fired and P1 in waits_for, rec      # the state of the first write: reached
+    assert second == '' and third == '' and not rec['under way in the end'], rec
+    assert rec['the lines that name the meta of p1'] == sorted([new, P1]), rec                      # the state: two lines for one meta
+    assert rec['counted'] == {} and rec['left out'] is False, rec
+    assert rec['a write of the meta said'] == 'nothing' and rec['the lines that name the meta after it'] == [new], rec
+    assert rec['counted after it'] == {}, rec
+
+
+def test_a_meta_that_the_list_names_under_the_uid_of_an_artifact_that_still_waits_gets_no_other_uid(tmp_path, monkeypatch):
+    """The list keeps ONE line of before per artifact - also for a UID that the list names THIS meta under. A write
+    of p1's meta is cut, and what lies at its clear part cannot be read (a folder lies there): p1's UID stays under
+    way. Somebody who writes the folder puts a folder p9 there, with a clear meta that names p1's UID and a clear
+    file, and the holder seals what waits, on their word: the line of p1's UID names p9's meta now, and the UID is
+    still under way. A write of p9's meta with a UID of its own would take that line, and write over the line of
+    before that the list keeps for p1's UID: it is refused, says under which UID the list names the meta, and the
+    list is not changed."""
+    root, key, row = make(tmp_path)
+    as_a_home(monkeypatch, row)
+    pr.set_keys({row['uid']: key})
+    meta, there = root / 'demo.person' / 'p1' / '_cmeta.yaml', root / 'demo.person' / 'p9' / '_cmeta.yaml'
+    with monkeypatch.context() as m:
+        seen = cut_at_the_second_write_of_the_list(m)
+        cut = raised(lambda: pr.write_meta(row, key, str(meta), NEW_META))
+    os.remove(str(meta))
+    meta.mkdir()
+    write(there, meta_of('p9', P1))
+    write(there.parent / 'note.txt', 'written in clear by a program\n')
+    sealing = raised(lambda: pr.seal_repository(str(root), key, take_clear = True))
+    before = from_file(row, key)
+    kept = pr._was(before)[1].get(P1)
+    listed = digest(root / pr.LIST_FILE)
+    said = raised(lambda: pr.write_meta(row, key, str(there), meta_of('p9', '0000000000000001')))
+    after = from_file(row, key)
+    rec = {'the cut write said': cut[:20], 'writes of the list by it': len(seen), 'the sealing said': sealing[:120] or 'nothing',
+           'under way before the write': sorted(pr._was(before)[1]), 'files under way': sorted(pr._was(before)[0]),
+           'the line of the UID of p1 names': (before['artifacts'].get(P1) or {}).get('meta'), 'the write at p9 said': said[:330] or 'nothing',
+           'the list changed': digest(root / pr.LIST_FILE) != listed,
+           'the list still keeps the line of before': pr._was(after)[1].get(P1) == kept and kept is not None}
+    # the state: reached - the UID is under way, its line names the meta of p9, and the sealed whole of p9 is not under way
+    assert cut.startswith('Cut') and len(seen) == 2 and sealing == '', rec
+    assert P1 in rec['under way before the write'] and rec['the line of the UID of p1 names'] == 'demo.person/p9/_cmeta.yaml', rec
+    assert 'demo.person/p9/' + pr.META_SEALED not in rec['files under way'], rec
+    assert said.startswith('PermissionError: ') and 'is not settled' in said, rec
+    assert 'the artifact under whose UID the sealed list names this meta (%s)' % P1 in said, rec
+    assert not rec['the list changed'] and rec['the list still keeps the line of before'], rec
+
+
+###########################################################################################################
 # at the command line, in a cMeta home of its own: every step is a process of its own
 
 REPO_CATEGORY = 'repo,f4f792ab40c7498f'
@@ -1030,7 +1273,9 @@ print('ANSWER ' + json.dumps(out))
 #   first    at the first read that the COMMAND makes, once (another program has the file for itself for one moment;
 #            a read that is made while the machine's own keys are opened, before the command, is not the command's)
 #   mark     at the first read that takes the mark of the list (list_mark), once
+#   opening  at the first read that is made while the machine's own keys are opened (machine_keys), once
 #   turn     at the first read that the sealing makes, inside its turn (seal_repository), once
+#   no-note  as `first` - and this machine cannot keep the note that the command puts back (says "NOT-KEPT <n>")
 #   later    when a move has its turns for another artifact than the first one of this command line
 AT_THE_COMMAND_LINE = '''
 import os
@@ -1069,8 +1314,9 @@ def read(p, patient = True):
     not_the_first = how == 'later' and later()
     if os.path.normcase(os.path.abspath(str(p))) == victim and (how == 'always' or (how == 'turns' and under('move_turns'))
                                                               or (how == 'moved' and under('_moved'))
-                                                              or (how == 'first' and not fired and not under('machine_keys'))
+                                                              or (how in ('first', 'no-note') and not fired and not under('machine_keys'))
                                                               or (how == 'mark' and not fired and under('list_mark'))
+                                                              or (how == 'opening' and not fired and under('machine_keys'))
                                                               or (how == 'turn' and not fired and under('seal_repository'))
                                                               or not_the_first):
         fired.append(1)
@@ -1079,6 +1325,9 @@ def read(p, patient = True):
 
 
 pr._read = read
+not_kept = []
+if how == 'no-note':
+    pr.put_machine_note_back = lambda cm, name, note: bool(not_kept.append(1))
 sys.argv = ['cmeta'] + sys.argv[3:]
 code = 0
 try:
@@ -1087,6 +1336,7 @@ except SystemExit as e:
     code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
 sys.stdout.flush()
 print('FIRED %d' % len(fired), flush = True)
+print('NOT-KEPT %d' % len(not_kept), flush = True)
 sys.exit(code)
 '''
 
@@ -1289,6 +1539,23 @@ def story(tmp_path_factory):
     rc, out = home.cx('protection', 'protect', 'r-from', '--unattended', '-q')
     s['turn'].update({'again rc': rc, 'again out': out, 'status': home.status('r-from'), 'reads': home.reads(gpu('r-from', 'g-stays'))})
 
+    # the same sealing, and this machine cannot keep the note that the command puts back: the command says that
+    # too, and the protect that follows asks for the holder's word
+    rc, out = home.cx('protection', 'unprotect', 'r-from', '--unattended', '-q')
+    s['note not kept'] = {'unprotect rc': rc, 'unprotect out': out}
+    rc, fired, out = home.with_a_list_that_cannot_be_read('no-note', lists['r-from'], 'protection', 'protect', 'r-from', '--unattended', '-q')
+    s['note not kept'].update({'rc': rc, 'fired': fired, 'out': out, 'not kept': int((re.findall(r'^NOT-KEPT (\d+)$', out, re.M) or ['-1'])[-1])})
+    rc, out = home.cx('protection', 'protect', 'r-from', '--unattended', '-q')
+    s['note not kept'].update({'then rc': rc, 'then out': out})
+    rc, out = home.cx('protection', 'protect', 'r-from', '--unattended', '--take_clear', '-q')
+    s['note not kept'].update({'on the word rc': rc, 'on the word out': out, 'status': home.status('r-from'),
+                               'reads': home.reads(gpu('r-from', 'g-stays'))})
+
+    # the list cannot be read at the moment when the machine's own keys are opened, before the command: said as what
+    # it is - and the command, a moment later, reads
+    rc, fired, out = home.with_a_list_that_cannot_be_read('opening', lists['r-from'], 'demo.gpu', 'find', 'r-from:g-stays', '-q')
+    s['opening'] = {'rc': rc, 'fired': fired, 'out': out}
+
     # (where a pipe can lie in a folder) a pipe under the name of the other repository's list: no command waits at it
     s['pipe'] = {}
 
@@ -1483,5 +1750,30 @@ def test_at_the_command_a_sealing_whose_own_look_at_the_list_fails_leaves_everyt
     assert s['fired'] == 1 and s['rc'] != 0 and UNREAD in s['out'] and 'taken out again: everything is as before the command' in s['out'], s['out'][-900:]
     assert s['every file is the one of before'] and s['the notes before'] >= 1 and s['the notes are as they were'], facts
     assert s['again rc'] == 0 and 'this machine wrote it back in clear with unprotect' in s['again out'], s['again out'][-700:]
+    assert s['status'].get('sealed_only') is True and all(not s['status'].get(w) for w in VOUCHED), s['status']
+    assert s['reads'] == {'desc': 'note: the text of g-stays\n', 'price': 'the price of g-stays'}, s['reads']
+
+
+def test_at_the_command_a_list_that_cannot_be_read_while_the_machines_keys_are_opened_is_said_as_that(story):
+    """The machine opens its own keys before the command, and looks at the sealed list of a sealed-only repository
+    that it opened. At that ONE moment another program has the list for itself: the warning says that the list
+    cannot be read at this moment - not that it "is not there or does not open with its key" -, and the command
+    itself, a moment later, reads the list and finds the artifact."""
+    s = story['opening']
+    assert s['fired'] == 1 and s['rc'] == 0, s['out'][-700:]
+    assert 'is read at this moment' in s['out'] and 'cannot be read (another program has the file for itself' in s['out'], s['out'][-700:]
+    assert 'is not there or does not open with its key' not in s['out'] and 'g-stays' in s['out'], s['out'][-700:]
+
+
+def test_at_the_command_a_sealing_that_cannot_read_the_list_and_cannot_keep_its_note_says_so(story):
+    """As above - `protect` after this machine's own `unprotect` cannot read the list for one moment -, and this
+    machine cannot keep the note that the command wants to put back. The command says that too: the `protect` that
+    follows asks for the holder's word, as it was told, and seals on that word."""
+    s = story['note not kept']
+    assert s['unprotect rc'] == 0, s['unprotect out'][-500:]
+    assert s['fired'] == 1 and s['not kept'] == 1 and s['rc'] != 0 and UNREAD in s['out'], s['out'][-900:]
+    assert 'could not keep its note of the unprotect' in s['out'] and '--take_clear' in s['out'], s['out'][-900:]
+    assert s['then rc'] != 0 and '--take_clear' in s['then out'], s['then out'][-700:]
+    assert s['on the word rc'] == 0, s['on the word out'][-500:]
     assert s['status'].get('sealed_only') is True and all(not s['status'].get(w) for w in VOUCHED), s['status']
     assert s['reads'] == {'desc': 'note: the text of g-stays\n', 'price': 'the price of g-stays'}, s['reads']

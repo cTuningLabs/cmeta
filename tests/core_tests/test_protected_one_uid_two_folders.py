@@ -8,8 +8,9 @@ the default setting (`duplicate_uids: warn`) the folder in the index answered fo
 planted folder, a holder's `load` got the planted copy, and a holder's `update` was written into it in clear.
 
 Now a pair COUNTS where the folder left out lies in a protected repository that the home knows as one by more than
-the word of its folder - the call holds its key, or this machine kept a pin of its key when it opened it - and the
-folder in the index does not lie in that repository:
+the word of its folder - the call holds its key, or this machine opened it before: the home's list of repositories
+keeps that in the line of the folder, and the machine kept a pin of its key - and the folder in the index does not
+lie in that repository:
 
 - a lookup that names the pair (the UID, the alias of either folder) is refused and says both folders - nothing is
   read, nothing is written; a lookup of many (a pattern, a tag, everything) goes on without the pair and says so;
@@ -18,6 +19,11 @@ folder in the index does not lie in that repository:
   that takes away a copy which the sealed list of its repository, opened by this call, names; Enter skips;
   `--remove_identical` moves nothing of a pair with a copy in a protected repository;
 - a folder that only CALLS itself protected (a file named as a key file, a block in _cmr.yaml) makes no pair count;
+- a folder of which the home's list keeps that this machine opened a protected repository there IS that repository
+  whatever its clear files say by now: one that no longer says so - its block, its sealed list taken away - stays
+  locked, and the pair counts as it did; a home that keeps no such word of the folder (an engine of before the
+  word left it so, or the holder said `cx protection forget`) knows the repository by its pin, or by the word of
+  its folder alone;
 - where the index keeps the protected repository's own artifact, and for two plain folders, the answers are the
   ones the setting always gave;
 - one name that meets an artifact inside a protected repository and one outside it is not written through, and, in
@@ -28,7 +34,8 @@ folder in the index does not lie in that repository:
 - a copy in the index that is deleted, or given another UID, hands the record to the folder left out;
 - all of it is asked of the index: a folder that came into a protected repository with no index run is known after
   one, and not before;
-- what the machine remembers is read through the engine object of the lookup itself, whatever the call may see and
+- what the machine remembers is read - for a folder of which the home's list keeps no word; for one of which it
+  keeps the word nothing is read - through the engine object of the lookup itself, whatever the call may see and
   with nothing of the call set aside (its scope stays, also for the threads of a page), and a pin is asked under
   what is a UID.
 
@@ -192,6 +199,21 @@ def pair_of(who, uid, category = 'demo.person'):
 
 def same(paths, *folders):
     return sorted(pathlib.Path(p) for p in paths) == sorted(pathlib.Path(f) for f in folders)
+
+
+def no_word_of_the_folder(home):
+    """A home that keeps no word of the folder (an engine of before this step left it so; `cx protection forget`
+    does the same on the holder's word): the key `protected` taken out of the `meta` of every line of the home's
+    list of repositories. Answers how many lines kept one. What the machine remembers beside it - its pins - stays."""
+    file = pathlib.Path(home.path) / 'repos.json'
+    listed = json.loads(file.read_text(encoding = 'utf-8'))
+    kept = [line['meta'] for line in listed.values() if isinstance(line, dict) and isinstance(line.get('meta'), dict) and 'protected' in line['meta']]
+    for meta in kept:
+        del meta['protected']
+    new = file.with_name(file.name + '.by-hand')
+    new.write_text(json.dumps(listed, indent = 2), encoding = 'utf-8')
+    os.replace(str(new), str(file))
+    return len(kept)
 
 
 MODES = pytest.mark.parametrize('mode', ['warn', 'error'])
@@ -460,25 +482,48 @@ def test_the_plain_repository_of_the_planted_folder_calls_itself_protected_and_t
     assert a['rc'] == 0 and a['names'] == [REAL] and same(a['paths'], real), a
 
 
-def test_a_machine_that_keeps_no_pin_and_a_call_without_the_key_answer_as_the_setting_says(tmp_path):
+def test_a_machine_that_keeps_no_pin_and_no_word_of_the_folder_and_a_call_without_the_key_answer_as_the_setting_says(tmp_path):
     nobody, holder, folders, uid = made(tmp_path, 'warn', strict = False)
     real = folders['r-team'] / 'demo.person' / 'p1'
     planted = planted_in(nobody, folders, uid)
     assert asked(nobody, 'demo.person', 'load', 'p1,' + uid)['rc'] != 0          # (this machine keeps a pin: refused)
 
-    # the machine's line for the repository is taken out of what it remembers (as for a new key): a call without
-    # the key knows nothing of the repository but the word of its folder - the planted folder answers, as the
-    # setting says, as it always did for such a call
+    def the_list_keeps_the_folder():
+        rc, said = nobody.cx('protection', 'status', 'r-team')
+        assert rc == 0, said[-600:]
+        return 'kept as protected: True' in said
+
+    # the machine's line for the repository is taken out of what it remembers (as for a new key). The home's list
+    # of repositories still keeps that this machine opened the repository in its folder: the pair counts as it
+    # did - a call without the key is refused, and the planted folder answers for nothing
     rc, out = nobody.cx('config', 'set', 'local:protection-pins', '--meta.' + TEAM_UID + '=', '-q')
     assert rc == 0, out[-600:]
+    assert the_list_keeps_the_folder()
+    for words in (['load', 'p1,' + uid], ['load', 'p1'], ['load', uid]):
+        a = asked(nobody, 'demo.person', *words)
+        assert a['rc'] != 0 and TWO_FOLDERS in a['error'] and str(planted) in a['error'] and a['paths'] == [] and a['names'] == [], (words, a)
+        assert PLANTED not in a['said'] and str(real) not in a['said'], (words, a)
+    d, said = pair_of(nobody, uid)
+    assert (d['left_out_protected'], d['left_out_known'], d['concerned']) == (True, 'pin', True), d
+    assert 'this machine has opened it before (it keeps that it did), and this call does not hold its key' in said, said[-900:]
+
+    # a home that keeps no word of the folder either: a call without the key knows nothing of the repository but
+    # the word of its folder - the planted folder answers, as the setting says, as it always did for such a call
+    assert no_word_of_the_folder(nobody) == 1 and not the_list_keeps_the_folder()
     a = asked(nobody, 'demo.person', 'load', 'p1,' + uid)
     assert a['rc'] == 0 and a['names'] == [PLANTED] and same(a['paths'], planted), a
     d, said = pair_of(nobody, uid)
     assert (d['left_out_protected'], d['left_out_known'], d['concerned']) == (True, '', False), d
-    # a call that holds the key: the pair counts - and the machine keeps the pin again from then on
+    assert 'only its folder says so' in said, said[-900:]
+    # a call that holds the key: the pair counts - and the machine keeps the pin again from then on, and the
+    # home's list the word of the folder
     assert refused_for_both(asked(holder, 'demo.person', 'load', 'p1,' + uid), uid, real, planted)
+    assert the_list_keeps_the_folder()
     a = asked(nobody, 'demo.person', 'load', 'p1,' + uid)
     assert a['rc'] != 0 and TWO_FOLDERS in a['error'] and PLANTED not in a['said'], a
+    lines = json.loads(list((tmp_path / 'home').rglob('protection-pins/data.json'))[0].read_text(encoding = 'utf-8'))
+    pinned = sorted(name for name, value in lines.items() if value)
+    assert TEAM_UID in pinned, pinned                                            # (the pin, under the UID of the repository)
 
 
 def test_what_the_machine_remembers_cannot_be_read_and_the_pair_still_counts(tmp_path):
@@ -489,7 +534,19 @@ def test_what_the_machine_remembers_cannot_be_read_and_the_pair_still_counts(tmp
     assert len(kept) == 1, kept
     kept[0].write_text('null', encoding = 'utf-8')                     # (there, and no dictionary: it cannot be read)
 
-    # what the machine remembers of the repository is not guessed: for a call without the key the pair counts
+    # the home's list of repositories keeps that this machine opened the repository in its folder: what cannot be
+    # read is not asked - for a call without the key the pair counts, and nothing is said of a memory that
+    # cannot be read
+    a = asked(nobody, 'demo.person', 'load', 'p1,' + uid)
+    assert a['rc'] != 0 and TWO_FOLDERS in a['error'] and a['names'] == [] and PLANTED not in a['said'], a
+    d, said = pair_of(nobody, uid)
+    assert (d['left_out_protected'], d['left_out_known'], d['concerned']) == (True, 'pin', True), d
+    assert 'this machine has opened it before (it keeps that it did), and this call does not hold its key' in said, said[-900:]
+    assert 'cannot be read at this moment' not in said, said[-900:]
+
+    # a home that keeps no word of the folder: what the machine remembers of the repository is asked, cannot be
+    # read, and is not guessed - for a call without the key the pair counts
+    assert no_word_of_the_folder(nobody) == 1
     a = asked(nobody, 'demo.person', 'load', 'p1,' + uid)
     assert a['rc'] != 0 and TWO_FOLDERS in a['error'] and a['names'] == [] and PLANTED not in a['said'], a
     d, said = pair_of(nobody, uid)
@@ -634,7 +691,7 @@ def test_duplicates_says_what_is_known_of_the_repository_of_each_copy(tmp_path, 
     # a call without the key, on the machine that keeps the pin: the list cannot be asked, and it says what it knows
     d, said = pair_of(nobody, uid)
     assert (d[side + '_protected'], d[side + '_known'], d[side + '_vouched'], d[side + '_list']) == (True, 'pin', None, 'key'), d
-    assert 'this machine has opened it before (it keeps a pin of its key), and this call does not hold its key' in said, said[-900:]
+    assert 'this machine has opened it before (it keeps that it did), and this call does not hold its key' in said, said[-900:]
     assert d['concerned'] is (order[0] == 'r-open'), d
 
 
@@ -657,16 +714,32 @@ def test_duplicates_says_a_folder_inside_the_sealed_only_repository_that_its_lis
 
 def test_a_sealed_list_that_is_gone_is_said_as_that_and_enter_skips(tmp_path):
     nobody, holder, folders, uid = made(tmp_path, 'warn')
-    real = folders['r-team'] / 'demo.person' / 'p1'
+    team = folders['r-team']
+    real = team / 'demo.person' / 'p1'
     planted = planted_in(nobody, folders, uid)
-    (folders['r-team'] / '_cmr.sealed.fpk').unlink()                   # (a hand without a key)
+    (team / '_cmr.sealed.fpk').unlink()                                # (a hand without a key)
+    before = files_of(team)
 
+    # the home's list of repositories keeps the folder as a sealed-only repository that this machine opened: without
+    # its sealed list the folder stays locked - for the call of a holder too -, and the reason is said as that
     d, said = pair_of(holder, uid)
-    assert (d['left_out_protected'], d['left_out_known'], d['left_out_vouched'], d['left_out_list'], d['concerned']) == (True, 'key', None, 'gone', True), d
+    assert (d['left_out_protected'], d['left_out_known'], d['left_out_vouched'], d['left_out_list'], d['concerned']) == (True, 'locked', None, 'gone', True), d
     assert 'no sealed list of it opens for this call' in said and 'does NOT name' not in said, said[-900:]
+    assert 'it stays locked for every call' in said and 'its sealed list (_cmr.sealed.fpk) is not in the folder' in said, said[-1500:]
     out, state = fix(holder)                                           # Enter
     assert '[s]' in out and 'Settled: 0, skipped: 1' in out and real.is_dir() and planted.is_dir(), out[-900:]
     assert uid_of(real) == uid                                         # (no other UID for the protected repository's own artifact)
+    # the answer that touches nothing of the folder that stays locked is offered: the copy in the index goes
+    assert '   k  ' in out, out[-900:]
+
+    # nothing is written into the folder that stays locked, and nothing is taken out of it, until it is put right:
+    # not a new UID for the copy in it, and not that copy moved to the trash - whatever is answered
+    for answer in ('n', 'r'):
+        out, state = fix(holder, answer)
+        now = files_of(team)
+        changed = sorted(name for name in set(before) | set(now) if before.get(name) != now.get(name))
+        assert changed == [] and not state.get('settled'), (answer, changed, state.get('settled'), out[-900:])
+    assert real.is_dir() and planted.is_dir() and uid_of(real) == uid
 
 
 @ORDERS
@@ -987,15 +1060,46 @@ def test_the_protected_folder_made_not_as_registered_still_counts_on_the_machine
     assert a['rc'] != 0 and {n: files_of(f) for n, f in folders.items()} == before and in_clear(tmp_path) == [], a
 
 
-def test_the_block_taken_out_of_the_protected_folder_is_the_limit_that_it_was(tmp_path):
+def test_the_block_taken_out_of_the_protected_folder_leaves_it_locked_where_the_home_keeps_its_word_and_is_the_limit_that_it_was_where_it_keeps_none(tmp_path):
     nobody, holder, folders, uid = made(tmp_path, 'warn')
+    team = folders['r-team']
     planted = planted_in(nobody, folders, uid)
-    A.block_out_by_hand(folders['r-team'])                             # (a hand in the protected folder itself, without a key)
+    A.block_out_by_hand(team)                                          # (a hand in the protected folder itself, without a key)
+    before = {n: files_of(f) for n, f in folders.items()}
+    warning = 'cMeta warning: the protected repository in %s stays locked - the block "protected:" is not in its _cmr.yaml any more. ' % team
 
-    # no file says any more that the folder is a protected repository: the pair is two folders with one UID, and
-    # the folder in the index answers as the setting says (the page says this limit of the block)
-    a = asked(holder, 'demo.person', 'load', 'p1,' + uid)
-    assert a['rc'] == 0 and a['names'] == [PLANTED] and same(a['paths'], planted), a
+    # no file says any more that the folder is a protected repository - the home's list of repositories does: this
+    # machine opened one there. The folder stays locked, and the holder's command says so, once; the pair counts
+    # for every call, the planted folder answers for nothing, and what the holder writes lands nowhere
+    for who in (holder, nobody):
+        for words in (['load', 'p1,' + uid], ['load', 'p1'], ['load', uid]):
+            a = asked(who, 'demo.person', *words)
+            assert a['rc'] != 0 and TWO_FOLDERS in a['error'] and a['paths'] == [] and a['names'] == [] and PLANTED not in a['said'], (who is holder, words, a)
+            assert who is nobody or a['said'].count(warning) == 1, (words, a)
+    for name in ('p1,' + uid, 'p1', 'r-team:p1'):
+        a = asked(holder, 'demo.person', 'update', name, '--meta.salary=' + PRIVATE, '-q')
+        assert a['rc'] != 0 and a['said'].count(warning) == 1, (name, a)
+    assert {n: files_of(f) for n, f in folders.items()} == before and in_clear(tmp_path) == []
+    for who in (holder, nobody):
+        d, said = pair_of(who, uid)
+        assert pathlib.Path(d['kept']) == planted and (d['left_out_protected'], d['left_out_known'], d['left_out_vouched'], d['left_out_list'], d['concerned']) == \
+            (True, 'locked', None, 'locked', True), (who is holder, d)
+        assert 'the folder no longer says what the machine remembers of it: it stays locked for every call' in said, said[-900:]
+    # `cx protection status` says what is gone, and how the folder is put right
+    rc, said = holder.cx('protection', 'status', 'r-team')
+    assert rc == 0 and 'STAYS LOCKED' in said and 'stays locked: block' in said and 'puts the block back' in said, said[-1500:]
+
+    # the holder says that the folder was made a plain repository on purpose - `cx protection forget`, from a shell:
+    # the home's list keeps no word of the folder, and the limit of the block is the one that it was - the pair is
+    # two folders with one UID, and the folder in the index answers as the setting says
+    rc, said = holder.cx('protection', 'forget', 'r-team')
+    assert rc == 0 and 'this machine no longer keeps that the folder holds a protected repository' in said and 'a plain repository' in said, said[-900:]
+    assert no_word_of_the_folder(holder) == 0                          # (the command took the word away: none is left)
+    for who in (holder, nobody):
+        a = asked(who, 'demo.person', 'load', 'p1,' + uid)
+        assert a['rc'] == 0 and a['names'] == [PLANTED] and same(a['paths'], planted) and 'stays locked' not in a['said'], (who is holder, a)
+    d, said = pair_of(holder, uid)
+    assert (d['left_out_protected'], d['left_out_known'], d['concerned']) == (False, '', False), d
 
 
 # ------------------------------------------------------------------------------ a home with no protected repository
@@ -1405,11 +1509,14 @@ def test_what_the_machine_remembers_is_read_through_the_engine_object_of_the_loo
     # the scope of a call lives on its engine object. Two callers of one process, an engine object and a thread
     # each: A (no key) looks up a pair on the machine that keeps the pin; B is inside a call with a clearance, on the
     # object whose access began last. A's read of the machine's memory goes through A's own object, and the scope of
-    # B's call holds meanwhile (the interleaving is forced by a hook: B looks while A is inside the read)
+    # B's call holds meanwhile (the interleaving is forced by a hook: B looks while A is inside the read).
+    # (The memory is read for a folder of which the home's list keeps no word - the pin is all that the machine
+    # knows the repository by: an engine of before the word left the home so)
     nobody, holder, folders, uid = made(tmp_path, 'warn', strict = False)
     planted_in(nobody, folders, uid)
     cmr = folders['r-open'] / '_cmr.yaml'
     A.write(cmr, cmr.read_text(encoding = 'utf-8') + 'sensitivity: confidential\n')     # (the owner labels the plain repository)
+    assert no_word_of_the_folder(nobody) == 1
     rc, said = nobody.run(['-c', THREADS, uid])
     assert 'THREADS ' in said, said[-1500:]
     rec = json.loads(said[said.index('THREADS ') + 8:].splitlines()[0])
@@ -1484,6 +1591,7 @@ print('AGAIN ' + json.dumps([first, ask()]))
 
 def test_what_a_process_read_of_the_machines_memory_is_read_again_after_a_while(tmp_path):
     # a process that lives long (a server) keeps what a thread read for two seconds, not for good
+    # (a home whose list keeps no word of the folder: the pin is all that the machine knows the repository by)
     nobody, holder, folders, uid = made(tmp_path, 'warn', strict = False)
     planted_in(nobody, folders, uid)
     kept = list((tmp_path / 'home').rglob('protection-pins/data.json'))
@@ -1491,6 +1599,7 @@ def test_what_a_process_read_of_the_machines_memory_is_read_again_after_a_while(
     text = kept[0].read_text(encoding = 'utf-8')
     rc, out = nobody.cx('config', 'set', 'local:protection-pins', '--meta.' + TEAM_UID + '=', '-q')
     assert rc == 0 and kept[0].read_text(encoding = 'utf-8') != text, out[-600:]
+    assert no_word_of_the_folder(nobody) == 1
     rc, said = nobody.run(['-c', AGAIN, uid, str(kept[0]), text])
     assert 'AGAIN ' in said, said[-1500:]
     first, later = json.loads(said[said.index('AGAIN ') + 6:].splitlines()[0])
@@ -1592,10 +1701,14 @@ def test_duplicates_says_a_folder_that_is_not_as_registered(tmp_path):
     for who in (holder, nobody):
         d, said = pair_of(who, uid)
         assert (d['left_out_protected'], d['left_out_known'], d['left_out_vouched'], d['left_out_list'], d['concerned']) == \
-            (True, 'pin', None, 'strange', True), d
-        assert 'is not the repository that this home registered it as, and nothing of it is opened; this machine keeps a pin' in said, said[-900:]
+            (True, 'locked', None, 'strange', True), d
+        assert ('is not the repository that this home registered it as, and nothing of it is opened; this machine opened a '
+                'protected repository there, and the folder stays locked') in said, said[-900:]
+    # (the folder stays locked on the machine that opened it: nothing that writes into it, or takes its copy out of
+    # it, is offered - the planted copy in the index may go)
     out, state = fix(holder)
-    assert [x for x in 'nrk' if ('   %s  ' % x) in out] == ['n', 'r', 'k'] and 'Settled: 0, skipped: 1' in out, out[-900:]
+    assert [x for x in 'nrk' if ('   %s  ' % x) in out] == ['k'] and 'Settled: 0, skipped: 1' in out, out[-900:]
+    assert 'the copy in the folder that stays locked' in out, out[-900:]
     assert real.is_dir() and planted.is_dir()
 
 
@@ -1875,9 +1988,11 @@ print('BACK ' + json.dumps({'out': out, 'fired': fired}))
 def test_the_scope_of_a_call_is_as_it_was_after_the_read_of_the_machines_memory(tmp_path):
     # a call with a scope (a hidden name, a clearance, a write scope) and no key looks up a pair: the machine's
     # memory is read for it with NOTHING of that scope set aside - it is the same before the lookup, inside the
-    # read, and after
+    # read, and after. (The memory is read for a folder of which the home's list keeps no word: the pin is all
+    # that the machine knows the repository by)
     nobody, holder, folders, uid = made(tmp_path, 'warn', strict = False)
     planted_in(nobody, folders, uid)
+    assert no_word_of_the_folder(nobody) == 1
     rc, said = nobody.run(['-c', BACK, uid])
     assert 'BACK ' in said, said[-1500:]
     rec = json.loads(said[said.index('BACK ') + 5:].splitlines()[0])
@@ -1891,6 +2006,49 @@ def test_the_scope_of_a_call_is_as_it_was_after_the_read_of_the_machines_memory(
     assert o['after'] == o['before'] and o['after the second'] == o['before'], o
     assert o['read again at once'] == 0, o                                      # (kept for the thread)
     assert o['at the end'] == [None, [], 0, 0, False], o
+
+
+def test_a_folder_of_which_the_homes_list_keeps_the_word_is_known_with_no_read_of_the_machines_memory(tmp_path):
+    # the home's list of repositories keeps that this machine opened the protected repository in its folder: a
+    # call without the key that looks up the pair is refused all the same, and the machine's memory is not read
+    # for it - not at the lookup of the pair, not at a lookup of many after it. The scope of the call is as it was
+    nobody, holder, folders, uid = made(tmp_path, 'warn', strict = False)
+    planted_in(nobody, folders, uid)
+
+    def looked():
+        rc, said = nobody.run(['-c', BACK, uid])
+        assert 'BACK ' in said, said[-1500:]
+        rec = json.loads(said[said.index('BACK ') + 5:].splitlines()[0])
+        return rec['out'], rec['fired']
+
+    o, fired = looked()
+    assert fired == [] and o['read again at once'] == 0, fired                  # (no read: the hook did not fire)
+    assert o['lookup'] == {'return': 1, 'two folders': True}, o
+    assert o['before'][0] is not None and o['before'][1:] == [['r-nothing-of-that-name'], 1, 0, False], o
+    assert o['after'] == o['before'] and o['after the second'] == o['before'] and o['at the end'] == [None, [], 0, 0, False], o
+    # ... with the machine's memory emptied too: the word of the home's list is enough
+    kept = list((tmp_path / 'home').rglob('protection-pins/data.json'))
+    assert len(kept) == 1, kept
+    text = kept[0].read_text(encoding = 'utf-8')
+    kept[0].write_text('{}', encoding = 'utf-8')
+    o, fired = looked()
+    assert fired == [] and o['lookup'] == {'return': 1, 'two folders': True}, (o, fired)
+    # ... and where the folder no longer says what the home's list keeps of it (its block taken out by a hand
+    # without a key: it stays locked): no read either, and the pair counts
+    cmr = folders['r-team'] / '_cmr.yaml'
+    said_so = cmr.read_bytes()
+    A.block_out_by_hand(folders['r-team'])
+    o, fired = looked()
+    assert fired == [] and o['lookup'] == {'return': 1, 'two folders': True}, (o, fired)
+    cmr.write_bytes(said_so)
+    # the same lookups in a home that keeps no word of the folder: the memory is read (the hook is one that fires),
+    # and says what the machine knows - nothing, and the planted folder answers; its pin, and the pair counts
+    assert no_word_of_the_folder(nobody) == 1
+    o, fired = looked()
+    assert fired and o['lookup'] == {'return': 0, 'two folders': False}, (o, fired)
+    kept[0].write_text(text, encoding = 'utf-8')
+    o, fired = looked()
+    assert fired and o['lookup'] == {'return': 1, 'two folders': True}, (o, fired)
 
 
 # ---------------------------------------------------------------- the copy in the index goes: the folder left out
@@ -2283,12 +2441,15 @@ def test_the_threads_of_one_call_read_the_machines_memory_and_the_scope_of_the_c
     # what a thread read of the machine's memory is kept per THREAD, and `carry` sets the keys of its thread: each
     # worker of a pool reads for itself, at its first lookup of a pair. The scope of the call lives on the engine
     # object that the workers share - and the read sets nothing of it aside: inside every read, and when the
-    # workers are done, it is the scope that the call was given, and no lookup of a worker ends with a fault
+    # workers are done, it is the scope that the call was given, and no lookup of a worker ends with a fault.
+    # (The memory is read for a folder of which the home's list keeps no word: the pin is all that the machine
+    # knows the repository by)
     nobody, holder, folders, uid = made(tmp_path, 'warn', strict = False)
     planted_in(nobody, folders, uid)
     if kind == 'a clearance':
         cmr = folders['r-open'] / '_cmr.yaml'
         A.write(cmr, cmr.read_text(encoding = 'utf-8') + 'sensitivity: confidential\n')         # (the plain repository is labelled)
+    assert no_word_of_the_folder(nobody) == 1
     rounds, workers = 10, 6
     rc, said = nobody.run(['-c', POOL, uid, kind, str(rounds), str(workers)])
     assert 'POOL ' in said, said[-1500:]

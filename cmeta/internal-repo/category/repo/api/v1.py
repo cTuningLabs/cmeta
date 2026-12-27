@@ -1001,6 +1001,9 @@ class Category(InitCategory):
             r = self.cm.repos.index(clean=False, con=con, verbose=verbose, add_repo_paths = add_repo_paths_to_index)
             if r['return']>0: return r
 
+            r = self._with_what_opens_now(r, con)
+            if r['return']>0: return r
+
             # The folders the index left out because their UID is there at another folder (said by the index)
             duplicates = r.get('duplicates', [])
 
@@ -2664,6 +2667,9 @@ class Category(InitCategory):
         r = self.cm.repos.index(clean=False, con=con, verbose=verbose, add_repo_paths=paths)
         if r['return']>0: return r
 
+        r = self._with_what_opens_now(r, con)
+        if r['return']>0: return r
+
         # The folders the index left out because their UID is there at another folder (said by the index)
         duplicates = r.get('duplicates', [])
 
@@ -2679,6 +2685,11 @@ class Category(InitCategory):
                 repo_cmeta_ref_parts = repo['cmeta_ref_parts']
                 repo_alias = repo_cmeta_ref_parts.get('artifact_alias', '')
                 repo_uid = repo_cmeta_ref_parts['artifact_uid']
+
+                if path in (r.get('stays_locked') or []):
+                    # (said by the index, with the reason: its records stay as they are)
+                    print (f'Not indexed again - it stays locked: repository "{repo_alias}" ({repo_uid}): {path}')
+                    continue
 
                 print (f'Reindexed repository "{repo_alias}" ({repo_uid}): {path}')
 
@@ -2846,6 +2857,11 @@ class Category(InitCategory):
 
             print (f'  - nothing of its content, and not its label: the label is read from its {cmr} at every call, taken or not')
 
+            if file_uid != reg_uid and _pr.kept_at(path) not in (None, file_uid):
+                print (f'  - what this machine remembers of the folder: it opened the protected repository {_pr.kept_at(path)} there, '
+                       f'and that is taken away with the name - the folder is what its files say, and the next command that '
+                       f'opens a key of it keeps it anew')
+
             if not force:
                 if quiet:
                     print ('  Not taken: -q takes the default answer, which is no - add -f (--force) to take the name without a question')
@@ -2871,11 +2887,22 @@ class Category(InitCategory):
 
         entry.setdefault('meta', {})[key] = file_name
 
+        # The folder is another repository from now on, on the holder's own word: what the machine remembered of
+        # it under the UID of before (a protected repository that it opened there) goes with that name
+        kept = entry['meta'].get(_pr.KEPT)
+
+        if file_uid != reg_uid and isinstance(kept, dict) and kept.get('uid') != file_uid:
+            del entry['meta'][_pr.KEPT]
+            identity['forgot_protected'] = str(kept.get('uid') or '')
+
         r = utils.files.safe_write_file(self.cm.repos_config_path, repos_paths, file_lock=file_lock, atomic=True,
                                         fail_on_error=self.fail_on_error, logger=self.logger, sort_keys=False)
         if r['return']>0: return r
 
         identity['taken'] = True
+
+        if 'forgot_protected' in identity:
+            _pr.refresh()
 
         return {'return':0, 'identity':identity}
 
@@ -3026,13 +3053,15 @@ class Category(InitCategory):
                       `only_in_kept`, `only_in_left_out`, `changed`, `newest_kept`, `newest_left_out` (what is
                       there after --fix / --remove_identical); for each of `kept` and `left_out`:
                       `<side>_protected` (the folder lies in a protected repository of the home: the word of
-                      that repository's folder), `<side>_known` ('key': this call holds its key; 'pin': this
-                      machine kept a pin of its key; 'unread': what the machine remembers cannot be read; '':
-                      the folder's word alone), `<side>_vouched` (True / False where this call opened the
+                      that repository's folder), `<side>_known` ('key': this call holds its key; 'locked':
+                      this machine opened a protected repository in the folder, which no longer says so and
+                      stays locked; 'pin': this machine opened it before; 'unread': what the machine remembers
+                      cannot be read; '': the folder's word alone), `<side>_vouched` (True / False where this call opened the
                       sealed list of a sealed-only repository: the list names the artifact as it is, or does
                       not; None where that cannot be asked) and `<side>_list` (why it cannot: 'none' - no
                       sealed-only repository, 'key' - the key is not held, 'gone' - no list that opens,
-                      'strange' - a folder that is not as registered, 'code' - a category); `concerned` (the
+                      'locked' - a folder that stays locked, 'strange' - a folder that is not as registered,
+                      'code' - a category); `concerned` (the
                       pair answers to no lookup by its name alone until it is settled).
                     - **settled** (list): What --fix / --remove_identical did (`uid`, `action`, `folder`, `to`).
 
@@ -3181,14 +3210,17 @@ class Category(InitCategory):
         known, vouched, why = d.get(side + '_known'), d.get(side + '_vouched'), d.get(side + '_list')
 
         how = {'key': 'this call holds its key',
-               'pin': 'this machine has opened it before (it keeps a pin of its key), and this call does not hold its key',
+               'locked': 'this machine opened a protected repository in its folder, and the folder no longer says what the '
+                         'machine remembers of it: it stays locked for every call (cx protection status says how it is put right)',
+               'pin': 'this machine has opened it before (it keeps that it did), and this call does not hold its key',
                'unread': 'what this machine remembers of it cannot be read at this moment, and this call does not hold its key'}.get(
                    known, 'only its folder says so (a file named as a key file and a block in _cmr.yaml, which whoever writes '
                           'the folder writes): no key of this call opens it, and this machine keeps no pin of its key')
 
         if why == 'strange':
             how = ('the folder is not the repository that this home registered it as, and nothing of it is opened' +
-                   ('; this machine keeps a pin of the key of the repository that it registered there' if known == 'pin' else ''))
+                   {'pin': '; this machine has opened the repository that it registered there before',
+                    'locked': '; this machine opened a protected repository there, and the folder stays locked'}.get(known, ''))
 
         more = {True: '; its sealed list names this artifact with its meta as it is',
                 False: '; its sealed list does NOT name this artifact with its meta as it is'}.get(vouched, '')
@@ -3310,6 +3342,15 @@ class Category(InitCategory):
                 offered = [x for x in offered if x not in ('n', 'r')]
             if d.get('kept_vouched') is True:
                 offered = [x for x in offered if x != 'k']
+            named = len(offered) < 5
+
+            # Nor anything that writes into a folder that STAYS LOCKED on this machine, or takes something out of it:
+            # nothing of such a folder is changed until it is put right (the other copy may still go)
+            locked = [side for side in ('left_out', 'kept') if d.get(side + '_known') == 'locked']
+            if 'left_out' in locked:
+                offered = [x for x in offered if x not in ('n', 'r')]
+            if 'kept' in locked:
+                offered = [x for x in offered if x != 'k']
             involved = bool(d.get('kept_protected') or d.get('left_out_protected'))
             if involved or default not in offered:
                 default = 's'
@@ -3318,9 +3359,13 @@ class Category(InitCategory):
             print ('\n'.join(self._describe(d, f'{len(asked)}.')))
             if why:
                 print (f'   NOTE: {why}')
-            if len(offered) < 5:
+            if named:
                 print ('   NOTE: not offered here: to take away, or to give another UID to, the copy that the sealed list of its '
                        'repository names')
+            if locked:
+                print ('   NOTE: not offered here: to take away, or to give another UID to, the copy in the folder that stays '
+                       'locked - nothing is written into that folder and nothing is taken out of it until it is put right '
+                       '(cx protection status says how)')
             if involved:
                 print ('   NOTE: one of the two lies in a protected repository: Enter skips. (cx repo unplug <repository> takes a '
                        'whole repository out of this home, with every folder of it.)')
@@ -3493,6 +3538,44 @@ class Category(InitCategory):
             print (f'   {folder} -> {target}')
 
         return {'return':0, 'to':target}
+
+    def _with_what_opens_now(self, r, con = False):
+        """The answer `r` of an index run of this command, after the protected repositories that open with a key of
+        this machine by now - one that this command brought into the home, a folder that took its new name - were
+        indexed again with their keys (protected.index_with_what_opens_now; nothing on a machine whose keys do not
+        open by themselves, and nothing for a call whose keys were handed to it). What the second run left out is
+        added to what the first one left out - and, where the first one did not leave it out (it held no key, read
+        the clear files alone and met no second folder there), said as an index run says it (`con`: at a console)."""
+        from cmeta import protected as _pr
+
+        again = _pr.index_with_what_opens_now(self.cm)
+
+        if again is None:
+            return r
+
+        if again['return'] > 0:
+            return again
+
+        mark_of = lambda d: repr(sorted(d.items())) if isinstance(d, dict) else repr(d)
+        first = set(mark_of(d) for d in r.get('duplicates') or [])
+
+        self.cm.repos.say_left_out([d for d in again.get('duplicates') or [] if mark_of(d) not in first], con = con)
+
+        out = dict(r)
+
+        for word in ('duplicates', 'not_indexed'):
+            seen, both = set(), []
+
+            for d in list(again.get(word) or []) + list(r.get(word) or []):
+                mark = repr(sorted(d.items())) if isinstance(d, dict) else repr(d)
+
+                if mark not in seen:
+                    seen.add(mark)
+                    both.append(d)
+
+            out[word] = both
+
+        return out
 
     def _reindex_repo(self, repo_uid):
         """The repository of that UID indexed again (incrementally), without a word: the duplicates it meets are in the index."""

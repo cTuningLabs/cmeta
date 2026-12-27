@@ -692,7 +692,22 @@ class CMeta:
                     os.environ.get(_pr.AUTO_ENV, '').strip().lower() in ('yes', 'on', 'true', '1') and home.look():
                 # the owner's machine (a command line only): what opens with a key of this machine by itself
                 saved_keys, keys_set = _pr.set_keys({}), True
+                _pr.indexed_while_opening()
                 _pr.set_keys(_pr.machine_keys(self))
+                if _pr.indexed_while_opening():
+                    # the engine built or mended its index by itself while the keys were being opened - a run that
+                    # held no key: the protected repositories that opened are indexed again, with their keys
+                    again = _pr.open_roots()
+                    if again:
+                        r_again = self.repos.index(clean=False, con=False, add_repo_paths=again)
+                        if r_again.get('return', 0) > 0:
+                            print('cMeta warning: the protected repositories of this home were indexed without their keys by '
+                                  'a run that the engine made by itself, and could not be indexed again with them (%s): '
+                                  'cx --reindex' % r_again.get('error', ''), flush=True)
+                        else:
+                            # (what that run left out because another folder carries its UID is said, as an index
+                            # run says it: the run that the engine made by itself held no key, and said nothing)
+                            self.repos.say_left_out(r_again.get('duplicates'))
 
             # the date of a RUN: the `as_at` of the outermost call of a process's main thread (a command line, a
             # server's call for a page) - a nested call's own as_at stays that command's parameter, as before; the

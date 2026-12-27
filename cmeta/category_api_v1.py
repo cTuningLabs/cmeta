@@ -1000,7 +1000,10 @@ class Category(InitCategory):
             `move` by the UID alone is refused by sentences of its own.
 
             What the question knows is what the INDEX knows: the record that it keeps under the UID, and the
-            records of the folders that it left out under it (read also where it keeps none). A folder that came
+            records of the folders that it left out under it (read also where it keeps none). A record counts while
+            its folder still carries the UID - or while it STANDS for the call: a folder is there, in a protected
+            repository that this machine remembers and that the call cannot open, whatever the clear files of
+            that folder say by now (Repos._carries). A folder that came
             into a protected repository outside cMeta - a sync, a pull by hand, a restore - is in neither until an
             index run of that repository: until then the question says nothing of its UID.
 
@@ -1045,7 +1048,7 @@ class Category(InitCategory):
             path = (record or {}).get('path', '')
 
             if path and not (folder and same(path, folder)) and _pr.row_of(path) is not None and \
-                    repos._uid_in_folder(path, record.get('cmeta_ref_parts')) == uid:
+                    repos._carries(record, uid):
                 return {'return':1, 'error':f'{what} refused: the UID "{uid}" is the UID of an artifact that lies in a '
                                             f'protected repository of this home. One UID names one artifact: in a category '
                                             f'that has an index, as this one, no other artifact and no other record of the index '
@@ -1754,6 +1757,14 @@ class Category(InitCategory):
                                 '\nLeave the folder (a Far or mc panel, a terminal, an AI session, a server started there) and '
                                 'try again; --ignore_in_use deletes what can be deleted.'}
 
+        # A sealed-only protected repository whose key this call holds: the delete tells its sealed list - the lines
+        # of the artifact leave the list with its folder, inside the writer's turn (cmeta/protected.py: delete_turn).
+        # A home without protected repositories asks nothing
+        import contextlib as _contextlib
+        from . import protected as _pr
+
+        tells_the_list = bool(_pr.rows())
+
         for artifact in artifacts:
             artifact_path = artifact['path']
             artifact_cmeta = artifact['cmeta']
@@ -1802,9 +1813,15 @@ class Category(InitCategory):
                 # another process, the working directory of a process on Windows) leaves everything as it
                 # was, never a record without its folder or a folder without its record
                 if not error:
-                    r = self.cm.utils.files.safe_delete_directory(artifact_path, file_lock=folder_lock)
-                    if r['return']>0:
-                        error = True
+                    with (_pr.delete_turn(artifact_path) if tells_the_list else _contextlib.nullcontext()) as why_not:
+                        if why_not:
+                            # (the sealed list cannot be gone by at this moment: nothing is deleted)
+                            r = {'return':1, 'error': f'deleting an artifact: "{artifact_path}" is where it was, nothing of it was deleted - {why_not}'}
+                            error = True
+                        else:
+                            r = self.cm.utils.files.safe_delete_directory(artifact_path, file_lock=folder_lock)
+                            if r['return']>0:
+                                error = True
 
                 if not error and not no_index:
                     artifact_index_file = artifact['index_file']
@@ -2343,6 +2360,10 @@ class Category(InitCategory):
 
                 r = self.cm.repos.add_to_index(cmeta, cmeta_ref_parts, artifact_path, sharding_slices_num = sharding_slices_num, index_lock = index_lock)
                 if r['return']>0: return r
+
+                if r.get('stood'):
+                    # (the folder's record STANDS under another UID for this call: nothing was written)
+                    utils.common.console_line(self.cm.repos._stood_said(r['stood']), 'warning', logger=self.logger, con=con)
 
             done = True
 
@@ -3683,11 +3704,6 @@ class Category(InitCategory):
             uid = parts.get('artifact_uid', '')
             return f'"{alias}" ({uid})' if alias else uid
 
-        def _uid_in_folder(path, parts = None):
-            # The UID the meta file of a folder names, or None (no folder, no meta, no valid UID - or a folder or a
-            # meta file reached through a link that leaves its repository: Repos._uid_in_folder)
-            return self.cm.repos._uid_in_folder(path, parts)
-
         # 1. The folders on disk that the reference names: the real folder name and the meta as it is now,
         #    built as the full reindex builds its records (a long scan at a console shows its progress, as the index
         #    does: after 3 s, at once with --verbose)
@@ -3803,8 +3819,10 @@ class Category(InitCategory):
             if record is not None:
                 old_path = record.get('path', '')
 
-                # A conflict only when the folder the index knows still holds this very UID
-                if old_path and not _same_folder(old_path, e['path']) and _uid_in_folder(old_path, record.get('cmeta_ref_parts')) == uid:
+                # A conflict only when the folder the index knows still holds this very UID - or its record STANDS
+                # for this call: a folder is there, in a protected repository that this machine remembers and that
+                # the call cannot open, and what its clear files say by now decides nothing (Repos._carries)
+                if old_path and not _same_folder(old_path, e['path']) and self.cm.repos._carries(record, uid):
                     # (a folder that the call may not see - in a protected repository whose key it does not hold, or
                     # in a repository that its scope hides - is not named to it; any other folder is said as before)
                     hidden = self.cm.repos._record_hidden(record, self.cm.repos.scoped)
@@ -3837,11 +3855,19 @@ class Category(InitCategory):
 
         dropped_aliases = r.get('dropped_aliases', {})
 
+        # (the folders whose record STANDS for this call - in a protected repository that this machine remembers and
+        # that the call cannot open: they were not written under the UID that their clear files name by now)
+        stood = list(r.get('stood') or [])
+        stood_at = {_norm(x['path']) for x in stood}
+
         reindexed = []
 
         for e in to_write:
             parts = e['cmeta_ref_parts']
             uid = parts['artifact_uid']
+
+            if _norm(e['path']) in stood_at:
+                continue
 
             record = {'path': e['path'], 'cmeta': e['cmeta'], 'cmeta_ref_parts': parts}
             if e.get('sharding_slices_num'):
@@ -3862,6 +3888,15 @@ class Category(InitCategory):
                 r = self.cm.repos.remove_from_index(x['index_file'], x['uid'], x['alias_lowercase'])
                 if r['return']>0: return r
 
+                if r.get('stood'):
+                    # (the record STANDS for this call: it was not taken out of the index)
+                    for z in r['stood']:
+                        if _norm(z['path']) not in stood_at:
+                            stood_at.add(_norm(z['path']))
+                            stood.append(dict(z, category = category_alias))
+
+                    continue
+
             dropped_records.append({'ref': x['ref'], 'path': x['path'], 'now': x['other']})
 
             if con:
@@ -3871,7 +3906,13 @@ class Category(InitCategory):
             for x in errors:
                 print (f'Skipped: {x["error"]}')
 
-        return {'return':0, 'artifacts': reindexed, 'dropped_aliases': dropped_aliases, 'dropped_records': dropped_records, 'errors': errors}
+        out = {'return':0, 'artifacts': reindexed, 'dropped_aliases': dropped_aliases, 'dropped_records': dropped_records, 'errors': errors}
+
+        if len(stood) > 0:
+            utils.common.console_line(self.cm.repos._stood_said(stood), 'warning', logger=self.logger, con=con)
+            out['stood'] = stood
+
+        return out
 
     ############################################################
     def _match_tags(

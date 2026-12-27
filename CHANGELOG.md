@@ -88,8 +88,15 @@ All notable changes to cMeta are documented here, newest first.
   the list was written), a file written into an artifact no longer vouches for its meta, and a write of a meta that
   is refused changes neither of its two files. A sealed list that is there and cannot be read at one moment is not
   "no list" for a writer: a write of a file, a sealing, a writing back and a move refuse on it before anything is
-  written (each looks at the list once, at its start), and a move looks at the lists of the two repositories before
-  the folder is moved - a refusal leaves the folder where it was. What is no plain file under the list's name (a
+  written (a write, a sealing and a writing back look at the list once, at their start), and a move looks at the
+  lists of the two repositories before the folder is moved - a refusal leaves the folder where it was - and again
+  when it seals the files for their new place. The line that counts for the meta of an artifact is the line of the
+  UID that the meta names. A holder's `delete` tells the list: the lines of the artifact - of its files, and of its meta -
+  leave the list with its folder, inside the writer's turn (a delete that is cut is settled by what lies in the
+  folder), and what somebody kept of the artifact and puts back is read by nobody; the delete of a whole repository
+  takes its list with it. A folder that goes without the
+  engine tells the list nothing; an artifact that is then moved, copied or written to that name, or sealed there,
+  takes the folder: every line that the list still held under it, and that the artifact does not bring, goes. What is no plain file under the list's name (a
   pipe, a link that leads to one or round in a circle) is not read and not waited for, on every system. Where the sealed meta of an artifact of a protected repository does not open for a call,
   which artifact its folder holds is read from the clear part of the meta: a key that opens nothing makes no folder
   count as gone. The control word `protection_keys` is a program's: a command line that spells it is refused, before
@@ -97,6 +104,19 @@ All notable changes to cMeta are documented here, newest first.
   `utils/files.py`, the categories `protection`, `repo`, `cserver.browse` and `cserver.cref`; docs:
   `docs/protected-repositories.md`, `docs/using-cmeta.md`; tests:
   `test_protected_*.py`, `test_cserver_browse_protected*.py`.
+- **A machine remembers the protected repositories that it opened.** The list of the repositories of a cMeta home
+  keeps, in the line of a folder, that a key of this machine opened a protected repository there (its UID, and
+  whether it is sealed-only): written by the engine by itself, taken away by `unprotect` and by the new
+  `cx protection forget <repository>` (from a shell). From then on the folder is that repository on this machine
+  whatever its clear files say later. A folder whose key file, block or line `artifact:` was taken away or
+  changed - sealed-only: also its word or its sealed list - stays locked: nothing of it is read, nothing is
+  written there in clear, the commands say why, and `cx protection status` says how it is put right. For a call
+  that cannot open the repository, the records that the index holds of its folders stand while a folder lies at
+  their path: an index run (`cx --reindex` too) and a category's `reindex`, `index`, `add`, `copy` and `move` take
+  no such record away, index its folder under no other UID, and give its UID to no folder elsewhere. On a machine
+  whose keys open by themselves, the index run of a plug, of a first pull, of `cx repo reindex <folder>
+  --take_identity` and of an index that the engine builds by itself is made again with the keys, and says what
+  it left out. A home without a protected repository asks none of this.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
   The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that
   a restart keeps every browser signed in. When that key could not be kept - the config could not be read at the
@@ -120,6 +140,33 @@ All notable changes to cMeta are documented here, newest first.
   answers are the same. `app/cserver/src/app.py` (`_session_secret`, `_session_key_not_kept`, `_renew_seconds`,
   `_renewable`, `_renew`, `_keep_text`), its `_desc.yaml`, `docs/using-cmeta.md`; tests:
   `test_cserver_signin_kept.py`.
+- **A fingerprint that a hand wrote without quotes is the same fingerprint.** The description of a person's key says
+  the fingerprint of its public half, the description of a team's key the fingerprint of the key: twelve characters
+  of 0-9 and a-f, which the engine writes in quotes where they are digits alone (about one fingerprint in three
+  hundred). In a description that a hand wrote without the quotes such a value is read as a number; the number was
+  not equal to the text, so a key kept on another machine under another name was not found by its fingerprint, and
+  a holder's copy of a team's key was refused ("the fingerprints differ"). The engine now compares a fingerprint as
+  the text that it is (`same_fingerprint`). `protection`, `protection.key`; tests:
+  `test_protection_fingerprint_as_text.py`.
+
+- **A category without an index answers for a protected repository as a category with an index does.** A lookup in
+  a category that keeps no index (`no_index: true`) scans the folders, and the scan answered the clear part of each
+  meta alone - to a holder of the key too - and asked no sealed list. A call that holds the key is answered the
+  whole meta now (`find`, `load`), an artifact's own label in its sealed meta is weighed against the clearance of
+  the call, and an artifact of a sealed-only repository whose sealed list does not vouch for it is left out - all of
+  them for a call for which the list does not open. `repos.py`; tests: `test_protected_clear_part.py`.
+
+- **`cx protection protect` tells git that a sealed file is bytes.** A finished `protect` makes sure that the file
+  `.gitattributes` at the root of the repository holds the line `*.fpk binary`: the file is made, or the line added
+  at its end - nothing else of it is changed, and a name that is no plain file is left as it is and said. Git
+  guesses whether a file is text; a sealed file taken for text would have its line ends changed by a checkout where
+  git is set to change them, and would not open. The answer of the command says what was done (`git_attributes`:
+  `made`, `added`, `there`). `protected.py`, the category `protection`; tests: `test_protected_git_attributes.py`.
+
+- **An error of the command line's parser names a flag and never repeats its value.** A flag with three dashes
+  (`---flag=value`: "has unknown prefix") and a word below a word that holds a value (`--a=value --a.b=1`: "must
+  be a dict") repeated the value in what they said - a secret too, and one read from a file that the line names.
+  They name the flag now (`"---flag"`, `"a"`).
 
 ## 0.49.0
 - **The index warnings of a worker reach its log at once, with their prefix.** The warnings that a run of the index

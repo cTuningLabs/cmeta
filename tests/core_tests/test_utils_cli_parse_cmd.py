@@ -196,3 +196,32 @@ def test_ctx_nested_flags_land_under_ctx_dict():
                  '--ctx.agent.budget_tokens=20000'])
     assert p == {'ctx': {'agent': {'session': 'sess-42',
                                    'budget_tokens': '20000'}}}
+
+
+# ---------------------------------------------------------------------------
+# An error of the parser names a flag, never its value (a value may be a secret)
+# ---------------------------------------------------------------------------
+
+def test_a_triple_dash_flag_is_named_without_its_value():
+    r = parse_cmd(['---token.a=A-VALUE-THAT-IS-NOT-REPEATED'])
+    assert r['return'] == 1
+    assert 'unknown prefix "---"' in r['error'] and '"---token.a"' in r['error']
+    assert 'A-VALUE-THAT-IS-NOT-REPEATED' not in r['error']
+
+
+@pytest.mark.parametrize('line,word', [(['--token=A-VALUE-THAT-IS-NOT-REPEATED', '--token.x=1'], '"token"'),
+                                       (['--token.a=A-VALUE-THAT-IS-NOT-REPEATED', '--token.a.x=1'], '"token.a"')])
+def test_a_word_below_a_word_that_holds_a_value_is_refused_by_the_name_of_the_word(line, word):
+    r = parse_cmd(line)
+    assert r['return'] == 1
+    assert 'must be a dict' in r['error'] and word in r['error']
+    assert 'A-VALUE-THAT-IS-NOT-REPEATED' not in r['error']
+
+
+def test_a_word_below_a_word_that_holds_a_value_read_from_a_file_is_refused_by_the_name_of_the_word(tmp_path):
+    f = tmp_path / 'words.json'
+    f.write_text(json.dumps({'token': {'a': 'A-VALUE-THAT-IS-NOT-REPEATED'}}), encoding='utf-8')
+    r = parse_cmd(['@' + str(f), '--token.a.x=1'])
+    assert r['return'] == 1
+    assert 'must be a dict' in r['error'] and '"token.a"' in r['error']
+    assert 'A-VALUE-THAT-IS-NOT-REPEATED' not in r['error']

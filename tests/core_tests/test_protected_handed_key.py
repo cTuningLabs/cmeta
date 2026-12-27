@@ -10,9 +10,8 @@ answered that hands, under a repository's UID, a key that is NOT that repository
   - a protected repository that is not sealed-only: the names of its artifacts and the clear part of each meta; a
     file read and the `update` of a sealed artifact are refused; an `add` writes a NEW artifact sealed with the
     handed key, which the repository's own key does not open (`cx protection status`: `not_opening`);
-  - a sealed-only repository: its `add` is refused, and in a category that has an index its lists show nothing
-    and nothing opens, as for a call with no key (a category without an index is scanned, and the scan asks no
-    sealed list: test_protected_clear_part.py).
+  - a sealed-only repository: its lists show nothing and nothing opens, as for a call with no key - and its `add`
+    is refused (in a category without an index too: test_protected_clear_part.py).
 
 In both, nothing that WAS in the repository is changed or gone, and a holder reads and writes it as before. In
 both, such a call counts as one that may see the repository's folders - a sentence that names a folder names it to
@@ -151,8 +150,8 @@ def test_a_call_that_hands_a_key_which_is_not_the_repositorys(tmp_path, kind):
         rc, r = home.answer('protection', 'status', 'r-shelf', '--unattended')
         assert (r.get('status') or {}).get('not_opening') == 1, r.get('status')
     else:
-        # a sealed-only repository lists nothing for such a call and opens nothing in a category that has an index,
-        # as for a call with no key, and refuses its `add`
+        # a sealed-only repository lists nothing for such a call and opens nothing, as for a call with no key, and
+        # refuses its `add`
         assert said['find']['artifacts'] == ['gamma'] and said['find, after the add']['artifacts'] == ['gamma'], said
         assert said['load']['return'] not in (0, None) and said['update']['return'] not in (0, None), said
         assert isinstance(said['a file read'], dict), said
@@ -250,8 +249,7 @@ def test_a_key_that_is_not_the_repositorys_does_not_make_its_folder_count_as_gon
             assert not [p for p in who['find']['paths'] if pathlib.Path(p) in (real, planted)], who['find']
         assert 'a folder that this call may not see' in nokey['load <UID>']['error'], nokey['load <UID>']
 
-    # the lists (of a category that has an index): a sealed-only repository lists nothing for the made-up key, as
-    # for no key; a protected repository
+    # the lists: a sealed-only repository lists nothing for the made-up key, as for no key; a protected repository
     # that is not sealed-only shows it the names
     if strict:
         assert wrong['find']['aliases'] == nokey['find']['aliases'] == ['v1'], (wrong['find'], nokey['find'])
@@ -479,11 +477,14 @@ print('CHANGED ' + json.dumps({k: len(v) for k, v in st.items() if isinstance(v,
 
 
 @KINDS
-def test_a_clear_part_changed_beside_a_sealed_meta_that_opens_is_read_by_a_call_without_the_key_alone(tmp_path, strict):
-    # a limit that the page says. Somebody who writes the repository's folder and holds no key changes the line
-    # `artifact:` in the clear part of a meta; the sealed whole beside it is as it was, and opens. A call with the
-    # key reads the line from the sealed whole, a call without it from the clear part, and the index keeps the
-    # folder under what its last run read. A call without the key is answered nothing of the artifact, either way.
+def test_a_clear_part_changed_beside_a_sealed_meta_that_opens_moves_no_record_for_a_call_without_the_key(tmp_path, strict):
+    # Somebody who writes the repository's folder and holds no key changes the line `artifact:` in the clear part
+    # of a meta; the sealed whole beside it is as it was, and opens. On a machine that remembers the repository
+    # the record STANDS for a call without the key: the index keeps the folder under the UID of the sealed whole,
+    # as a holder's run reads it. The limit that stays, and that the page says: a call that hands a key which is
+    # NOT the repository's, in a repository that is not sealed-only, reads the line from the clear part, and the
+    # index keeps the folder under that until a holder's run. A call without the key is answered nothing of the
+    # artifact, either way.
     nobody, holder, folders, uid = U.made(tmp_path, 'warn', strict = strict)
     team = folders['r-team']
     p2 = team / 'demo.person' / 'p2'
@@ -497,7 +498,7 @@ def test_a_clear_part_changed_beside_a_sealed_meta_that_opens_is_read_by_a_call_
     def nothing(a):
         return a['rc'] != 0 and not a['paths'] and not a['names']
 
-    for who, reads in (('no key', new), ('a key that is not the repository\'s', new), ('the holder', own), ('no key', new)):
+    for who, reads in (('no key', own), ('a key that is not the repository\'s', own if strict else new), ('the holder', own), ('no key', own)):
         o = told(nobody, WHO, 'WHO', U.TEAM_UID, who, str(team))
         assert o['the machine holds the key'] and o['the made-up key is another one'], o
         assert o['the index run'][0] == 0, (who, o['the index run'])

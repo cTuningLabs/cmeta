@@ -1419,6 +1419,64 @@ class Repos:
                utils.files.is_path_within(own['path'], path) and utils.files.stays_in_repo(self.wall(own['path']), path)
 
     ###################################################################################################
+    def keep_in_line(
+        self,
+        path,  # The folder of a registered repository.
+        word,  # A word of the `meta` of its line in the home's list of repositories (repos.json).
+        value,  # What is kept under it; None: the word is taken away.
+    ):
+        """
+            One word of what the home's list of repositories keeps for a folder, written or taken away under the
+            lock of the list - in every line that names the folder, however its path is written there. Every engine
+            writes the `meta` of a line back as it read it, so a word that an older engine does not know stays.
+
+            Returns:
+                dict: 'return' 0 and 'changed' (whether the list was written), 'lines' (how many lines name the
+                      folder: with 0 nothing is kept - a folder that the list does not name is no repository of
+                      the home); or the error of the read or the write, with nothing changed.
+        """
+        from . import protected as _pr
+
+        r = utils.files.safe_read_file(self.repos_config_path, lock=True, keep_locked=True, retry_if_not_found=3, fail_on_error=False, logger=self.logger)
+        if r['return']>0: return r
+
+        lock, listed = r['file_lock'], r.get('data')
+
+        changed, lines = False, 0
+
+        if isinstance(listed, dict):
+            here = _pr._folder_id(path)
+
+            for p, entry in listed.items():
+                if not isinstance(entry, dict) or _pr._folder_id(p) != here:
+                    continue
+
+                lines += 1
+                meta = entry.get('meta')
+
+                if value is None:
+                    if isinstance(meta, dict) and word in meta:
+                        del meta[word]
+                        changed = True
+
+                elif not isinstance(meta, dict) or meta.get(word) != value:
+                    if not isinstance(meta, dict):
+                        meta = entry['meta'] = {}
+
+                    meta[word] = value
+                    changed = True
+
+        if changed:
+            # Do not sort keys - preserve order!
+            r = utils.files.safe_write_file(self.repos_config_path, listed, file_lock=lock, atomic=True, fail_on_error=False, logger=self.logger, sort_keys=False)
+        else:
+            r = utils.files.unlock_path(self.repos_config_path, lock, fail_on_error=False, logger=self.logger)
+
+        if r['return']>0: return r
+
+        return {'return': 0, 'changed': changed, 'lines': lines}
+
+    ###################################################################################################
     # The wall of a repository (utils.files.stays_in_repo): a link is not followed out of the repository it is in
 
 
@@ -1585,6 +1643,29 @@ class Repos:
 
         return uid if uid is not None and utils.names.is_valid_cmeta_uid(uid) else None
 
+    def _carries(
+        self,
+        record,  # An index record (one that the index keeps, or one left out).
+        uid,  # The UID that the index holds it under.
+        wall_of = None,  # In a run of the index: record parts -> the wall of their repository (see `_uid_in_folder`).
+    ):
+        """
+            Whether the folder of a record still carries the UID that the index holds it under: its meta file
+            names it (`_uid_in_folder`) - or the record STANDS: its folder is there, in a protected repository that
+            this machine remembers and that the current call cannot open (cmeta/protected.py, cannot_open_at).
+            What the clear files of such a folder say by now - another UID, or no meta at all - is the word of
+            whoever wrote them, and decides nothing for a call that cannot ask the repository itself. A folder
+            that is GONE carries nothing, for every call: a place where nothing lies is empty.
+        """
+        path = record.get('path', '')
+
+        if self._uid_in_folder(path, record.get('cmeta_ref_parts'), wall_of) == uid:
+            return True
+
+        from . import protected as _pr
+
+        return bool(path) and os.path.isdir(path) and _pr.cannot_open_at(path)
+
     def duplicate_uids_mode(
         self,
     ):
@@ -1653,7 +1734,7 @@ class Repos:
             for key in (self.KEY_INDEX_LEFT_OUT, self.KEY_INDEX_LEFT_OUT_CATEGORIES):
                 for uid, records in sorted((index.get(key) or {}).items()):
                     kept = (index.get(self.KEY_INDEX_UIDS) or {}).get(uid)
-                    left_out = [x for x in records if self._uid_in_folder(x.get('path', ''), x.get('cmeta_ref_parts')) == uid]
+                    left_out = [x for x in records if self._carries(x, uid)]
 
                     if kept is not None and len(left_out) > 0:
                         out.append({'category': name[:-len(self.index_extension)], 'uid': uid, 'kept': kept, 'left_out': left_out})
@@ -1808,8 +1889,7 @@ class Repos:
                 continue
 
             counted = [x for x in records
-                       if self.pair_counts(kept.get('path', ''), x.get('path', '')) and
-                       self._uid_in_folder(x.get('path', ''), x.get('cmeta_ref_parts')) == uid]
+                       if self.pair_counts(kept.get('path', ''), x.get('path', '')) and self._carries(x, uid)]
 
             if not counted:
                 continue
@@ -1962,7 +2042,7 @@ class Repos:
         while promoted is None and len(records) > 0:
             record = records.pop(0)
 
-            if self._uid_in_folder(record.get('path', ''), record.get('cmeta_ref_parts'), wall_of) == uid:
+            if self._carries(record, uid, wall_of):
                 promoted = record
 
         if promoted is None:
@@ -2089,6 +2169,138 @@ class Repos:
                 'before_the_wall': r['data'].get(KEY_INDEX_WALL) != INDEX_WALL}
 
     ###################################################################################################
+    def _stands_under(
+        self,
+        index_data,  # The data of the category index file.
+        path,  # The folder of the record that is about to be written.
+        uid,  # The UID that it is about to be written under.
+        at = None,  # A dict kept by a caller that asks for many records of one file: the folders of the file's records are listed once.
+    ):
+        """
+            For the write of ONE record (`add_to_index`, `add_records_to_index`): the UID that the index holds the
+            folder `path` under, where that record STANDS for the current call - the folder lies in a protected
+            repository that this machine remembers and that the call cannot open (cmeta/protected.py,
+            cannot_open_at) - and is another UID than `uid`; None in every other case. Such a folder is indexed
+            under no other UID, as in a run of the index (`_index`): its clear files are the word of whoever
+            wrote them. A home without a protected repository asks nothing here.
+        """
+        from . import protected as _pr
+
+        if not path or not _pr.rows() or not _pr.cannot_open_at(path):
+            return None
+
+        if at is None:
+            at = {}
+
+        if 'folders' not in at:
+            at['folders'] = {os.path.normcase(os.path.normpath(record.get('path', ''))): xuid
+                             for xuid, record in (index_data.get(self.KEY_INDEX_UIDS) or {}).items()
+                             if isinstance(record, dict) and record.get('path')}
+
+        held = at['folders'].get(os.path.normcase(os.path.normpath(path)))
+
+        return held if held is not None and held != uid else None
+
+    def _held_where_it_stands(
+        self,
+        index_data,  # The data of the category index file.
+        path,  # The folder of the record that is about to be written.
+        uid,  # The UID that it is about to be written under.
+    ):
+        """
+            For the write of ONE record (`add_to_index`, `add_records_to_index`): whether the index keeps `uid` for
+            ANOTHER folder than `path` whose record STANDS for the current call - a folder is there, in a protected
+            repository that this machine remembers and that the call cannot open (cmeta/protected.py,
+            cannot_open_at). The UID of such a record is given to no other folder, as in a run of the index
+            (`_index`): what the clear files of its folder say by now is the word of whoever wrote them. The
+            commands of a category ask before they write (`_carries`); this is what holds below them. A home
+            without a protected repository asks nothing here.
+        """
+        from . import protected as _pr
+
+        if not uid or not _pr.rows():
+            return False
+
+        record = (index_data.get(self.KEY_INDEX_UIDS) or {}).get(uid)
+        old = record.get('path', '') if isinstance(record, dict) else ''
+
+        if not old or (path and self._same_path(old, path)):
+            return False
+
+        return os.path.isdir(old) and _pr.cannot_open_at(old)
+
+    def _held_said(
+        self,
+        category_alias,  # The category of the record.
+        uid,  # The UID that it was about to be written under.
+        path,  # Its folder.
+    ):
+        """The error of the write of ONE record whose UID the index keeps for a record that STANDS elsewhere
+        (`_held_where_it_stands`)."""
+        return (f'nothing is written into the index for "{path}": the index keeps the UID "{uid}" ({category_alias}) for a '
+                f'folder of a protected repository that this machine remembers, and this call does not open that '
+                f'repository (it holds no key of it, or the repository stays locked). What the clear files of that '
+                f'folder say by now is the word of whoever wrote them, and one UID names one artifact. A call that '
+                f'holds the key says what the folder is: "cx repo reindex <repository>" with the key')
+
+    def _two_folders_said(
+        self,
+        d,  # One of the 'duplicates' of an index run.
+    ):
+        """What an index run says of ONE folder that it left out because another folder carries its UID."""
+        return (f'{d["category"]} artifact {d["uid"]} is in two folders: "{d["kept"]}" is in the index, '
+                f'"{d["left_out"]}" is left out of it')
+
+    def _left_out_said(
+        self,
+        count,  # How many folders of artifacts a run left out.
+    ):
+        """What an index run says, once, of the folders of artifacts that it left out because another folder carries
+        their UID."""
+        return (f'{count} folder(s) left out of the index: one UID names one artifact. The copy in the repository '
+                f'that comes first in {self.repos_config_path} is indexed (in one repository: the folder whose name sorts first). '
+                f'Remove one of the two folders or give one a UID of its own (the "artifact" key of its meta file), '
+                f'then run "cx repo reindex <repository>" for the repository of the folder you changed')
+
+    def say_left_out(
+        self,
+        duplicates,  # The 'duplicates' of the answer of an index run.
+        con = True,  # If False, the lines are logged only.
+    ):
+        """
+            The folders of artifacts that an index run left out because another folder carries their UID, said in
+            the words of an index run: one line per folder, then what to do about them. For a command that made
+            a SECOND run without a word - with the keys of the protected repositories that opened meanwhile
+            (cmeta/protected.py, index_with_what_opens_now), or after the engine built its index by itself while
+            the keys of the machine were opened (cmeta/core.py) - and says what that run left out. (A registered
+            folder and a category that two repositories carry are said by every run in words of their own: not
+            here.)
+
+            Returns:
+                int: How many folders were said.
+        """
+        folders = [d for d in duplicates or [] if isinstance(d, dict) and d.get('category') not in ('repo', 'category')]
+
+        for d in folders:
+            utils.common.console_line(self._two_folders_said(d), 'warning', logger=self.logger, con=con)
+
+        if folders:
+            utils.common.console_line(self._left_out_said(len(folders)), 'warning', logger=self.logger, con=con)
+
+        return len(folders)
+
+    def _stood_said(
+        self,
+        stood,  # The folders whose record stands (dicts with 'path').
+    ):
+        """What a command says of the folders whose record STANDS (the 'stood' of a run of the index and of the write
+        of single records)."""
+        return (f'{len(stood)} folder(s) of a protected repository that this machine remembers stay in the index as they '
+                f'were: their clear files name another UID than the index holds them under, and this run does not '
+                f'open the repository (it holds no key of it, or the repository stays locked) - the clear files '
+                f'of a protected repository are the word of whoever wrote them. A run that holds its key says '
+                f'what they are: "cx repo reindex <repository>" with the key ({stood[0]["path"]})')
+
     def add_to_index(
         self,
         cmeta,  # Artifact metadata dictionary.
@@ -2116,7 +2328,10 @@ class Repos:
                 index_lock: The index lock when the caller holds it already (`lock_index`): the record is
                     written under it, without taking it again (the lock is not re-entrant).
             Returns:
-                dict: Operation result, with 'dropped_aliases': the (lowercase) aliases dropped by `clean_aliases`.
+                dict: Operation result, with 'dropped_aliases': the (lowercase) aliases dropped by `clean_aliases`;
+                      and 'stood' (only then) where nothing was written because the folder's record STANDS under
+                      another UID for this call (`_stands_under`): a list of one dict with `category`, `path`,
+                      `uid` - the UID that the index holds the folder under.
             Raises:
                 Exception: Propagated runtime errors, if any.
         """
@@ -2151,6 +2366,23 @@ class Repos:
         index_data = r['data']
         index_file_lock = r['file_lock']
 
+        # (a folder whose record STANDS for this call is indexed under no other UID: nothing is written)
+        held = self._stands_under(index_data, path, cmeta_ref_parts.get('artifact_uid'))
+
+        if held is not None:
+            if index_file_lock is not None:
+                index_file_lock.release()
+
+            return {'return':0, 'dropped_aliases': [], 'stood': [{'category': category_alias, 'path': path, 'uid': held}]}
+
+        # (and the UID of a record that STANDS for this call at another folder is given to no folder: an error,
+        # nothing is written)
+        if self._held_where_it_stands(index_data, path, cmeta_ref_parts.get('artifact_uid')):
+            if index_file_lock is not None:
+                index_file_lock.release()
+
+            return {'return':1, 'error': self._held_said(category_alias, cmeta_ref_parts.get('artifact_uid'), path)}
+
         dropped_aliases = self._put_record(index_data, cmeta, cmeta_ref_parts, path, original_alias, original_uid, sharding_slices_num, clean_aliases)
 
         # Use atomic write to avoid corrupting large index files
@@ -2175,11 +2407,14 @@ class Repos:
             One `add_to_index` per artifact reads and rewrites the whole index file of the category each time:
             the reindex of a whole category of N artifacts (`cx <category> reindex`) took N full writes, a time
             that grows with the square of the category (until 2026-12-14). A file's records are all written or none
-            of them.
+            of them. No record is written under a UID that the index keeps for another folder whose record STANDS
+            for this call (`_held_where_it_stands`): an error, and nothing of that file is written.
 
             Returns:
                 dict: Operation result, with 'dropped_aliases': per UID, the (lowercase) aliases dropped by
-                      `clean_aliases`.
+                      `clean_aliases`; and 'stood' (only then): the records that were NOT written because their
+                      folder's record STANDS under another UID for this call (`_stands_under`) - dicts with
+                      `category`, `path`, `uid` (the UID that the index holds the folder under).
         """
 
         # The records of each index file, in the order given
@@ -2191,6 +2426,7 @@ class Repos:
             by_file.setdefault(index_file, []).append(record)
 
         dropped = {}
+        stood = []
 
         r = self._lock_index('the write of records')
         if r['return']>0: return r
@@ -2213,7 +2449,29 @@ class Repos:
                         for uid in alias_uids:
                             aliases_of_uid.setdefault(uid, []).append(lowercase_alias)
 
+                # (the UID of a record that STANDS for this call at another folder is given to no folder: an error,
+                # nothing of this file is written)
                 for record in file_records:
+                    if self._held_where_it_stands(index_data, record['path'], record['cmeta_ref_parts'].get('artifact_uid')):
+                        if index_file_lock is not None:
+                            index_file_lock.release()
+
+                        return {'return':1, 'error': self._held_said(record['cmeta_ref_parts']['category_alias'].lower(),
+                                                                     record['cmeta_ref_parts'].get('artifact_uid'), record['path'])}
+
+                folders_of_file = {}
+                written = 0
+
+                for record in file_records:
+                    # (a folder whose record STANDS for this call is indexed under no other UID)
+                    held = self._stands_under(index_data, record['path'], record['cmeta_ref_parts'].get('artifact_uid'), folders_of_file)
+
+                    if held is not None:
+                        stood.append({'category': record['cmeta_ref_parts']['category_alias'].lower(), 'path': record['path'], 'uid': held})
+                        continue
+
+                    written += 1
+
                     dropped_aliases = self._put_record(index_data, record['cmeta'], record['cmeta_ref_parts'], record['path'],
                                                        record.get('original_alias'), record.get('original_uid'),
                                                        record.get('sharding_slices_num', 0), clean_aliases, aliases_of_uid)
@@ -2221,12 +2479,24 @@ class Repos:
                     if len(dropped_aliases) > 0:
                         dropped.setdefault(record['cmeta_ref_parts']['artifact_uid'], []).extend(dropped_aliases)
 
+                if written == 0:
+                    # (every record of this file stands: the file is as it was)
+                    if index_file_lock is not None:
+                        index_file_lock.release()
+
+                    continue
+
                 r = utils.files.safe_write_file(index_file, index_data, file_lock=index_file_lock, atomic=True, fail_on_error=self.fail_on_error, logger=self.logger, sort_keys=False)
                 if r['return']>0: return r
         finally:
             index_lock.release()
 
-        return {'return':0, 'dropped_aliases': dropped}
+        out = {'return':0, 'dropped_aliases': dropped}
+
+        if len(stood) > 0:
+            out['stood'] = stood
+
+        return out
 
 
     def _read_index_file_locked(
@@ -2367,7 +2637,10 @@ class Repos:
                 artifact_uid: UID of artifact to remove.
                 artifact_alias_lowercase: Lowercase alias of artifact to remove from alias index.
             Returns:
-                dict: Dictionary with 'return': 0 on success, or 'return' > 0 and 'error' on failure.
+                dict: Dictionary with 'return': 0 on success, or 'return' > 0 and 'error' on failure; with 'stood'
+                      (only then) where the record was NOT removed because it STANDS for this call - its folder
+                      lies in a protected repository that this machine remembers and that the call cannot open
+                      (cmeta/protected.py, cannot_open_at): a list of one dict with `path` and `uid`.
 
             Raises:
                 Exception: Propagated runtime errors, if any.
@@ -2391,6 +2664,20 @@ class Repos:
         else:
             index_data = r['data']
             index_file_lock = r['file_lock']
+
+        # A record that STANDS for this call - a folder lies at its path - is not taken out of the index, whatever
+        # the clear files of its folder say by now (as in a run of the index); a home without a protected
+        # repository asks nothing here
+        from . import protected as _pr_stands
+
+        standing = (index_data.get(self.KEY_INDEX_UIDS) or {}).get(artifact_uid)
+
+        if isinstance(standing, dict) and standing.get('path') and _pr_stands.rows() and os.path.isdir(standing['path']) and \
+           _pr_stands.cannot_open_at(standing['path']):
+            if index_file_lock is not None:
+                index_file_lock.release()
+
+            return {'return':0, 'stood': [{'path': standing['path'], 'uid': artifact_uid}]}
 
         if artifact_alias_lowercase is not None:
             lowercase_aliases = index_data.setdefault(self.KEY_INDEX_LOWERCASE_ALIASES, {})
@@ -2626,7 +2913,7 @@ class Repos:
                 left_out = (index.get(self.KEY_INDEX_LEFT_OUT) or {}).get(artifact_uid)
 
                 if left_out:
-                    others = [x.get('path', '') for x in left_out if self._uid_in_folder(x.get('path', ''), x.get('cmeta_ref_parts')) == artifact_uid]
+                    others = [x.get('path', '') for x in left_out if self._carries(x, artifact_uid)]
 
                     if others and self.duplicate_uids_mode() == 'error':
                         record = index[self.KEY_INDEX_UIDS][artifact_uid]
@@ -2890,6 +3177,14 @@ class Repos:
                             continue
                         return r
 
+                    # A protected repository (cmeta/protected.py): what the scan of a category without an index
+                    # found there is answered as a record of an index is - an artifact of a sealed-only repository
+                    # whose sealed list does not vouch for it is left out (all of them for a call for which the
+                    # list does not open), as find_in_index leaves it out
+                    from .protected import unlisted as _pr_unlisted
+                    r['artifacts'] = [a for a in r['artifacts'] if not (a['cmeta_ref_parts'].get('repo_uid') and
+                                                                          _pr_unlisted(a['cmeta_ref_parts'], a.get('path')))]
+
                 else:
                     from_index = True
 
@@ -2964,17 +3259,17 @@ class Repos:
                     add_artifacts = tmp_artifacts
 
                 # A protected repository whose key this call holds (cmeta/protected.py): what passed the tags (in
-                # clear in the index) gets its whole meta, opened in memory, before the match on other values
-                if from_index:
-                    from . import protected as _pr
-                    if _pr.keys() and _pr.rows():
-                        add_artifacts = _pr.with_full_meta(add_artifacts)
-                        # an artifact's own label is in its sealed meta: looked at here, as find_in_index does
-                        # for the meta of the index
-                        if self.scoped and self.clearance is not None:
-                            add_artifacts = [a for a in add_artifacts if not (a['cmeta_ref_parts'].get('repo_uid') and
-                                             self.artifact_hidden(a.get('cmeta'), a['cmeta_ref_parts'].get('repo_alias'),
-                                                                  a['cmeta_ref_parts'].get('repo_uid')))]
+                # clear in the index, and in what the scan of a category without an index answers) gets its whole
+                # meta, opened in memory, before the match on other values
+                from . import protected as _pr
+                if _pr.keys() and _pr.rows():
+                    add_artifacts = _pr.with_full_meta(add_artifacts)
+                    # an artifact's own label is in its sealed meta: looked at here, as find_in_index does
+                    # for the meta of the index
+                    if self.scoped and self.clearance is not None:
+                        add_artifacts = [a for a in add_artifacts if not (a['cmeta_ref_parts'].get('repo_uid') and
+                                         self.artifact_hidden(a.get('cmeta'), a['cmeta_ref_parts'].get('repo_alias'),
+                                                              a['cmeta_ref_parts'].get('repo_uid')))]
 
                 if match is not None and len(match)>0:
                     add_artifacts2 = []
@@ -3180,7 +3475,29 @@ class Repos:
         index_lock = r['lock']
         try:
             if not clean:
-                return self._index(self.index_path, clean, con, verbose, add_repo_paths, delete_repo_paths)
+                # A repository that stays locked on this machine - its folder no longer says what the machine
+                # remembers of it (protected.stays_locked_at) - is not indexed again by a run that names it: its
+                # records stay as they are, and the run says so. (Nothing of such a folder opens for the run, and
+                # what its clear files say by now is the word of whoever wrote them.)
+                from . import protected as _pr
+
+                held = [path for path in add_repo_paths if _pr.stays_locked_at(path)]
+
+                for path in held:
+                    print (f'cMeta warning: the repository in "{path}" is not indexed again, and its records stay as they are: it stays locked - {_pr.stays_locked_at(path)}', flush=True)
+
+                if held:
+                    add_repo_paths = [path for path in add_repo_paths if path not in held]
+
+                    if len(add_repo_paths) == 0 and len(delete_repo_paths) == 0:
+                        return {'return':0, 'duplicates':[], 'not_indexed':[], 'stays_locked':held}
+
+                r = self._index(self.index_path, clean, con, verbose, add_repo_paths, delete_repo_paths)
+
+                if held and r.get('return') == 0:
+                    r['stays_locked'] = held
+
+                return r
             return self._index_full(con, verbose, add_repo_paths, delete_repo_paths)
         finally:
             index_lock.release()
@@ -3622,6 +3939,11 @@ class Repos:
 
         import time
         time_start = time.monotonic()
+
+        # (a run that is made while the keys of the machine are being opened holds none: noted for the call that
+        # opens them, which makes it again with the keys - every index run passes here, the one of a start too)
+        from . import protected as _pr_noted
+        _pr_noted.index_run_noted()
 
         conx = True if verbose else False
 
@@ -4284,6 +4606,10 @@ class Repos:
         # The folders left out of the index because another folder carries their UID (see the end of this run)
         duplicates = []
 
+        # The folders whose record STANDS though their clear files name another UID by now (see `stands` below):
+        # {'category', 'path', 'uid'} - said at the end of the run, and listed in its answer
+        stood = []
+
         # A category that two repositories carry is said by every run: the index of the categories is built whole
         # by every run (see above), so every run meets it
         for uid, records in sorted(index_categories.get(self.KEY_INDEX_LEFT_OUT_CATEGORIES, {}).items()):
@@ -4450,6 +4776,87 @@ class Repos:
                    (len(touched_paths_without_uid) > 0 and record_repo_uid not in registered_uids and
                     any(utils.files.is_path_within(p, record.get('path', '')) for p in touched_paths_without_uid))
 
+        # A record that STANDS: of a repository that this run indexes (one that is removed leaves whole) and cannot
+        # open - a protected repository that this machine remembers, whose key the run does not hold or whose
+        # folder stays locked (protected.cannot_open_at) - while a folder lies at its path. Such a record does not
+        # leave with the run, whatever the clear files of its folder say by now, and the folder is indexed under no
+        # other UID; what is NEW in the repository comes in as always. A record whose folder is GONE leaves, as in
+        # every repository: nothing lies there, and that is so for every call (a record that an earlier run made
+        # where no folder is any more would otherwise keep the UID from the folder that carries it). A home
+        # without a protected repository asks nothing here.
+        from . import protected as _pr_stands
+
+        stands_asked = {}
+
+        def stands(record):
+            path = record.get('path', '')
+
+            if not path or not _pr_stands.rows() or repo_rank(record) >= len(repo_uids_to_use):
+                return False
+
+            if path not in stands_asked:
+                # (while a folder lies at its path: a place where nothing lies is empty for every call)
+                stands_asked[path] = os.path.isdir(path) and _pr_stands.cannot_open_at(path)
+
+            return stands_asked[path]
+
+        def clear_only(record):
+            # (a record that stands keeps no more than the clear part of the artifact's meta: what the index held of
+            # the repository before it was sealed - the whole meta - does not stay in it for a run without the key)
+            meta = record.get('cmeta')
+            clear = _pr_stands.clear_meta(meta)
+
+            return record if clear == meta else dict(record, cmeta=clear)
+
+        # A full rebuild builds the index anew from the folders, and the index of before is still in its place
+        # while it does (`_index_full`): the records that STAND are carried over from it, and merged below with
+        # what the scan read as a run over one repository merges them. Asked only where this run cannot open a
+        # protected repository that this machine remembers: no file of the index of before is read in any other
+        # home, nor by a run that holds the keys
+        carried = {}
+
+        if clean and os.path.isdir(str(self.index_path)) and not self._same_path(index_path, str(self.index_path)) and \
+           any(_pr_stands.cannot_open_at(row['root']) for row in _pr_stands.rows() if row.get('kept') or row.get('gone')):
+            for category_mix in categories:
+                category = category_mix['category']
+
+                if category in ['category', 'repo'] or category_mix['meta'].get('no_index', False):
+                    continue
+
+                before = self._read_index_file(os.path.join(str(self.index_path), category + self.index_extension))
+
+                if not before:
+                    continue
+
+                seed_uids = {uid: clear_only(record) for uid, record in (before.get(self.KEY_INDEX_UIDS) or {}).items()
+                             if isinstance(record, dict) and stands(record)}
+                seed_left_out = {}
+
+                for uid, records in (before.get(self.KEY_INDEX_LEFT_OUT) or {}).items():
+                    standing_ones = [clear_only(record) for record in records or [] if isinstance(record, dict) and stands(record)]
+
+                    if standing_ones:
+                        seed_left_out[uid] = standing_ones
+
+                if not seed_uids and not seed_left_out:
+                    continue
+
+                seed = {self.KEY_INDEX_UIDS: seed_uids, self.KEY_INDEX_LOWERCASE_ALIASES: {}}
+
+                for lowercase_alias, xuids in (before.get(self.KEY_INDEX_LOWERCASE_ALIASES) or {}).items():
+                    of_seed = [xuid for xuid in xuids or [] if xuid in seed_uids]
+
+                    if of_seed:
+                        seed[self.KEY_INDEX_LOWERCASE_ALIASES][lowercase_alias] = of_seed
+
+                if seed_left_out:
+                    seed[self.KEY_INDEX_LEFT_OUT] = seed_left_out
+
+                carried[category] = seed
+
+                if category not in index_artifacts:
+                    index_artifacts[category] = {self.KEY_INDEX_UIDS:{}, self.KEY_INDEX_LOWERCASE_ALIASES:{}}
+
         if index_artifacts:
             progress.say('')
             progress.say(f'Recording index files for artifacts in {index_path} ...')
@@ -4466,7 +4873,11 @@ class Repos:
                 index_file_lock = None
                 index_before = None       # what the file holds, for a write only when something changed (None: a new file)
 
-                if clean:
+                # (a full rebuild: what the index of before holds of a repository that this run cannot open - see
+                # `carried` above; None in every category of a home without such a repository)
+                seed = carried.get(category) if clean else None
+
+                if clean and seed is None:
                     existing_category_index = category_index
 
                     for uid, records in category_index.get(self.KEY_INDEX_LEFT_OUT, {}).items():
@@ -4474,14 +4885,21 @@ class Repos:
                             duplicates.append(self._duplicate_record(category, category_index[self.KEY_INDEX_UIDS][uid], record))
 
                 else:
-                    if os.path.isfile(index_artifact_file):
+                    if seed is not None:
+                        existing_category_index = seed
+
+                    elif os.path.isfile(index_artifact_file):
                         r = utils.files.safe_read_file(index_artifact_file, lock=True, keep_locked=True, fail_on_error=self.fail_on_error, logger=self.logger)
                         if r['return']>0: return r
 
                         existing_category_index = r['data']
                         index_file_lock = r['file_lock']
 
-                    if len(add_repo_paths)>0 or len(delete_repo_paths)>0:
+                    # (of the carried records every one "leaves" - the scan read all the repositories anew - and
+                    # every one stands)
+                    leaving = (lambda record: True) if seed is not None else leaves
+
+                    if seed is not None or len(add_repo_paths)>0 or len(delete_repo_paths)>0:
                         uids = existing_category_index.setdefault(self.KEY_INDEX_UIDS, {})
                         lowercase_aliases = existing_category_index.setdefault(self.KEY_INDEX_LOWERCASE_ALIASES, {})
 
@@ -4502,12 +4920,24 @@ class Repos:
 
                         # The records of the repositories indexed again or removed leave (see `leaves` above), and
                         # so do their folders that were left out: the scan brought back those that still are
+                        standing = {}         # the folders whose record stands -> the UID that the index holds them under
+
                         for uid in list(uids.keys()):
-                            if leaves(uids[uid]):
+                            if leaving(uids[uid]):
+                                if stands(uids[uid]):
+                                    standing[os.path.normcase(os.path.normpath(uids[uid].get('path', '')))] = uid
+                                    uids[uid] = clear_only(uids[uid])
+                                    continue
+
                                 del(uids[uid])
 
                         for uid in list(left_out.keys()):
-                            left_out[uid] = [record for record in left_out[uid] if not leaves(record) and repo_rank(record) < len(repo_uids_to_use)]
+                            for record in left_out[uid]:
+                                if leaving(record) and stands(record):
+                                    standing[os.path.normcase(os.path.normpath(record.get('path', '')))] = uid
+
+                            left_out[uid] = [clear_only(record) if leaving(record) and stands(record) else record
+                                             for record in left_out[uid] if (not leaving(record) or stands(record)) and repo_rank(record) < len(repo_uids_to_use)]
 
                         # The aliases of the records that left; an alias shared by records of two repositories
                         # keeps the one that stays (a dict lookup: the list of every UID made this quadratic)
@@ -4521,7 +4951,7 @@ class Repos:
 
                         new_uids = {}
 
-                        if len(add_repo_paths)>0:
+                        if seed is not None or len(add_repo_paths)>0:
                             # Merge new ones
                             new_uids = category_index.get(self.KEY_INDEX_UIDS, {})
                             new_lowercase_aliases = category_index.get(self.KEY_INDEX_LOWERCASE_ALIASES, {})
@@ -4534,17 +4964,25 @@ class Repos:
                             # was moved by hand) is replaced, as before, and so is one of a repository that is not
                             # registered
                             lost = set()
+                            not_taken = set()         # the UIDs that the scan read in a folder whose record stands under another UID
 
                             for uid in new_uids:
                                 new = new_uids[uid]
                                 old = uids.get(uid)
+
+                                if standing and standing.get(os.path.normcase(os.path.normpath(new['path'])), uid) != uid:
+                                    # (the clear files of the folder name another UID than the index holds it under,
+                                    # and this run cannot open its repository: the record stands)
+                                    not_taken.add(uid)
+                                    stood.append({'category': category, 'path': new['path'], 'uid': standing[os.path.normcase(os.path.normpath(new['path']))]})
+                                    continue
 
                                 if old is not None and not self._same_path(old.get('path', ''), new['path']):
                                     old_rank = repo_rank(old)
                                     new_rank = repo_rank(new)
 
                                     # (the folder of the other record is read only for a UID met at two places)
-                                    if old_rank != new_rank and old_rank < len(repo_uids_to_use) and self._uid_in_folder(old.get('path', ''), old.get('cmeta_ref_parts'), wall_of_record) == uid:
+                                    if old_rank != new_rank and old_rank < len(repo_uids_to_use) and self._carries(old, uid, wall_of_record):
                                         if old_rank < new_rank:
                                             leave_out(left_out, uid, new)
                                             lost.add(uid)
@@ -4566,10 +5004,16 @@ class Repos:
                             # The folders that the scan itself left out (two folders of the repositories it read)
                             for uid, records in category_index.get(self.KEY_INDEX_LEFT_OUT, {}).items():
                                 for record in records:
+                                    if standing and standing.get(os.path.normcase(os.path.normpath(record.get('path', ''))), uid) != uid:
+                                        continue
+
                                     leave_out(left_out, uid, record)
 
                             for lowercase_alias in new_lowercase_aliases:
                                 for xuid in new_lowercase_aliases[lowercase_alias]:
+                                    if xuid in not_taken:
+                                        continue
+
                                     # (the alias of a folder left out is not an alias of the record that stayed)
                                     if xuid in lost and alias_of(uids[xuid]) != lowercase_alias:
                                         continue
@@ -4590,7 +5034,7 @@ class Repos:
                             if met and uid in left_out:
                                 left_out[uid] = [record for record in left_out[uid]
                                                  if not self._same_path(record.get('path', ''), uids[uid]['path']) and
-                                                    self._uid_in_folder(record.get('path', ''), record.get('cmeta_ref_parts'), wall_of_record) == uid]
+                                                    self._carries(record, uid, wall_of_record)]
 
                                 for record in left_out[uid]:
                                     duplicates.append(self._duplicate_record(category, uids[uid], record))
@@ -4690,8 +5134,7 @@ class Repos:
         # One UID in two folders: every case is said, once per run, with what to do about it, and the list is in
         # the answer. No error: the index is whole, and it is the same one for the same files at every run
         for d in duplicates:
-            utils.common.console_line(f'{d["category"]} artifact {d["uid"]} is in two folders: "{d["kept"]}" is in the index, '
-                                      f'"{d["left_out"]}" is left out of it', 'warning', logger=self.logger, con=con)
+            utils.common.console_line(self._two_folders_said(d), 'warning', logger=self.logger, con=con)
 
         # (a category that two repositories carry is said in its own words: it is used as it always was, and a
         # repository may carry a copy of one on purpose; a registered folder left out for its UID in its own too)
@@ -4713,12 +5156,11 @@ class Repos:
                                       f'"cx repo duplicates" lists them and says whether the copies differ',
                                       'warning', logger=self.logger, con=con)
 
+        if len(stood) > 0:
+            utils.common.console_line(self._stood_said(stood), 'warning', logger=self.logger, con=con)
+
         if len(duplicates) > of_categories:
-            utils.common.console_line(f'{len(duplicates) - of_categories} folder(s) left out of the index: one UID names one artifact. The copy in the repository '
-                                      f'that comes first in {repos_config_path} is indexed (in one repository: the folder whose name sorts first). '
-                                      f'Remove one of the two folders or give one a UID of its own (the "artifact" key of its meta file), '
-                                      f'then run "cx repo reindex <repository>" for the repository of the folder you changed',
-                                      'warning', logger=self.logger, con=con)
+            utils.common.console_line(self._left_out_said(len(duplicates) - of_categories), 'warning', logger=self.logger, con=con)
 
         # A link that leaves its repository is not followed: what this run left out for that reason, one line per
         # repository (never silent: an artifact that is "not found" must be said somewhere), and the list in the
@@ -4748,6 +5190,10 @@ class Repos:
 
         r = {'return':0, 'elapsed_time':elapsed, 'duplicates':duplicates, 'not_indexed':not_indexed, 'links_left_out':links_left_out,
              'names_changed':names['changed'], 'names_said':said}
+
+        if len(stood) > 0:
+            r['stood'] = stood
+
         return r
 
 

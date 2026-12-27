@@ -240,7 +240,8 @@ def test_a_new_key_is_pinned_under_the_uid_that_the_machine_remembers_and_a_twin
     a = by_hand(home, 'r-team', '--for=t-machine', '--take_clear')     # what the refusal of the routine names
     assert a['rc'] != 0 and 'names another UID' in a['tail'] and TEAM_UID in a['tail'] and not (team / KEY_FILE).exists(), a
     b = routine(home, 'r-twin')                           # the twin, never touched, opens as before
-    assert b['rc'] == 0 and home.read(twin / 'demo.person' / 'p1' / '_desc.yaml') == 'READ ' + V1, (
+    said = home.read(twin / 'demo.person' / 'p1' / '_desc.yaml')      # (the reader says once that the other folder stays locked)
+    assert b['rc'] == 0 and said.endswith('READ ' + V1) and 'stays locked' in said, (
         'the pin of the other folder of the same key was replaced: %s' % b['tail'][-300:])
     artifact_line(team, 'r-team', TEAM_UID)               # the line put back, as the refusal says
     c = by_hand(home, 'r-team', '--for=t-machine', '--take_clear')
@@ -281,7 +282,8 @@ def test_the_uid_of_another_repository_in_a_folder_whose_key_file_is_gone_change
     a = by_hand(home, 'r-team', '--for=t-machine', '--take_clear')
     assert a['rc'] != 0 and 'names another UID' in a['tail'] and not (team / KEY_FILE).exists(), a
     b = routine(home, 'r-other')
-    assert b['rc'] == 0 and home.read(other / 'demo.person' / 'q1' / '_desc.yaml').startswith('READ '), b
+    said = home.read(other / 'demo.person' / 'q1' / '_desc.yaml')     # (the reader says once that the other folder stays locked)
+    assert b['rc'] == 0 and said.splitlines()[-1].startswith('READ ') and 'stays locked' in said, (b, said[-400:])
 
 
 def test_another_uid_in_a_remembered_folder_is_asked_about_before_a_key_is_opened(tmp_path):
@@ -374,8 +376,9 @@ def test_the_uid_line_of_cmr_yaml_names_no_line_of_the_memory(tmp_path, whose):
     artifact_line(team, 'r-team', name)                   # somebody who writes the folder and holds no key
     a = status(home, 'r-team', '--unattended')            # the key is asked for: its "pin" would be kept under that line
     assert a['rc'] != 0 and 'names no UID' in a['tail'], a
-    out = home.read(people / 'p1' / '_desc.yaml')         # ... and a reader asks for it too: it says so, and opens nothing
-    assert 'names no UID' in out and V1.strip() not in out, 'a reader opened a repository whose line names no UID, or said nothing: %s' % out[-400:]
+    out = home.read(people / 'p1' / '_desc.yaml')         # ... and a reader says that the folder stays locked, and opens nothing
+    assert 'stays locked' in out and 'names another UID than the repository that this machine opened there' in out \
+        and V1.strip() not in out, 'a reader opened a repository whose line names no UID, or said nothing: %s' % out[-400:]
     assert A.memory(home) == NONE and not line(home, name)['there'], 'a line of the memory was written through the UID line'
     artifact_line(team, 'r-team', TEAM_UID)               # the line as it was
     for repo in ('r-team', 'r-soft'):

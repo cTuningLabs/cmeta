@@ -73,10 +73,37 @@ and goes as they go: one that is gone is not told from one that never was - one 
 moved, or plugged again at another path, is another folder (the key of its repository is remembered still; a key file
 swapped there before any `protect` is not); and a READER asks none of this (next paragraph).
 
-WHAT SAYS THAT A REPOSITORY IS PROTECTED, and sealed-only, is the block of its `_cmr.yaml` - a clear file. Whoever
-writes the folder can take the block out: the repository is then a plain one for every reader (its sealed files open
-for nobody, a clear file put there is read). A reader for whom that matters keeps the fact on its own side, as it
-keeps the key's pin, or looks at `cx protection status`.
+WHAT SAYS THAT A REPOSITORY IS PROTECTED, and sealed-only, is the block of its `_cmr.yaml` - a clear file - and the
+key file beside it. Whoever writes the folder can take either away. On a machine that remembers nothing of the
+folder the repository is then a plain one for every reader (its sealed files open for nobody, a clear file put there
+is read); a reader for whom that matters there keeps the fact on its own side, as it keeps the key's pin, or looks
+at `cx protection status`. A machine that OPENED the repository remembers it (next paragraph).
+
+WHAT THE HOME KEEPS OF A FOLDER THAT THIS MACHINE OPENED: one word (KEPT) of the folder's own line in the home's list
+of repositories - the UID of the protected repository, whether it is sealed-only, and when (keep_protected). It is
+written when a key of this machine opened the repository there (remember_opened: its key file opened, named this
+repository, and gave the key that the machine pinned) and when a holder's protect wrote the block - never on a word
+of the folder's clear files, and not for a key that a program hands with its call -; it is taken away by unprotect,
+by the reindex that gives the folder to another repository, and by `cx protection forget` (a shell's alone:
+forget_protected). While it is kept the folder IS that repository for every call:
+- a folder that no longer says so (_gone: its _cmr.yaml, its key file, the block, the UID of its line; sealed-only:
+  the word, the sealed list) STAYS LOCKED - a row with 'gone': no call holds its key (_key), nothing of it is read
+  (_view), a write into it is refused (_writer), an index run that names it leaves its records as they are
+  (Repos.index), and the commands say why (gone_said);
+- for a call that CANNOT OPEN the repository (cannot_open_at: it holds no key of it; the row is 'gone' or 'strange';
+  sealed-only, and the sealed list does not open with the key) the records that the index holds of its folders STAND
+  while a folder lies at their path (Repos._carries): an index run takes none away, indexes such a folder under no
+  other UID and gives its UID to no other folder (Repos._index: stands, standing; a full rebuild carries them over:
+  carried), and neither does the write of one record (Repos._stands_under, _held_where_it_stands,
+  _remove_from_index) nor a category's own command; a record that stands keeps the clear part of the meta alone;
+- a command line on a machine whose keys open by themselves makes an index run that it made before a key was open
+  AGAIN with the keys (opens_now, index_with_what_opens_now; index_run_noted for a run that the engine makes by
+  itself while the keys are opened), and says what that run left out.
+What this does not reach: a machine that never opened the repository, or was told to forget the folder, or whose
+home's list does not hold the line; a call that hands a key which is not the repository's, in a repository that is
+not sealed-only (no sealed list tells that key from the repository's own: the call counts as one that opens it); the
+folder of an artifact that was REMOVED (a place where nothing lies is empty for every call: its record leaves, and
+a folder elsewhere may then carry its UID).
 
 THE KEY OF A REPOSITORY IS PINNED by whoever opens it (a machine, a site): sealing FOR a public half needs no secret,
 so a writer with no key could put in place a whole repository of a key of their own, sealed for the same readers. The
@@ -128,7 +155,9 @@ next writer of the repository that has its turn, and until then the bytes of bef
 for that one file (status: under_way). THE LIST VOUCHES FOR A META WITH THE BYTES THAT A HOLDER'S CALL WROTE
 (write_meta; a sealing that writes a clear part) - never with what lies in the file a moment later; a file written
 into an artifact's folder tells the list nothing of the artifact; a move carries the line that vouched for the
-artifact where it was. A META IS TWO FILES, the clear part put first: where its write was cut between the two - the
+artifact where it was. A HOLDER'S DELETE TELLS THE LIST (delete_turn): the lines of the artifact leave the list with
+its folder. A folder that goes without the engine tells it nothing - and an artifact that TAKES a folder (written
+anew, moved or copied there, sealed there) takes what the list still held under it. A META IS TWO FILES, the clear part put first: where its write was cut between the two - the
 new clear part lies beside the whole of before, or beside none - the settling gives the artifact its line of before
 back (a new artifact: none): the clear part that lies there is vouched for by nothing, status says so, and a sealing
 writes it again from the whole - what such a write left before there were turns. The holder's own word stays what it
@@ -186,6 +215,7 @@ NOT_ON_A_COMMAND_LINE = ('a key is not a word of a command line - it would stay 
 DATE_WORD = 'as_at'
 AUTO_ENV = 'CMETA_PROTECTION_AUTO'
 NEVER_SEALED = frozenset(['_cmeta.yaml', '_cmeta.json', '_cmr.yaml', '.gitignore', '.gitattributes'])
+GIT_ATTRIBUTES, GIT_LINE = '.gitattributes', '*%s binary' % SUFFIX     # (what tells git that a sealed file is bytes)
 META_NAMES = ('_cmeta.yaml', '_cmeta.json')
 META_SEALED = '_cmeta.sealed'                          # the whole meta of an artifact, sealed beside its clear part
 CLEAR_META = ('artifact', 'category', 'tags', 'creation_timestamp', 'last_update_timestamp')   # what stays in clear (tags too: the index finds by them without a key)
@@ -357,6 +387,144 @@ def _read_cmr(path):
     return alias.strip(), uid.strip().lower(), block if isinstance(block, dict) else None
 
 
+KEPT = 'protected'      # a word of a folder's line in the home's list of repositories (its `meta`): this machine opened a protected repository in the folder
+
+# What a folder that the home's list keeps as a protected repository no longer says of itself (a row's 'gone'), as
+# the words of a sentence: "... stays locked: <words>".
+GONE = {'line': 'what the list of the repositories of this cMeta home keeps of the folder (the word "%s" of its line) is not as the engine writes it' % KEPT,
+        'file': 'its _cmr.yaml is not there or cannot be read',
+        'key': 'its key file (%s) is not in the folder any more' % KEY_FILE,
+        'block': 'the block "protected:" is not in its _cmr.yaml any more',
+        'uid': 'the line "artifact:" of its _cmr.yaml names another UID than the repository that this machine opened there',
+        'word': 'the word "sealed_only" is not in the block "protected:" of its _cmr.yaml any more',
+        'list': 'its sealed list (%s) is not in the folder' % LIST_FILE}
+
+
+def _kept(entry):
+    """What the home's list of repositories keeps, in the line of ONE folder, of a protected repository that this
+    machine opened there (KEPT, written by keep_protected): {'uid', 'sealed_only'}. None when it keeps nothing of
+    one - every folder of a home that has no protected repository; False when the word is there and is not as the
+    engine writes it: what it said of the folder is not guessed, and the folder stays locked."""
+    meta = entry.get('meta') if isinstance(entry, dict) else None
+    if not isinstance(meta, dict) or KEPT not in meta:
+        return None
+    v = meta[KEPT]
+    if not isinstance(v, dict) or not UID.match(str(v.get('uid') or '')) or not isinstance(v.get('sealed_only', False), bool):
+        return False
+    return {'uid': v['uid'], 'sealed_only': bool(v.get('sealed_only', False))}
+
+
+def _gone(path, cmr, has_key, kept):
+    """What the folder `path` no longer says of the protected repository that the home's list keeps for it (a word
+    of GONE), '' while it says all of it. cmr: what _read_cmr answered for the folder; has_key: whether its key
+    file is there; kept: what _kept answered (not None)."""
+    if kept is False:
+        return 'line'
+    if cmr is None:
+        return 'file'
+    if not has_key:
+        return 'key'
+    if cmr[2] is None:
+        return 'block'
+    if cmr[1] != kept['uid']:
+        return 'uid'
+    if kept['sealed_only']:
+        if not strict({'block': cmr[2]}):
+            return 'word'
+        if not os.path.isfile(os.path.join(path, LIST_FILE)):
+            return 'list'
+    return ''
+
+
+def kept_at(root):
+    """The UID of the protected repository that the home's list keeps for the folder `root` (KEPT), None where it
+    keeps none; False where the word of the line is not as the engine writes it."""
+    try:
+        c = _norm(root) + os.sep
+    except (TypeError, ValueError):
+        return None
+    for r in rows():
+        if r['cmp'] == c:
+            k = r.get('kept')
+            return (k or {}).get('uid') if k is not False else False
+    return None
+
+
+def stays_locked_at(root):
+    """Why the repository in the folder `root` stays locked on this machine - the folder no longer says what the
+    machine remembers of it (gone_said) -, '' where it does not."""
+    rs = rows()
+    if not rs:
+        return ''
+    try:
+        c = _norm(root) + os.sep
+    except (TypeError, ValueError):
+        return ''
+    for r in rs:
+        if r['cmp'] == c and r.get('gone'):
+            return gone_said(r)
+    return ''
+
+
+def cannot_open_at(path):
+    """Whether `path` lies in a protected repository that this machine REMEMBERS (the home's list keeps it: a row
+    with 'kept', or one that stays locked) and that the current call CANNOT OPEN: its folder no longer says what the
+    machine remembers of it, or is not as the home registered it; or the call holds no key for it; or it is
+    sealed-only and its sealed list does not open with the key. What the index holds of a folder there STANDS for
+    such a call while the folder is there (Repos._carries): the clear files of the folder are the word of whoever
+    wrote them, and a run that cannot open the repository takes no record of such a folder away and indexes it
+    under no other UID. (A record whose folder is gone leaves, as in every repository.) False for every folder of
+    a home that has no such repository (asked of no file)."""
+    if not rows():
+        return False
+    r = row_of(path)
+    if r is None or not (r.get('kept') or r.get('gone')):
+        return False
+    if r.get('gone') or r.get('strange'):
+        return True
+    if r['cmp'] in (getattr(_tls, 'opened_here', None) or ()):
+        return False                                    # (the index run of the holder's own command: opened_by_this_command)
+    key = key_of(r)
+    if not key:
+        return True
+    if strict(r):
+        try:
+            return sealed_list(r, key) is None
+        except Exception:
+            return True
+    return False
+
+
+@contextlib.contextmanager
+def opened_by_this_command(root):
+    """A holder's command that has just written the repository in `root` with its key - protect - indexes it at its
+    end, and that index run is handed no key. While this holds, the repository counts as one that the calls of this
+    thread CAN open (cannot_open_at): what the run reads in the folder takes the place of what the index held, and
+    the record of a folder that is gone leaves - as with a holder's own index run. Not for a folder that stays
+    locked or is not as the home registered it: nothing opens there for any command."""
+    held = getattr(_tls, 'opened_here', None)
+    if held is None:
+        held = _tls.opened_here = []
+    try:
+        c = _norm(root) + os.sep
+    except (TypeError, ValueError):
+        c = None
+    held.append(c)
+    try:
+        yield
+    finally:
+        held.pop()
+
+
+def gone_said(row):
+    """What a command says of a folder that this machine remembers as a protected repository and that no longer
+    says so (a row with 'gone'), after "... stays locked - "."""
+    return ('%s. This machine opened a protected repository in this folder%s, and the folder is that repository '
+            'here whatever its files say by now: nothing of it is read, and nothing is written into it, until it is '
+            'put right - cx protection status "%s" says how' % (GONE.get(row.get('gone')) or 'it is not as this machine remembers it',
+                                                                 ' (sealed-only)' if (row.get('kept') or {}).get('sealed_only') else '', row['root']))
+
+
 class _Home:
     """The protected repositories registered in one cMeta home (repos.json)."""
 
@@ -389,28 +557,48 @@ class _Home:
                     stamps.append((p, os.stat(os.path.join(p, '_cmr.yaml')).st_mtime_ns))
                 except OSError:
                     stamps.append((p, None))
-            stamp = (st.st_mtime_ns if st else None, tuple(stamps))
+            line = listed.get if isinstance(listed, dict) else (lambda p: None)
+            # (whether the key file and the sealed list are in a folder - asked, beside its _cmr.yaml, of the
+            # folders that the home's list keeps as a protected repository or that the last look made a row of:
+            # a home has many repositories and few protected ones, or none, and no other folder is asked)
+            watched = set(r['listed'] for r in self.rows)
+            there = tuple((p, os.path.isfile(os.path.join(p, KEY_FILE)), os.path.isfile(os.path.join(p, LIST_FILE)))
+                          for p in paths if p in watched or _kept(line(p)) is not None)
+            stamp = (st.st_mtime_ns if st else None, tuple(stamps), there)
             if stamp != self.stamp:
                 rows = []
                 names = None
                 for p, _ in stamps:
-                    # (a row is a folder that holds a key file AND whose _cmr.yaml holds the block. The cheap
-                    # question first: a home has many repositories and few protected ones, or none, and a
-                    # _cmr.yaml is parsed only where a key file is)
-                    if not os.path.isfile(os.path.join(p, KEY_FILE)):
+                    # (a row is a folder that holds a key file AND whose _cmr.yaml holds the block - or one that
+                    # the home's list keeps as a protected repository, whatever its files say by now. The cheap
+                    # questions first: a _cmr.yaml is parsed only where a key file is, or where the list keeps
+                    # the folder so)
+                    kept = _kept(line(p))
+                    has_key = os.path.isfile(os.path.join(p, KEY_FILE))
+                    if not has_key and kept is None:
                         continue
                     r = _read_cmr(p)
-                    if r and r[2] is not None:
-                        if names is None:
-                            names = _names_by_folder(listed)
-                        # ('uid': what the folder's file names; 'registered': what this home registered the folder
-                        # with - this line of its list; 'twice': the list names the folder more than once, and not
-                        # under one name; 'strange': the file names another UID than the registered one, or
-                        # 'twice' - nothing of such a folder opens)
-                        reg = _registered_uid(listed.get(p) if isinstance(listed, dict) else None)
-                        twice = len(names.get(_folder_id(p), ())) > 1
-                        rows.append({'uid': r[1], 'alias': r[0], 'root': os.path.abspath(p), 'cmp': _norm(p) + os.sep, 'block': r[2],
-                                     'registered': reg, 'twice': twice, 'strange': twice or other_than_registered(r[1], reg)})
+                    if kept is None and not (r and r[2] is not None):
+                        continue
+                    if names is None:
+                        names = _names_by_folder(listed)
+                    # ('uid': what the folder's file names; 'registered': what this home registered the folder
+                    # with - this line of its list; 'twice': the list names the folder more than once, and not
+                    # under one name; 'strange': the file names another UID than the registered one, or
+                    # 'twice' - nothing of such a folder opens; 'kept': what the home's list keeps of a protected
+                    # repository that this machine opened in the folder; 'gone': what the folder no longer
+                    # says of it (GONE) - nothing of such a folder opens either, and nothing is written there;
+                    # 'listed': the folder as the home's list writes it)
+                    reg = _registered_uid(line(p))
+                    twice = len(names.get(_folder_id(p), ())) > 1
+                    gone = _gone(p, r, has_key, kept) if kept is not None else ''
+                    block = dict(r[2]) if r and r[2] is not None else {}
+                    if kept and kept['sealed_only'] and not strict({'block': block}):
+                        block['sealed_only'] = True     # (what the machine remembers: it stays locked, and counts no clear file)
+                    uid = r[1] if r else ((kept or {}).get('uid') or reg)
+                    rows.append({'uid': uid, 'alias': r[0] if r else os.path.basename(os.path.abspath(p)), 'root': os.path.abspath(p), 'cmp': _norm(p) + os.sep, 'block': block,
+                                 'registered': reg, 'twice': twice, 'strange': twice or other_than_registered(uid, reg),
+                                 'kept': kept or None, 'gone': gone, 'listed': p})
                 self.rows, self.stamp = rows, stamp
                 self.gen += 1
             self.at = time.monotonic()
@@ -533,6 +721,29 @@ def registered_as(root, home = None):
     return names.pop() if names else ''
 
 
+def folders_registered_as(name, home = None):
+    """The folders that the home's list of repositories keeps under the name `name` - a UID, an alias (read without
+    its capitals) or '<alias>,<UID>' -, each folder once, as its first line writes its path. [] when it keeps none
+    under that name, or cannot be read."""
+    want = str(name or '').strip().lower()
+    if not want:
+        return []
+    out, seen = [], set()
+    for p, entry in (_home_list(home) or {}).items():
+        meta = entry.get('meta') if isinstance(entry, dict) else None
+        kept = meta.get('registered') if isinstance(meta, dict) else None
+        if not isinstance(kept, str) or not kept.strip():
+            continue
+        alias, _, uid = kept.strip().lower().rpartition(',')
+        if want not in (kept.strip().lower(), uid) and not (alias and want == alias):
+            continue
+        here = _folder_id(p)
+        if here not in seen:
+            seen.add(here)
+            out.append(str(p))
+    return out
+
+
 def lines_naming(root, home = None):
     """The lines of the home's list that name the folder `root`, however each writes its path: [(the path as the
     line writes it, the name that it keeps - '<alias>,<UID>', or '')]. [] when the list cannot be read."""
@@ -642,8 +853,9 @@ def keys_handed():
 
 def _key(k, row):
     """The key that a call holds (k: its keys) for the repository of a row - none for a folder that is not as the
-    home registered it (its _cmr.yaml names another UID): what such a folder holds opens for nobody."""
-    return None if not k or row is None or row.get('strange') else k.get(row['uid'])
+    home registered it (its _cmr.yaml names another UID), and none for one that no longer says what this machine
+    remembers of it (a row's 'gone'): what such a folder holds opens for nobody."""
+    return None if not k or row is None or row.get('strange') or row.get('gone') else k.get(row['uid'])
 
 
 def key_of(row):
@@ -670,16 +882,23 @@ def locked_uids():
         return c[1]
     k = keys() or {}
     # (a folder that is not as the home registered it is locked for every call, under the UID that the home - and so
-    # the index - knows it by; the UID that its file names says nothing of the repository that really has that UID)
-    v = frozenset(r['uid'] for r in rs if not r.get('strange') and r['uid'] not in k) | \
-        frozenset(r['registered'] or r['uid'] for r in rs if r.get('strange'))
+    # the index - knows it by; the UID that its file names says nothing of the repository that really has that UID.
+    # A folder that no longer says what this machine remembers of it is locked for every call too, under the UIDs
+    # that the HOME knows it by - the registered one, the one that the machine opened there - and under the one of
+    # its file where no repository of the home is as registered under that UID: a file that names the UID of
+    # another repository hides nothing of that repository)
+    real = frozenset(r['uid'] for r in rs if not r.get('strange') and not r.get('gone'))
+    v = frozenset(r['uid'] for r in rs if not r.get('strange') and not r.get('gone') and r['uid'] not in k) | \
+        frozenset(r['registered'] or r['uid'] for r in rs if r.get('strange')) | \
+        frozenset(u for r in rs if r.get('gone')
+                  for u in (r['registered'], (r.get('kept') or {}).get('uid'), None if r['uid'] in real else r['uid']) if u)
     _tls.locked = (tag, v)
     return v
 
 
 def open_uids():
     k = keys() or {}
-    return sorted(u for u in k if any(r['uid'] == u and not r.get('strange') for r in rows()))
+    return sorted(u for u in k if any(r['uid'] == u and not r.get('strange') and not r.get('gone') for r in rows()))
 
 
 def remembering():
@@ -719,8 +938,10 @@ def memory_now(cm):
 def how_known(row, reader = None):
     """How this home knows the repository of a row as protected by MORE than the word of its folder - a file named
     as a key file and a block in _cmr.yaml make a row, and whoever writes the folder writes both: 'key' (the
-    current call holds its key), 'pin' (this machine kept a pin of its key when it opened it, under the UID of the
-    repository - or remembers a sealed-only repository in the folder), 'unread' (what the machine remembers is
+    current call holds its key), 'locked' (the home's own list keeps the folder as a protected repository that this
+    machine opened, and the folder no longer says what the machine remembers of it: it stays locked for every
+    call), 'pin' (this machine opened it before - the home's own list keeps the folder as that repository, or the
+    machine kept a pin of its key under the UID of the repository), 'unread' (what the machine remembers is
     there and cannot be read, or the caller gives no `reader` of it: what it says of the row is not guessed, and
     the row counts as known) - or '' (the folder's word alone). `reader`: what reads the machine's memory for the
     lookup that asks, through that lookup's own engine object (Repos.machine_memory_reader: memory_now).
@@ -735,6 +956,10 @@ def how_known(row, reader = None):
     strange = row.get('strange')
     if not strange and key_of(row):
         return 'key'
+    if row.get('gone'):
+        return 'locked'                                 # (the home's own list keeps it, and the folder no longer says so)
+    if row.get('kept'):
+        return 'pin'                                    # (the home's own list keeps it as one that this machine opened)
     memory = reader() if reader is not None else None
     if memory is None:
         return 'unread'
@@ -755,7 +980,8 @@ def said_of_copy(path, uid, category = None, reader = None):
     folder with its meta as it is, False where it opened the list and the list does not, None where that cannot be
     asked; 'list': why it cannot - 'strange' (the folder is not as the home registered it), 'code' (a category:
     its folder is code, which no list names), 'none' (the repository is not sealed-only: it has no list), 'key'
-    (the call does not hold the key), 'gone' (no list in the folder, or one that does not open) - else ''."""
+    (the call does not hold the key), 'gone' (no list in the folder, or one that does not open), 'locked' (the
+    folder stays locked on this machine for another reason than its list: `known` says 'locked') - else ''."""
     row = row_of(path)
     if row is None:
         return {'protected': False, 'known': '', 'vouched': None, 'list': ''}
@@ -763,6 +989,8 @@ def said_of_copy(path, uid, category = None, reader = None):
     key = key_of(row)
     if row.get('strange'):
         out['list'] = 'strange'
+    elif row.get('gone'):
+        out['list'] = 'gone' if row['gone'] == 'list' else 'locked'
     elif category == 'category':
         out['list'] = 'code'
     elif not strict(row):
@@ -1159,8 +1387,9 @@ def list_look(row, key, look = None):
     of this repository, or is older than one that this process saw; 'unread': the file - or its name: nothing says
     then whether a file is there - CANNOT BE READ AT THIS MOMENT. A reader needs no more than "no list for this
     call". A WRITER does: 'unread' settles nothing - it is not "not there" -, and every writer refuses on it before
-    it writes anything (list_for_writer): each looks at the list ONCE inside its turn, at its start, and writes the
-    list at its end by that look."""
+    it writes anything (list_for_writer): a write of a file, a sealing and a writing back look at the list ONCE
+    inside their turn, at their start, and write the list by that look; a move looks before the folder is moved
+    (move_turns) and again when it seals the files for their new place (moved)."""
     return _look_at_list(row, key, look)
 
 
@@ -1310,7 +1539,7 @@ def _view(row, key, path):
     sealed file, opened in memory), 'clear' (the file on the disk as it is) or None (nothing there for it). A sealed
     file wins over a clear one beside it; a sealed-only repository reads no clear file of an artifact and no sealed
     file its list does not name."""
-    st = strict(row)
+    st = strict(row) or bool(row.get('gone'))           # (a folder that stays locked counts no clear file of an artifact)
     if st and _readable(row, path):
         return 'clear' if os.path.isfile(path) else None
     if key and os.path.isfile(path + SUFFIX):
@@ -1554,16 +1783,29 @@ def _name_in_list(root, row, key, L, hashes, own):
     turn): the hash of each sealed file that it put in place; the artifacts that these files are in, vouched for
     with their _cmeta as it is now - a sealing puts files in place on the holder's own word for what waits in clear
     (take_clear) -; and, over that, `own`: {UID: the line} of the artifacts whose clear part the sealing wrote
-    itself, vouched for with the bytes that it wrote. Called at the end of a sealing, and where a sealing stops at
-    a file."""
+    itself, vouched for with the bytes that it wrote. An artifact that TAKES its folder by that - the list had no
+    line of its UID there, or names a meta of the folder under another UID - takes what the list still held under
+    the folder (_left_in_folder); what is under way there is not touched. Called at the end of a sealing, and
+    where a sealing stops at a file."""
     L = dict(L, files = dict(L['files']), artifacts = dict(L['artifacts']))
     L['files'].update(hashes)
     folders = set(_artifact_folder(row, os.path.join(root, *pl.split('/'))) for pl in hashes)
+    lines = {}
     for f in folders - {None}:
         mp, uid = _meta_of(f)
         if mp and uid:
-            L['artifacts'][uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
-    L['artifacts'].update(own)
+            lines[uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
+    lines.update(own)
+    under_way = _was(L)
+    for uid, line in sorted(lines.items()):
+        places, uids = _left_in_folder(row, L, uid, line.get('meta'), hashes)
+        for p in places:
+            if p not in under_way[0]:
+                del L['files'][p]
+        for u in uids:
+            if u not in lines:
+                del L['artifacts'][u]
+        L['artifacts'][uid] = line
     return _write_list(row, key, L)
 
 
@@ -1606,10 +1848,16 @@ def _put_listed(row, key, path, blob, clear = None):
     and settles it. `clear`: None, or - the sealed file is the whole meta of an artifact - (the path of its _cmeta,
     its clear part as bytes, the UID that it names or None): the clear part is put in place with it, before the
     sealed whole, and the list vouches for the artifact with THESE bytes - never with what the file holds a moment
-    later - and keeps the line of before in `was` the same way. ONE line names a meta: a line that names this meta
-    under another UID (the meta of a copy came with the UID of what was copied) goes with this write, kept in `was`
-    like the line of before. A place whose earlier write was cut and could not be settled yet (what lies there
-    cannot be read) is not written over: this write is refused, and asked again."""
+    later - and keeps the line of before in `was` the same way. THE LINE OF A META is the line of the UID that the
+    meta names: a line that names a meta of this folder under another UID (the meta of a copy came with the UID of
+    what was copied; the folder of an artifact went without the engine, which tells the list nothing) goes with
+    this write, kept in `was` like the line of before, and counted like it by a reader and by status until the
+    write is settled (_not_vouched_by). AN ARTIFACT THAT TAKES A FOLDER - the list had no line of its UID there, or
+    names a meta of the folder under another UID - takes with it what the list still held under the folder
+    (_left_in_folder): the lines of files that do not lie there as the list names them. They are forgotten with
+    the first write of the list, also where this write is cut: they named bytes that do not lie there, and a cut
+    write brings nothing of them back. A place whose earlier write was cut and could not be settled yet (what lies there cannot be
+    read) is not written over: this write is refused, and asked again."""
     place = place_of(row, path)
     _still(row)
     L = _list_to_write(row, key)
@@ -1627,23 +1875,33 @@ def _put_listed(row, key, path, blob, clear = None):
         raise PermissionError('%s: an earlier write of it was cut and is not settled, because what lies there cannot be '
                               'read at this moment (another program has the file for itself?): nothing is written over '
                               'it - the write is asked again' % place)
-    # (ONE line names a meta - the line of the UID that the meta names: the lines that name this meta under ANOTHER
-    # UID go with this write. The meta of a copy came with the UID of what was copied, and is written with its own)
-    others = [] if clear is None or not clear[2] else sorted(
-        u for u, a in L['artifacts'].items() if u != clear[2] and isinstance(a, dict) and a.get('meta') == place_of(row, clear[0]))
+    # (ONE line names the meta of a folder - the line of the UID that the meta names: the lines that name a meta of
+    # this folder under ANOTHER UID go with this write. The meta of a copy came with the UID of what was copied, and
+    # is written with its own. And an artifact that takes the folder takes what the list still held under it: the
+    # lines of files that do not lie there as the list names them - `stale`)
+    stale, others = ([], []) if clear is None or not clear[2] else _left_in_folder(row, L, clear[2], place_of(row, clear[0]), (place,))
+    stale = [p for p in stale if p not in kept[0]]      # (a place that is itself still under way keeps its lines)
     under_way = [u for u in ([clear[2]] if clear is not None and clear[2] else []) + others if u in kept[1]]
     if under_way:
         # (the UID that this meta names is the UID of an artifact whose own earlier write is still under way, in
         # this folder or in ANOTHER one: the list keeps ONE line of before per artifact, and this write would take
-        # it. A UID that the list names this meta under is weighed too: it is under way only where the sealed whole
-        # of this very meta is - a write that is cut leaves both under way together -, and that was refused above)
-        raise PermissionError('%s: the artifact that this meta names (%s) has an earlier write that was cut and is not '
+        # it. A UID that the list names this meta UNDER is weighed too: its line of before would be written over
+        # the same way. That is reached: the write of an artifact's meta is cut and cannot be settled, a folder
+        # with a clear meta of that UID is put elsewhere, and a holder's sealing vouches for it there - the line of
+        # the UID names THIS meta then, and the UID is still under way)
+        raise PermissionError('%s: %s (%s) has an earlier write that was cut and is not '
                               'settled, because what lies in its folder cannot be read at this moment (another program '
                               'has the file for itself?): nothing is written - the write is asked again (cx protection '
-                              'status --open names the places that are under way)' % (place, under_way[0]))
+                              'status --open names the places that are under way)'
+                              % (place, 'the artifact that this meta names' if under_way[0] == clear[2] else
+                                 'the artifact under whose UID the sealed list names %s'
+                                 % ('this meta' if (L['artifacts'].get(under_way[0]) or {}).get('meta') == place_of(row, clear[0])
+                                    else 'a meta of this folder'), under_way[0]))
     was = {'files': dict(kept[0]), 'artifacts': dict(kept[1])}
     was['files'][place] = L['files'].get(place)
     L['files'][place] = hashlib.sha256(blob).hexdigest()
+    for p in stale:
+        del L['files'][p]                               # (forgotten for good: no line of before - a cut write brings nothing of it back)
     if clear is not None and clear[2]:
         old = L['artifacts'].get(clear[2])
         was['artifacts'][clear[2]] = old if isinstance(old, dict) else None
@@ -1691,6 +1949,124 @@ def _put_listed(row, key, path, blob, clear = None):
         pass
 
 
+def _forget_folder(L, folder):
+    """Taken out of the list `L` (a copy that a writer changes, inside its turn): every line under the artifact
+    folder at the place `folder` - of its files, and of the artifacts whose meta lies in it, under either name of
+    a meta. For a folder that an artifact left, and for one that an artifact arrives at, before its own lines are
+    written. What the list keeps of a write that is under way - its lines of before - is not touched."""
+    under = folder + '/'
+    metas = set(under + n for n in META_NAMES)
+    for p in [p for p in L['files'] if p.startswith(under)]:
+        del L['files'][p]
+    for u in [u for u, a in L['artifacts'].items() if isinstance(a, dict) and a.get('meta') in metas]:
+        del L['artifacts'][u]
+
+
+def _left_in_folder(row, L, uid, meta, brought = ()):
+    """What the list `L` still holds under the folder of the meta at the place `meta` when the artifact `uid` gets
+    its line there, and that the artifact does not bring: ([the places of files], [UIDs]). Nothing where the
+    artifact was there already - the list has a line of this UID in the folder, and of no other: an ordinary write.
+    Else the artifact TAKES the folder - it is written anew, copied there, sealed there on a holder's word - and
+    another one may have been there whose folder went without the engine (removed by hand, by a sync: that tells
+    the list nothing; a holder's delete does - delete_turn): the UIDs of the other lines that name a meta of the
+    folder, under either name of a meta; and the places of files under the folder where the bytes that the list
+    names do not lie - nothing lies there, or other bytes - but for `brought` (the places that the caller writes
+    itself). A file that is there and cannot be read at this moment keeps its line: what cannot be read settles
+    nothing."""
+    folder = str(meta or '').rpartition('/')[0]
+    if not folder:
+        return [], []
+    metas = set(folder + '/' + n for n in META_NAMES)
+    uids = sorted(u for u, a in L['artifacts'].items() if u != uid and isinstance(a, dict) and a.get('meta') in metas)
+    old = L['artifacts'].get(uid)
+    if not uids and isinstance(old, dict) and old.get('meta') in metas:
+        return [], []
+    places = []
+    for p in sorted(L['files']):
+        if not p.startswith(folder + '/') or p in brought:
+            continue
+        try:
+            lies = hashlib.sha256(_read(os.path.join(row['root'], *p.split('/')) + SUFFIX)).hexdigest()
+        except (FileNotFoundError, NotADirectoryError):
+            lies = None
+        except OSError:
+            continue
+        if lies != L['files'][p]:
+            places.append(p)
+    return places, uids
+
+
+@contextlib.contextmanager
+def delete_turn(folder):
+    """AROUND the deletion of the artifact folder `folder` by a call that holds the key of its sealed-only
+    repository: A DELETE TELLS THE LIST, THE LIST FIRST - as a write does it (_put_listed). The writer's turn is
+    taken, and (1) the list is written without the lines that it holds under the folder - of its files, and of the
+    artifacts whose meta lies in it, under either name of a meta - and keeps them as lines of before (`was`); (2)
+    the caller deletes the folder, inside the block; (3) when the block is left, the list is settled by what lies
+    in the folder THEN (_settled): nothing - the lines are gone, and what somebody kept of the artifact and puts
+    back is named by nothing; a file that could not be deleted - its line is back. A delete that is KILLED between
+    (1) and (3) is settled the same way by the next writer that has the turn. From (1) on a reader is told that
+    the files of the artifact are not there.
+    Yields None where the delete can go on, else WHY NOT - the turn was not had in time; the list is there and
+    cannot be read at this moment; the repository is no longer the sealed-only one that it was; an earlier write
+    under the folder was cut and is not settled: NOTHING IS DELETED then, and the caller deletes nothing.
+    NO TURN is taken, and None is yielded, for a folder outside a sealed-only repository, for a call that does not
+    hold the key (a sealed-only repository names nothing to such a call), and for the folder that the repository
+    itself is - the delete of a whole repository: its list goes with it, and the lock of the turn is a file of the
+    engine in that very folder (a folder with an open file in it is deleted by nobody on Windows). Everywhere else
+    the turn is asked first - the delete can be refused for it; then None is yielded, and no list is written, where
+    no list opens with the key and where the list holds no line under the folder."""
+    row = row_of(folder)
+    key = _key(keys() or {}, row) if row is not None and strict(row) else None
+    if not key or _norm(folder) + os.sep == row['cmp']:
+        yield None
+        return
+    under = place_of(row, folder) + '/'
+    metas = set(under + n for n in META_NAMES)
+    with contextlib.ExitStack() as turns:
+        why = L = None
+        try:
+            turns.enter_context(turn(row['root']))
+            _still(row)
+            L = _list_to_write(row, key)
+            if L is not None:
+                kept = _was(L)
+                files = {p: h for p, h in L['files'].items() if p.startswith(under)}
+                arts = {u: a for u, a in L['artifacts'].items() if isinstance(a, dict) and a.get('meta') in metas}
+                waits = sorted([p for p in kept[0] if p.startswith(under)] +
+                               [u for u, old in kept[1].items() if u in arts or (isinstance(old, dict) and old.get('meta') in metas)])
+                if waits:
+                    # (the list keeps ONE line of before per place and per artifact: a delete would take it)
+                    raise PermissionError('an earlier write of %s was cut and is not settled, because what lies there '
+                                          'cannot be read at this moment (another program has the file for itself?) - '
+                                          'the delete is asked again (cx protection status --open names the places that '
+                                          'are under way)' % waits[0])
+                if files or arts:
+                    was = {'files': dict(kept[0]), 'artifacts': dict(kept[1])}
+                    was['files'].update(files)
+                    was['artifacts'].update(arts)
+                    for p in files:
+                        del L['files'][p]
+                    for u in arts:
+                        del L['artifacts'][u]
+                    L = _write_list(row, key, dict(L, was = was))
+                else:
+                    L = None                            # (the list names nothing under the folder: nothing to tell)
+        except (ValueError, OSError) as e:
+            why, L = str(e), None
+        try:
+            yield why
+        finally:
+            if L is not None:
+                _full.pop(_norm(folder), None)
+                try:
+                    _write_list(row, key, _settled(row, L))
+                except Exception:
+                    # (the folder is gone, or it is not: what the list still keeps as lines of before is settled
+                    # by the next writer that has the turn - by what lies there)
+                    pass
+
+
 _meta_seen = {}
 
 
@@ -1707,6 +2083,11 @@ def unlisted(cmeta_ref_parts, path = None):
             # (not as the home registered it: the index knows this folder by its registered UID, and nothing of it
             # counts; the repository that really has the UID that its file names is another row)
             if (x.get('registered') or x['uid']) == u:
+                return True
+            continue
+        if x.get('gone'):
+            # (no longer what this machine remembers of it: nothing of it counts, under any UID that it is known by)
+            if u and u in (x['uid'], x.get('registered'), (x.get('kept') or {}).get('uid')):
                 return True
             continue
         if x['uid'] == u:
@@ -1729,10 +2110,18 @@ def unlisted(cmeta_ref_parts, path = None):
 def _not_vouched_by(r, L, uid, path, again):
     """unlisted() for one look at the list `L`: whether L does not vouch for the artifact - its line names another
     folder, or the meta there holds other bytes than the line says (and than it said before a write of that meta
-    that is under way). `again`: the meta's bytes are read now, whatever this process kept of them."""
+    that is under way; where such a write TOOK the line of this UID away - the meta is written with another UID -,
+    the line of before is the line meanwhile). `again`: the meta's bytes are read now, whatever this process kept
+    of them."""
     a = L['artifacts'].get(uid)
+    old = _was(L)[1].get(uid)
     if not isinstance(a, dict):
-        return True
+        # (no line - and a write that is under way took it away: the meta of a copy came with the UID of what was
+        # copied, and is being written with a UID of its own. Until that write is settled the bytes of before lie
+        # there, under the UID of before, and the line of before vouches for them - as beside a line that changed)
+        if not isinstance(old, dict):
+            return True
+        a, old = old, None
     meta = os.path.join(r['root'], *str(a.get('meta') or '').split('/'))
     if path and _norm(os.path.dirname(meta)) != _norm(path):
         return True
@@ -1750,7 +2139,6 @@ def _not_vouched_by(r, L, uid, path, again):
         _meta_seen[ck] = seen
     if seen[1] == a.get('sha256'):
         return False
-    old = _was(L)[1].get(uid)
     return not (isinstance(old, dict) and old.get('meta') == a.get('meta') and seen[1] == old.get('sha256'))
 
 
@@ -1811,6 +2199,42 @@ def clear_meta(meta):
     if not isinstance(meta, dict):
         return meta
     return {k: meta[k] for k in CLEAR_META if k in meta}
+
+
+def git_attributes(root):
+    """Makes sure that git takes a sealed file of the repository at root for bytes - never for text, whose line ends
+    a checkout may change and which a diff prints and a merge joins: the line `*.fpk binary` in the file
+    .gitattributes at the root (git's own file: never sealed, it travels with the repository). 'made' where the file
+    was not there, 'added' where no line of it said so (at its end: nothing else of the file is changed), 'there'
+    where a line says it already (what another line of the file says of the same files is not weighed); None where
+    the name is taken by what is no plain file (a link, a folder), or the file cannot be read or written - it is left
+    as it is, and nothing hangs on it. Asked for every repository that is sealed: whether it is kept in git is not
+    looked at."""
+    path = os.path.join(root, GIT_ATTRIBUTES)
+    tmp = None
+    try:
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            st = None
+        if st is not None and not _stat.S_ISREG(st.st_mode):
+            return None
+        data = b''
+        if st is not None:
+            with builtins.open(path, 'rb') as h:
+                data = h.read()
+            for line in data.decode('utf-8', 'replace').splitlines():
+                words = line.split()
+                if words[:1] == ['*' + SUFFIX] and 'binary' in words[1:]:
+                    return 'there'
+        tmp = path + '.tmp-' + os.urandom(4).hex()
+        with builtins.open(tmp, 'xb') as h:
+            h.write(data + (b'' if not data or data.endswith(b'\n') else b'\n') + GIT_LINE.encode('ascii') + b'\n')
+        _put(tmp, path)
+        return 'made' if st is None else 'added'
+    except OSError:
+        _drop(tmp)
+        return None
 
 
 def clear_meta_on_disk(meta_file):
@@ -2039,11 +2463,15 @@ def with_full_meta(artifacts):
 
 
 def _writer(row, key, path, mode, encoding, errors, newline):
-    """A write into a protected repository where it cannot be a clear file: beside a sealed file, or anywhere in a
-    sealed-only repository. With the key: sealed in memory on close; without it: refused. (The meta of an artifact
-    that a holder writes does not come here: open() hands it to write_meta, whole.)"""
-    if strict(row) and _readable(row, path) and os.path.basename(path) not in ('_cmeta.yaml', '_cmeta.json'):
+    """A write into a protected repository where it cannot be a clear file: beside a sealed file, anywhere in a
+    sealed-only repository, or anywhere in a folder that no longer says what this machine remembers of it (a row's
+    'gone': refused for everybody). With the key: sealed in memory on close; without it: refused. (The meta of an
+    artifact that a holder writes does not come here: open() hands it to write_meta, whole.)"""
+    if (strict(row) or row.get('gone')) and _readable(row, path) and os.path.basename(path) not in ('_cmeta.yaml', '_cmeta.json'):
         return builtins.open(path, mode, encoding = encoding, errors = errors, newline = newline)
+    if row.get('gone'):
+        raise PermissionError('%s: nothing is written here - the protected repository in %s stays locked - %s'
+                              % (path, row['root'], gone_said(row)))
     if not key:
         raise PermissionError('%s: %s is written by a holder of its key alone - nothing in clear'
                               % (path, 'a sealed-only repository' if strict(row) else 'beside a sealed file, a protected repository'))
@@ -2060,6 +2488,8 @@ def _writer(row, key, path, mode, encoding, errors, newline):
 def sealed_write(path):
     """Whether a write to path goes through the reader's sealing (the engine's safe_write_file asks)."""
     r = row_of(path)
+    if r is not None and r.get('gone'):
+        return True                                     # (the sealing refuses it: no call holds the key of such a folder)
     if r is not None and os.path.basename(path) in META_NAMES and (key_of(r) or os.path.isfile(_meta_sealed(path) + SUFFIX)):
         return True
     return r is not None and (strict(r) or os.path.isfile(path + SUFFIX))
@@ -2238,6 +2668,9 @@ def open(file, mode = 'r', buffering = -1, encoding = None, errors = None, newli
     if r is None:
         return builtins.open(file, mode, buffering, encoding, errors, newline, closefd, opener)
     if _WRITE & set(mode):
+        if r.get('gone'):
+            # (no longer what this machine remembers of it: nothing is written into an artifact of it, by anybody)
+            return _writer(r, None, path, mode, encoding, errors, newline)
         if os.path.basename(path) in META_NAMES and (k or os.path.isfile(_meta_sealed(path) + SUFFIX)):
             # the meta of an artifact: written whole by a holder of the key - sealed, its clear part left
             if not k:
@@ -2511,12 +2944,12 @@ def _list_report(row, L, found):
         rep['list']['under_way_at'] = sorted(set(list(was_files) + metas))
     for place, p in sorted(found.items()):
         h = L['files'].get(place)
-        if h is None:
+        if h is None and was_files.get(place) is None:
+            # (no line - and none of before that a write or a delete which is under way took: named by nothing)
             rep['not_listed'].append(place)
         elif not _names_bytes(L, place, _hash_file(p + SUFFIX)):
             rep['other_bytes'].append(place)
     rep['gone'] = sorted(pl for pl in L['files'] if pl not in found and not (pl in was_files and was_files[pl] is None))
-    vouched = {a.get('meta'): (u, a.get('sha256')) for u, a in L['artifacts'].items() if isinstance(a, dict)}
     for cat in sorted(os.listdir(row['root'])):
         cp = os.path.join(row['root'], cat)
         if cat.startswith('.') or cat in CODE_FOLDERS or not os.path.isdir(cp):
@@ -2528,13 +2961,20 @@ def _list_report(row, L, found):
             mp, uid = _meta_of(ap)
             if not mp:
                 continue
-            v = vouched.get(place_of(row, mp))
-            if v is None or v[0] != uid:
-                rep['meta_not_vouched'].append(place_of(row, mp))
-            elif _hash_file(mp) != v[1]:
-                old = was_arts.get(v[0])
-                if not (isinstance(old, dict) and old.get('meta') == place_of(row, mp) and _hash_file(mp) == old.get('sha256')):
-                    rep['meta_changed'].append(place_of(row, mp))
+            # (the line that counts for a meta is the line of the UID that the meta NAMES - as a reader asks
+            # (_not_vouched_by). A line that names this meta under another UID - of an artifact whose folder went
+            # without the engine, which tells the list nothing - counts for nothing, and goes with the next move
+            # or write to this place. Where a write that is under way took the line of this UID away, the line of before is
+            # the line meanwhile)
+            here = place_of(row, mp)
+            a, old = (L['artifacts'].get(uid), was_arts.get(uid)) if uid else (None, None)
+            if not isinstance(a, dict):
+                a, old = old, None
+            if not (isinstance(a, dict) and a.get('meta') == here):
+                rep['meta_not_vouched'].append(here)
+            elif _hash_file(mp) != a.get('sha256'):
+                if not (isinstance(old, dict) and old.get('meta') == here and _hash_file(mp) == old.get('sha256')):
+                    rep['meta_changed'].append(here)
     return rep
 
 
@@ -2860,8 +3300,8 @@ def move_refused(src, dst):
         return ('"%s" holds %d sealed file%s of the protected repository %s: an artifact is not moved or copied out of '
                 'a protected repository into one that is not protected (its files would be written in clear there)'
                 % (os.path.basename(src), len(sealed), '' if len(sealed) == 1 else 's', row['alias']))
-    if to.get('strange') or (to['uid'] != row['uid'] and not k.get(to['uid'])):
-        # (a folder that is not as the home registered it: no call holds its key - _key)
+    if to.get('strange') or to.get('gone') or (to['uid'] != row['uid'] and not k.get(to['uid'])):
+        # (a folder that is not as the home registered it, or as this machine remembers it: no call holds its key - _key)
         return ('"%s" goes into the protected repository %s, and this call does not hold its key'
                 % (os.path.basename(src), to['alias']))
     L = None
@@ -2947,7 +3387,9 @@ def moved(src, dst, copy = False):
     every sealed file under dst is sealed again for the place it has now, with the key of the repository it is in now;
     the sealed lists of sealed-only repositories follow (a copy is vouched for when its own meta is written, with its
     new UID: until then the list of the repository that it went to names its meta under the UID that came along,
-    and that line goes with the write). The writer has its turn in every sealed-only repository of the two (always in one order; each turn is
+    and that line goes with the write; whatever the list still held under the folder that the artifact ARRIVES at -
+    the lines of one whose folder went without the engine - goes with the move, and so does every line under the
+    folder that it LEFT). The writer has its turn in every sealed-only repository of the two (always in one order; each turn is
     waited for by itself), and looks at their lists before a file is sealed again. The artifact is vouched for where
     it is now with the bytes that its line vouched for where it was (a meta is not changed by a move). With no such
     line: where it comes from a repository that keeps no list, with its clear part as this call read it, once, and
@@ -3003,7 +3445,7 @@ def _moved(src, dst, copy, row, to):
         if not (isinstance(line, dict) and line.get('meta') == place_of(row, os.path.join(src, os.path.basename(mp)))):
             line = None                                 # (no line that vouched for this artifact where it was)
     S = sodium()
-    hashes, old_places = {}, []
+    hashes = {}
     whole = None
     for s in sealed:
         new_plain = s[:-len(SUFFIX)]
@@ -3025,13 +3467,20 @@ def _moved(src, dst, copy, row, to):
             _drop(tmp)
             raise
         hashes[new_place] = hashlib.sha256(blob).hexdigest()
-        old_places.append(old_place)
     for folder in (src, dst):
         _full.pop(_norm(folder), None)
     if L_to is not None:
         if same and not copy:
-            for place in old_places:
-                L_to['files'].pop(place, None)
+            # (the folder that the artifact LEFT is no more: every line that the list held under it goes - of the
+            # files that moved, and whatever else the list still named there. The artifact's own line is written
+            # below, with the bytes that `line` vouched for)
+            _forget_folder(L_to, place_of(row, src))
+        # (the folder that the artifact ARRIVES at is the artifact's, whole: whatever the list still held under it -
+        # the lines of an artifact whose folder went without the engine, which tells the list nothing: of its
+        # files, and of its meta under either name of a meta - goes with this move, as it goes with a write of
+        # the meta (_put_listed). What the list keeps of a write that is under way - its lines of before - is not
+        # touched)
+        _forget_folder(L_to, place_of(to, dst))
         L_to['files'].update(hashes)
         if mp and uid and (not copy or uid not in L_to['artifacts']):
             # (no line where it was: this move vouches for it only where the repository that it comes from is not
@@ -3042,9 +3491,7 @@ def _moved(src, dst, copy, row, to):
                 L_to['artifacts'][uid] = {'meta': place_of(to, mp), 'sha256': digest}
         _write_list(to, key_to, L_to)
     if L_from is not None and not same and not copy:
-        gone = set(place_of(row, os.path.join(src, n)) for n in META_NAMES)
-        L_from['files'] = {p: h for p, h in L_from['files'].items() if p not in set(old_places)}
-        L_from['artifacts'] = {u: a for u, a in L_from['artifacts'].items() if not (isinstance(a, dict) and a.get('meta') in gone)}
+        _forget_folder(L_from, place_of(row, src))      # (the folder that the artifact left is no more: every line under it goes)
         _write_list(row, key, L_from)
     return len(sealed)
 
@@ -3554,6 +4001,70 @@ def take_new_pin(cm, uid, key, old):
         set_keys(prev)
 
 
+def keep_protected(cm, root, uid, sealed_only):
+    """This machine keeps from now on that the folder `root` holds the protected repository `uid` (sealed-only or
+    not): one word (KEPT) of the folder's own line in the list of the repositories of the cMeta home - the home's
+    file, written by the engine alone, which no file of the folder changes. While it is kept the folder IS that
+    repository for every call, whatever its clear files say (_Home.look, a row's 'gone'). The caller asks this on
+    what a key vouched for or on the holder's own word - never on a word of the folder's clear files. True when it
+    is kept (nothing is written when the line says all of it already)."""
+    repos = getattr(cm, 'repos', None)
+    if repos is None or not UID.match(str(uid or '')):
+        return False
+    for r in rows():
+        if r['cmp'] == _norm(root) + os.sep and r.get('kept') == {'uid': uid, 'sealed_only': bool(sealed_only)}:
+            return True
+    r = repos.keep_in_line(root, KEPT, {'uid': uid, 'sealed_only': bool(sealed_only), 'at': int(time.time())})
+    refresh()
+    return r.get('return') == 0 and bool(r.get('lines'))
+
+
+def forget_protected(cm, root):
+    """What keep_protected kept of the folder `root` taken away: the folder is what its files say from now on.
+    Asked by the command that writes a repository back in clear (a holder's, with the key) and by the one that
+    makes this machine forget a folder (a shell's alone). True when the list keeps nothing of it now."""
+    repos = getattr(cm, 'repos', None)
+    if repos is None:
+        return False
+    r = repos.keep_in_line(root, KEPT, None)
+    refresh()
+    return r.get('return') == 0
+
+
+def _says_protected(row):
+    """Whether the _cmr.yaml of the row's folder holds the block "protected:" (an empty one counts): asked of the
+    row, and of the file where the row's block holds nothing."""
+    if row.get('block'):
+        return True
+    c = _read_cmr(row['root'])
+    return bool(c) and c[2] is not None
+
+
+def remember_opened(cm, row, key):
+    """A repository that this machine has just OPENED - its key file opened for a key of this machine, named this
+    repository, and gave the key that the machine pinned - is kept as a protected repository of its folder
+    (keep_protected): sealed-only where it was kept so already, or where the folder's block says so and its sealed
+    list opens with the key (only a holder writes a list that opens). Nothing is kept of a folder whose _cmr.yaml
+    holds no block "protected:" - a repository that its holder wrote back in clear keeps its key file, and a command
+    that opens that file must not lock the folder again; the protect that writes the block keeps the word itself."""
+    kept = row.get('kept')
+    if kept is None and 'listed' not in row:
+        # (a row that a command read from the folder's file itself: what the home's list keeps is asked of the home)
+        kept = ([x.get('kept') for x in rows() if x['cmp'] == row['cmp']] or [None])[0]
+    kept = kept or {}
+    if kept.get('uid') == row['uid'] and (kept.get('sealed_only') or not strict(row)):
+        return True
+    if not _says_protected(row):
+        return False
+    sealed_only = bool(kept.get('sealed_only')) and kept.get('uid') == row['uid']
+    if not sealed_only and strict(row):
+        try:
+            sealed_only = sealed_list(row, key) is not None
+        except Exception:
+            sealed_only = False
+    return keep_protected(cm, row['root'], row['uid'], sealed_only)
+
+
 def forget_machine_keys():
     """What machine_keys opened and kept in this process's memory is dropped (a process that must not open by
     itself - a server - asks this once; a later machine_keys opens again)."""
@@ -3576,6 +4087,12 @@ def machine_keys(cm):
                     r['uid'], TWICE if r.get('twice') else r['registered'],
                     lines_naming(r['root'], list_of(cm)) if r.get('twice') else None).replace('nothing is done in this folder, and no key is opened',
                                                                                              'nothing of it is opened')), flush = True)
+            continue
+        if r.get('gone'):
+            # (no longer what this machine remembers of it: no key is opened there, and the command says why)
+            if r['cmp'] not in _said_strange:
+                _said_strange.add(r['cmp'])
+                print('cMeta warning: the protected repository in %s stays locked - %s' % (r['root'], gone_said(r)), flush = True)
             continue
         if r['uid'] in _machine:
             if _machine[r['uid']]:
@@ -3601,6 +4118,25 @@ def machine_keys(cm):
             content = None
         if key and not _machine_pin(cm, r, key):
             key = ''
+        if key:
+            remember_opened(cm, r, key)
+            if strict(r) and r['cmp'] not in _said_strange:
+                # (sealed-only, and no list that opens: nothing of it is read with this key either - said once. A list
+                # that cannot be read at this moment is not "no list": said as what it is, and asked again by the next
+                # command of this process)
+                try:
+                    opens, why = list_look(r, key)
+                except Exception:
+                    opens, why = None, 'closed'
+                if opens is None and why == 'unread':
+                    print('cMeta warning: nothing of the protected repository in %s is read at this moment - its sealed list '
+                          '(%s) cannot be read (another program has the file for itself, or the drive does not answer): '
+                          'again in a moment' % (r['root'], LIST_FILE), flush = True)
+                elif opens is None:
+                    _said_strange.add(r['cmp'])
+                    print('cMeta warning: nothing of the protected repository in %s is read - it is sealed-only, and its sealed '
+                          'list (%s) is not there or does not open with its key (cx protection status "%s" says how it is put '
+                          'right)' % (r['root'], LIST_FILE, r['root']), flush = True)
         _machine[r['uid']] = key
         if key:
             out[r['uid']] = key
@@ -3609,3 +4145,64 @@ def machine_keys(cm):
 
 def opening():
     return getattr(_tls, 'opening', False)
+
+
+def index_run_noted():
+    """Asked by every index run at its start: a run that is made WHILE the keys of the machine are being opened (the
+    engine builds or mends its index by itself for the lookups of that opening) holds no key - noted for the call
+    that opens them (indexed_while_opening)."""
+    if opening():
+        _tls.indexed_while_opening = True
+
+
+def indexed_while_opening():
+    """Whether an index run was made while this thread opened the keys of the machine (asked once: then no more)."""
+    v = getattr(_tls, 'indexed_while_opening', False)
+    _tls.indexed_while_opening = False
+    return v
+
+
+def open_roots():
+    """The folders of the protected repositories that open for the current call (it holds their key)."""
+    return [r['root'] for r in rows() if key_of(r)]
+
+
+def opens_now(cm):
+    """For a command line on a machine whose keys open by themselves (AUTO_ENV): the protected repositories of the
+    home that open with a key of this machine NOW and whose key the current call does not hold yet - a repository
+    that came into the home's list after the command line started (a plug, a pull), a folder that took its new
+    name. Their keys are opened for the call. Returns (the folders of those repositories, what puts the keys of the
+    call back as they were), or None where nothing changes: no such machine, a call whose keys were HANDED to it (a
+    server's call for a person opens nothing by itself), keys that are being opened at this moment, a home without
+    a protected repository, nothing more that opens."""
+    if os.environ.get(AUTO_ENV, '').strip().lower() not in ('yes', 'on', 'true', '1') or opening() or keys_handed():
+        return None
+    refresh()
+    home_of(cm)
+    if not rows():
+        return None
+    cur = keys()
+    more = machine_keys(cm)
+    new = {u: k for u, k in more.items() if (cur or {}).get(u) != k}
+    roots = [r['root'] for r in rows() if r['uid'] in new and not r.get('strange') and not r.get('gone')]
+    if not roots:
+        return None
+    merged = dict(cur or {})
+    merged.update(new)
+    prev = set_keys(merged)
+    return roots, (lambda: set_keys(prev))
+
+
+def index_with_what_opens_now(cm):
+    """An index run that a command made where it held no key of a protected repository yet is made AGAIN over the
+    repositories that open now, with their keys (opens_now): what the index holds of them is then what a holder's
+    run reads, not what their clear files say. Returns the answer of that run, or None where there was nothing to
+    do."""
+    got = opens_now(cm)
+    if got is None:
+        return None
+    roots, put_back = got
+    try:
+        return cm.repos.index(clean = False, con = False, add_repo_paths = roots)
+    finally:
+        put_back()
