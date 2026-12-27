@@ -845,7 +845,8 @@ def test_a_line_subdir_brought_by_the_holder_s_own_pull_loses_no_record(tmp_path
     assert locked == 'subdir' and LOCKED in said and a['rc'] != 0 and a['names'] == [] and w['rc'] != 0, (locked, said[-1500:], a, w)
 
     # the descriptor as it was, pushed and pulled: the repository is what it was
-    (hand / '_cmr.yaml').write_text(text, encoding = 'utf-8', newline = '')
+    with open(hand / '_cmr.yaml', 'w', encoding = 'utf-8', newline = '') as f:                       # (Path.write_text takes no `newline` before Python 3.10)
+        f.write(text)
     git(hand, 'commit', '-q', '-a', '-m', 'the line out again')
     git(hand, 'push', '-q', 'origin', branch)
     rc, said = holder.cx(*words)
@@ -961,6 +962,97 @@ def test_a_program_whose_first_call_is_an_index_run_of_its_own_loses_no_record(t
     assert w['rc'] == 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
 
 
+BEFORE_THE_WALL = """
+import json, os, sys
+from cmeta import CMeta
+from cmeta import protected as pr
+from cmeta import repos as rp
+hand, mode, team, uid, another = sys.argv[1:6]
+out = {}
+other = None
+
+
+def the_hand():
+    if hand == 'a line subdir':
+        with open(os.path.join(team, '_cmr.yaml'), 'a', encoding = 'utf-8', newline = '') as f:
+            f.write('subdir: content' + chr(10))
+    else:
+        os.remove(os.path.join(team, '_cmr.yaml'))
+
+
+if mode == 'runs on, another home between':
+    # (the other home is made first: its first start builds an index, which takes its time)
+    other = CMeta(home = another)
+    out['another home'] = [other.access({'category': 'repo', 'command': 'find', 'con': False}).get('return')]
+if mode.startswith('runs on'):
+    first = CMeta()
+    r = first.access({'category': 'demo.person', 'command': 'load', 'arg1': uid, 'con': False})
+    out['start'] = [r.get('return'), ((r.get('artifact') or {}).get('cmeta') or r.get('cmeta') or {}).get('name')]
+    out['looked'] = [x.get('gone') for x in pr.rows()]
+the_hand()
+if other is not None:
+    r = other.access({'category': 'repo', 'command': 'find', 'con': False})
+    out['another home'] += [r.get('return'), len(pr.rows())]
+cm = CMeta()
+file = os.path.join(cm.repos.index_path, 'repo' + cm.repos.index_extension)
+data = cm.repos._read_index_file(file)
+out['mark'] = data.pop(rp.KEY_INDEX_WALL, None) == rp.INDEX_WALL
+out['written'] = cm.repos._write_index_file(file, data).get('return')
+if mode == 'a call':
+    r = cm.access({'category': 'repo', 'command': 'find', 'con': False})
+else:
+    r = cm.repos.init(con = False)
+out['the start'] = r.get('return')
+data = cm.repos._read_index_file(file)
+out['built'] = bool(data) and data.get(rp.KEY_INDEX_WALL) == rp.INDEX_WALL
+r = cm.access({'category': 'demo.person', 'command': 'load', 'arg1': uid, 'con': False})
+out['later'] = [r.get('return'), ((r.get('artifact') or {}).get('cmeta') or r.get('cmeta') or {}).get('name')]
+print('BEFORE-THE-WALL ' + json.dumps(out))
+"""
+
+WALL = [('a line subdir', 'first call'), ('the descriptor away', 'first call'), ('a line subdir', 'runs on'),
+        ('the descriptor away', 'runs on'), ('a line subdir', 'runs on, another home between'), ('the descriptor away', 'a call')]
+
+
+@pytest.mark.parametrize('hand,mode', WALL, ids = ['%s, %s' % w for w in WALL])
+def test_the_rebuild_of_an_index_from_before_the_wall_loses_no_record(tmp_path, hand, mode):
+    # The index of the home was last written by an engine from before the wall for links (its mark is not there):
+    # the START of the repositories builds it again, whole, once - a run of the index that is no Repos.index. A hand
+    # wrote the folder of the remembered repository. The rebuild is made by a program whose first call is that start
+    # (the engine as a library: Repos.init - a task that sets a home up), by a process that runs on and looked at
+    # its repositories a moment ago - also where an engine object of ANOTHER home answered a call in between, so
+    # that the lock looks at that home when the rebuild begins -, and, as before, through a call. It looks at the
+    # home of its own object FIRST, and then looks again: the records stand, the process is answered nothing of the
+    # repository from then on, and nobody is answered the planted folder.
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = False)
+    team, plain = folders['r-team'], folders['r-open']
+    planted = U.person(plain, 'p1', uid, U.PLANTED, U.PLANTED_TEXT, 'planted')
+    assert nobody.cx('repo', 'reindex', 'r-open', '-q')[0] == 0
+    records = records_of(nobody, tmp_path)
+    cmr = team / '_cmr.yaml'
+    kept = cmr.read_bytes()
+    rc, said = holder.run(['-c', BEFORE_THE_WALL, hand, mode, str(team), uid, str(tmp_path / 'another-home')])
+    line = [l for l in said.splitlines() if l.startswith('BEFORE-THE-WALL ')]
+    assert line and 'Traceback' not in said, said[-1500:]
+    facts = json.loads(line[-1][16:])
+    # (the rebuild was made: the mark was there, was taken out, and is there again)
+    assert facts['mark'] is True and facts['written'] == 0 and facts['the start'] == 0 and facts['built'] is True, facts
+    assert not mode.startswith('runs on') or (facts['start'] == [0, U.REAL] and facts['looked'] == ['']), facts
+    assert 'another home' not in facts or facts['another home'] == [0, 0, 0], facts
+    assert facts['later'][0] != 0 and facts['later'][1] is None, facts
+    assert cmr.exists() == (hand == 'a line subdir'), hand                                               # (the hand was made)
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], (facts, after)
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] != 0 and a['names'] == [] and not answered(a, planted) and U.in_clear(tmp_path) == [], a
+    # the folder as it was, and no run: the holder is answered the repository's own artifact, and writes it sealed
+    cmr.write_bytes(kept)
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] == 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
+
+
 def registered_name(home, name = 'r-team', take_out = False):
     # The name that the home's list registered a folder with; take_out: a home of before the names were registered.
     file = pathlib.Path(home.path) / 'repos.json'
@@ -1055,6 +1147,8 @@ def test_what_an_index_run_asks_of_the_text_that_it_has_just_read():
     # ... the UID that the line keeps is (in other letters too, under another alias), and the other words stay
     assert pr.read_elsewhere(no_name, {'artifact': 'r-y,0123456789ABCDEF'}) == '' and pr.read_elsewhere(no_name, {'artifact': name}) == ''
     assert pr.read_elsewhere(no_name, {'artifact': name, 'subdir': 'content'}) == 'subdir'
+    # ... the UID of a name is what stands after its LAST comma (an alias may hold commas) ...
+    assert pr.read_elsewhere(no_name, {'artifact': 'r,x,0123456789abcdef'}) == '' and pr.read_elsewhere(no_name, {'artifact': '0123456789abcdef,r'}) == 'uid'
     # ... and nothing is asked about the UID where a name is registered (the run holds the file against that name
     # itself), where the word is not as the engine writes it (it keeps no UID), or where the line keeps nothing
     assert pr.read_elsewhere(kept, {'artifact': other}) == '' and pr.read_elsewhere(odd, {'artifact': other}) == ''

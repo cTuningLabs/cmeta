@@ -1305,6 +1305,16 @@ class Repos:
             if before is not None and before.get(KEY_INDEX_WALL) == INDEX_WALL:
                 return {'return':0}
 
+            # The rebuild looks at the home of THIS object, and at its protected repositories as they are now, as
+            # every run of the index does (see index): it is made by the start of the repositories, where a program
+            # that uses the engine as a library has made no call through access yet - the lock looked at no home
+            # there, or kept the look of a moment ago, and nothing of a repository that this machine remembers
+            # stood.
+            from . import protected as _pr
+
+            _pr.home_at(self.repos_config_path)
+            _pr.refresh()
+
             return self._index_full(con=False, verbose=verbose)
         finally:
             index_lock.release()

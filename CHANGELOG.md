@@ -142,9 +142,11 @@ All notable changes to cMeta are documented here, newest first.
   the index. A run of the index that a program starts itself (`Repos.index`, `Repos.reindex` - the engine as a
   library, before any call through access, or after another engine object of the process answered one) looks at
   the home of its own object: the lock looked at no home there, or at the other one, and nothing of a remembered
-  repository stood. And where the folder's line of the home's list keeps the repository and registered no name (a
-  home of before the names were registered, until its next index run), a `_cmr.yaml` that names another UID is not
-  taken by the run: the repository stays in the index as it was, and the line gets the name that the machine keeps.
+  repository stood - and so does the rebuild that the start of the repositories makes, once, of an index that an
+  engine from before the wall for links wrote. And where the folder's line of the home's list keeps the
+  repository and registered no name (a home of before the names were registered, until its next index run), a
+  `_cmr.yaml` that names another UID is not taken by the run: the repository stays in the index as it was, and the
+  line gets the name that the machine keeps.
   In a
   process that was not started again after the engine was upgraded, the commands of a repository - and `cx repo
   reindex <folder> --take_identity` - say so and do nothing. The keys that the engine opens for a command line are
