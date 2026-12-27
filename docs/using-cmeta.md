@@ -2230,6 +2230,20 @@ cx config set default --meta.duplicate_uids=warn    # the default
   and `plug` end with an error when they met one. The index they write is complete
   and every other artifact works; the error stays until the UID is settled.
 
+Where a **protected repository** is concerned, the setting is not asked: the folder
+that the index left out lies in a protected repository that this home knows (the call
+holds its key, or this machine opened it before), and the folder in the index does
+not lie in that repository. Until the pair is settled, a lookup that names the UID
+or the alias of either folder is refused and names both (a folder that the scope of
+the call hides is not named, and its alias names no pair for that call: "not
+found"), and a lookup of many - a pattern, a tag, the whole category - goes on
+without the two and says so where its pattern, if it has one, meets a copy that the
+call may see (a `cMeta warning:` line, and `pairs_not_answered` of its answer). A
+lookup that names the repository of the copy in the index
+(`<repository>:<alias>,<UID>`) answers that copy as the setting says.
+`cx repo duplicates` says what is known of the repository of each copy
+([protected-repositories.md](protected-repositories.md)).
+
 A **category** is an artifact too. One that two repositories carry is listed by
 `cx repo duplicates` (as a `category artifact`) and said at the end of every index
 run, like any other UID in two folders; the copy of the repository that comes first

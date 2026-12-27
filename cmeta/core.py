@@ -253,6 +253,23 @@ class CMeta:
         # read when such a UID is met first
         self.repos.duplicate_uids_reader = self._duplicate_uids_setting
 
+        # What this machine remembers of protected repositories, for a lookup that meets one UID in two folders
+        # (Repos.pair_counts): read through THIS engine object - the one of the lookup that asks
+        self.repos.machine_memory_reader = self._machine_memory_for_a_lookup
+
+    ###################################################################################################
+    def _machine_memory_for_a_lookup(
+        self,
+    ):
+        """
+            What this machine remembers of protected repositories (cmeta/protected.py: memory_now), read through
+            this engine object, whatever the scope of its call hides and with nothing of that call set aside; None
+            when it cannot be read.
+        """
+        from . import protected as _pr
+
+        return _pr.memory_now(self)
+
     ###################################################################################################
     def _duplicate_uids_setting(
         self,
@@ -605,7 +622,10 @@ class CMeta:
                     (made by the code of a category or of a page, never the request a server forwards for a
                     person) runs with the scope set aside, where a clearance or a write scope holds.
                     The scope is per call on this CMeta object: a process that serves several callers at once
-                    gives each its own CMeta (the workers of CMetaAsync have one each).
+                    gives each its own CMeta (the workers of CMetaAsync have one each). Threads that work for ONE
+                    call through one CMeta share its scope, and what sets it aside for a moment (a call into the
+                    config category, as above) sets it aside for all of them (cmeta/protected.py, carry): such
+                    threads call the engine one at a time, or have a CMeta each.
             Returns:
                 Dictionary with {"return": 0, ...} for success or {"return": >0, "error": "error text"} for errors
 

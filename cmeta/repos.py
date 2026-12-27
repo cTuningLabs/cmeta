@@ -267,6 +267,9 @@ KEY_REPO_REGISTERED = 'registered'
 KEY_REPO_REGISTERED_ALIAS = 'registered_alias'
 KEY_REPO_NAMED = 'named'
 KEY_INDEX_LEFT_OUT_REPOS = 'left_out_repos'
+KEY_PAIRS_NOT_ANSWERED = 'pairs_not_answered'       # of an answer: the pairs (one UID in two folders, a protected repository concerned) that it leaves out
+
+_pairs_said = set()                                 # the pairs that a lookup of many said it leaves out (one line per process)
 NAME_SHOWN = 80                 # what a line shows of a name that a file gives (a file's words are data)
 
 LINK_DESCRIPTOR = 'the descriptor of the repository'
@@ -521,6 +524,12 @@ class Repos:
         self.duplicate_uids_reader = None
         self._duplicate_uids_reading = False
 
+        # One UID in two folders where a protected repository is concerned (pair_counts): what this machine
+        # remembers of protected repositories is read by machine_memory_reader (CMeta sets it: through its own
+        # engine object - the one of the lookup that asks, never another caller's; cmeta/protected.py, memory_now).
+        # Without one, what the machine remembers counts as "cannot be read"
+        self.machine_memory_reader = None
+
         # In repos.json: a registered repository whose folder could not be reached when the index was last built
         # (a detached drive, a share that is down). It stays registered and is indexed again when it is back.
         self.KEY_REPO_UNREACHABLE = 'unreachable'
@@ -666,6 +675,13 @@ class Repos:
             inside a request it serves for a person - a model built once per process for every viewer (the scope
             is applied to what is shown), its own state kept in the machine's local repository. Never around
             what the person asked to read or write.
+
+            The scope of a call lives on this object, not in a thread: threads that work for ONE call through ONE
+            engine object share it. A thread that acts through the object while another has set the scope aside
+            acts without it; and each caller puts back what IT saved, so two threads that set the scope aside, or
+            narrow it, in moments that cross can leave the object with what the other had set - no scope, or a
+            narrower one - until the call ends (cmeta/protected.py, carry: what a page with threads does about
+            it).
 
             Returns:
                 tuple: what to hand back to pop_scope() to restore the scope.
@@ -1549,10 +1565,19 @@ class Repos:
             return None
 
         r = utils.files.safe_read_file(meta_file, fail_on_error=False, logger=self.logger)
-        if r['return']>0 or not isinstance(r.get('data'), dict):
-            return None
+        data = r.get('data') if r['return'] == 0 else None
 
-        r = utils.names.parse_cmeta_name(r['data'].get('artifact'))
+        if not isinstance(data, dict):
+            # (the meta of an artifact of a protected repository that does not open for this call - a key handed
+            # under the repository's UID that is not its key: WHICH artifact the folder holds is in the clear part,
+            # read as it lies on the disk. Such a folder is never taken for one that no longer holds its UID)
+            from . import protected as _pr
+            data = _pr.clear_meta_on_disk(meta_file)
+
+            if not isinstance(data, dict):
+                return None
+
+        r = utils.names.parse_cmeta_name(data.get('artifact'))
         if r['return']>0:
             return None
 
@@ -1652,6 +1677,267 @@ class Repos:
         return {'category': category, 'uid': kept['cmeta_ref_parts']['artifact_uid'],
                 'kept': kept['path'], 'kept_repo': repo(kept),
                 'left_out': left_out['path'], 'left_out_repo': repo(left_out)}
+
+    @staticmethod
+    def _alias_of(
+        record,  # An index record.
+    ):
+        """
+            The alias of a record, in small letters ('' without one).
+        """
+        parts = record.get('cmeta_ref_parts') or {}
+
+        return str(parts.get('artifact_alias_lowercase') or parts.get('artifact_alias') or '').lower()
+
+    @staticmethod
+    def name_said(
+        name,  # A name, or a folder, that somebody else may have chosen.
+    ):
+        """
+            A name or a folder as a sentence says it: in double quotes - or, where it holds a double quote or a
+            character that does not print (a line break), as Python writes it (repr). The name of a folder is the
+            word of whoever writes the folder, and must not read as words of the sentence that carries it.
+        """
+        text = str(name or '')
+
+        return '"%s"' % text if text.isprintable() and '"' not in text else repr(text)
+
+    def _record_hidden(
+        self,
+        record,  # An index record (one that the index keeps, or one left out).
+        hidden = False,  # Whether the call has a scope that hides repositories.
+    ):
+        """
+            Whether the scope of the call hides the artifact of a record: its repository - or, for a call with a
+            clearance, the artifact's own label. The label of an artifact of a protected repository is in its
+            sealed meta (the index keeps the clear part): where the call holds the key it is asked of the whole
+            meta, opened in memory, as a find asks it; a meta that does not open says what the index says.
+        """
+        parts = record.get('cmeta_ref_parts') or {}
+
+        if not hidden or not parts.get('repo_uid'):
+            return False
+
+        if self.repo_hidden(parts):
+            return True
+
+        if self.clearance is None:
+            return False
+
+        from . import protected as _pr
+
+        cmeta = _pr.with_full_meta([record])[0].get('cmeta')
+
+        return bool(self.artifact_hidden(cmeta, parts.get('repo_alias'), parts.get('repo_uid')))
+
+    def _folder_said(
+        self,
+        record,  # An index record.
+        hidden = False,  # Whether the call has a scope that hides repositories.
+    ):
+        """
+            The folder of a record as a sentence names it: in quotes (name_said) - or, for a folder that the scope
+            of the call hides (_record_hidden), a few words that name nothing.
+        """
+        if self._record_hidden(record, hidden):
+            return 'a folder that this call may not see'
+
+        return self.name_said(record.get('path', ''))
+
+    def pair_counts(
+        self,
+        kept_path,  # The folder of the copy that the index keeps.
+        left_out_path,  # The folder of a copy that the index left out.
+    ):
+        """
+            One UID in two folders: whether a protected repository is CONCERNED - the folder left out lies in a
+            protected repository that this home knows as one by more than the word of its folder
+            (cmeta/protected.py, how_known: the call holds its key, or this machine kept a pin of its key - what
+            the machine remembers is read by machine_memory_reader, through this object's own engine object), and
+            the folder that the index keeps does not lie in that repository. Such a pair answers to no lookup by
+            its name alone until it is settled (a caller that names the repository of the copy in the index means
+            that copy, and is answered as the setting says): the folder in the index would answer in the place of
+            the protected repository's own artifact, and what a holder writes for that artifact would land there
+            in clear.
+
+            A folder that only calls itself protected - a file named as a key file and a block in _cmr.yaml, which
+            whoever writes the folder writes - makes no pair count; nor does a folder left out anywhere else (the
+            index keeps the protected repository's own artifact then, or no protected repository holds the UID):
+            those are answered as the setting duplicate_uids says.
+        """
+        from . import protected as _pr
+
+        row = _pr.row_of(left_out_path) if left_out_path and _pr.rows() else None
+
+        if row is None:
+            return False
+
+        kept_row = _pr.row_of(kept_path) if kept_path else None
+
+        if kept_row is not None and kept_row['cmp'] == row['cmp']:
+            return False
+
+        return _pr.known(row, self.machine_memory_reader)
+
+    def _pairs_concerned(
+        self,
+        index,  # The index of a category.
+        repos,  # The UIDs of the repositories that the caller named, if any.
+        hidden = False,  # Whether the call has a scope that hides repositories.
+    ):
+        """
+            The pairs of the index that count for this call (see pair_counts): {UID: [the records left out that
+            count]}. Not for a caller that names the repository of the copy in the index and of no copy that
+            counts (it means that copy: as the setting says), nor for one that names neither; and nothing of a
+            pair whose folders the scope of the call hides, all of them. The cheap questions first: a home without
+            a protected repository reads no folder here, and asks nothing of what the machine remembers.
+        """
+        from . import protected as _pr
+
+        out = {}
+
+        if not _pr.rows() or _pr.remembering():
+            return out
+
+        uids = index.get(self.KEY_INDEX_UIDS) or {}
+
+        for uid, records in (index.get(self.KEY_INDEX_LEFT_OUT) or {}).items():
+            kept = uids.get(uid)
+
+            if kept is None or not records:
+                continue
+
+            counted = [x for x in records
+                       if self.pair_counts(kept.get('path', ''), x.get('path', '')) and
+                       self._uid_in_folder(x.get('path', ''), x.get('cmeta_ref_parts')) == uid]
+
+            if not counted:
+                continue
+
+            # (a caller that names repositories: the pair is its business where it names the repository of a copy
+            # that counts - one that it may see; naming only the repository of the copy in the index, it means
+            # that copy, and naming a repository that its scope hides, it finds nothing there, as always)
+            if repos and not [x for x in counted
+                              if (x.get('cmeta_ref_parts') or {}).get('repo_uid') in repos and not self._record_hidden(x, hidden)]:
+                continue
+
+            if hidden and not [x for x in [kept] + counted if not self._record_hidden(x, hidden)]:
+                continue
+
+            out[uid] = counted
+
+        return out
+
+    def _pair_named(
+        self,
+        index,  # The index of a category.
+        pairs,  # _pairs_concerned of it.
+        repos,  # The UIDs of the repositories that the caller named, if any.
+        asked_uid = None,  # The UID that the caller asked for, if any.
+        asked_alias = None,  # Else the alias, in small letters (it may be a pattern), if any.
+        hidden = False,  # Whether the call has a scope that hides repositories.
+    ):
+        """
+            The UID of the pair that a lookup NAMES - by the UID, or by an alias with no wildcard that the copy in
+            the index or a copy that counts carries -, else None (a pattern, a lookup of everything). The alias of
+            a folder that the scope of the call hides names nothing for that call: the alias of an artifact is the
+            name of its folder, and such a lookup is answered as if the folder were not there.
+        """
+        if asked_uid is not None:
+            return asked_uid if asked_uid in pairs else None
+
+        if asked_alias is None or '*' in asked_alias or '?' in asked_alias:
+            return None
+
+        uids = index.get(self.KEY_INDEX_UIDS) or {}
+
+        for uid in sorted(pairs):
+            # (a caller that names repositories asks for the alias of a folder THERE)
+            if asked_alias in [self._alias_of(x) for x in [uids[uid]] + pairs[uid]
+                               if (not repos or (x.get('cmeta_ref_parts') or {}).get('repo_uid') in repos) and
+                               not self._record_hidden(x, hidden)]:
+                return uid
+
+        return None
+
+    def _pair_said(
+        self,
+        category_alias,  # The category.
+        uid,  # The UID of a pair.
+        kept,  # The record that the index keeps.
+        counted,  # The records left out that count.
+        hidden = False,  # Whether the call has a scope that hides repositories.
+    ):
+        """
+            The two folders of a pair that counts, as a sentence says them.
+        """
+        alias = self._alias_said(kept, counted[0], hidden)
+        name = f'{alias},{uid}' if alias else uid
+
+        return (f'{category_alias} artifact {self.name_said(name)} is in two folders: {self._folder_said(kept, hidden)} (the one that the index '
+                f'keeps) and {self._folder_said(counted[0], hidden)} (left out of the index; it lies in a protected repository '
+                f'of this home)')
+
+    def _alias_said(
+        self,
+        kept,  # The record that the index keeps.
+        left_out,  # The first record left out that counts.
+        hidden = False,  # Whether the call has a scope that hides repositories.
+        lower = False,  # In small letters, as an answer gives it.
+    ):
+        """
+            The alias that a pair is said with: of the copy that the index keeps, else of the copy left out -
+            never of a folder that the scope of the call hides (_record_hidden): the alias of an artifact is the
+            name of its folder. '' where neither may be said, or neither has one.
+        """
+        for record in (kept, left_out):
+            if self._record_hidden(record, hidden):
+                continue
+
+            alias = self._alias_of(record) if lower else (record.get('cmeta_ref_parts') or {}).get('artifact_alias', '')
+
+            if alias:
+                return alias
+
+        return ''
+
+    def left_out_in_protected(
+        self,
+        category_alias,  # The alias of a category.
+        path,  # A folder.
+    ):
+        """
+            One UID in two folders: the folder that the index of the category LEFT OUT and that holds `path`, where
+            that folder lies in a protected repository of this home (cmeta/protected.py: a folder with a key file
+            and the block) - as {'uid', 'alias'}; else None. For the "." of a command line: a current directory
+            there names that artifact, which no lookup of many answers (the index keeps another folder under the
+            UID). It is asked without a key: it reads the index and the two clear files of the folder, nothing sealed.
+        """
+        from . import protected as _pr
+
+        if not _pr.rows():
+            return None
+
+        r = self.find_in_index('category', 'dd9ea50e7f76467f', category_alias, None)
+        if r['return'] >0:
+            return None
+
+        for category in r['artifacts']:
+            if (category.get('cmeta') or {}).get('no_index', False):
+                continue
+
+            r = self.find_in_index(category_alias, category['cmeta_ref_parts']['artifact_uid'], None, None, only_uids = True, scope = False)
+            if r['return'] >0:
+                continue
+
+            for uid, records in ((r.get('index') or {}).get(self.KEY_INDEX_LEFT_OUT) or {}).items():
+                for record in records:
+                    folder = record.get('path', '')
+
+                    if folder and utils.files.is_path_within(folder, path) and _pr.row_of(folder) is not None:
+                        return {'uid': uid, 'alias': self._alias_of(record)}
+
+        return None
 
     def _promote_left_out(
         self,
@@ -1996,6 +2282,29 @@ class Repos:
         if original_uid is not None and original_uid in uids:
             del(uids[original_uid])
 
+            # The artifact was given ANOTHER UID (a move that names its target with one) while a folder left out of
+            # the index carries the old one and lies in a PROTECTED repository (one UID in two folders, see `index`):
+            # the first folder left out that still carries the UID takes the record, as where a record leaves the
+            # index by a delete (_remove_from_index). The protected repository's own artifact would answer to no
+            # lookup otherwise, with no word of it, until an index run. (Two plain folders are as they always were:
+            # the folder left out comes in at the next index run of its repository.)
+            left_out = index_data.get(self.KEY_INDEX_LEFT_OUT) or {}
+
+            if original_uid != artifact_uid and original_uid in left_out:
+                from . import protected as _pr
+
+                if _pr.rows() and [x for x in left_out[original_uid] if _pr.row_of(x.get('path') or '') is not None]:
+                    promoted = self._promote_left_out(index_data, original_uid)
+
+                    if len(left_out) == 0:
+                        del(index_data[self.KEY_INDEX_LEFT_OUT])
+
+                    if promoted is not None and aliases_of_uid is not None:
+                        promoted_alias = str((promoted.get('cmeta_ref_parts') or {}).get('artifact_alias') or '').lower()
+
+                        if promoted_alias != '':
+                            aliases_of_uid.setdefault(original_uid, []).append(promoted_alias)
+
         # Prepare new record
         record = {'cmeta': cmeta, 'cmeta_ref_parts': cmeta_ref_parts, 'path': path}
 
@@ -2143,12 +2452,18 @@ class Repos:
                     passes False.
             Returns:
                 dict: Dictionary with 'return': 0 and 'lst' containing found artifacts,
-                      or 'return' > 0 and 'error' on failure.
+                      or 'return' > 0 and 'error' on failure. KEY_PAIRS_NOT_ANSWERED: the pairs that a
+                      lookup of many leaves out (see pair_counts), [{'uid', 'alias', 'kept', 'left_out'}] -
+                      a folder that the scope of the call hides is '', and the alias is never such a folder's.
 
             Raises:
                 Exception: Propagated runtime errors, if any.
         """
         category_alias = category_alias.lower()
+
+        # (what the caller asked for: the names of the two arguments are used again below, for each record)
+        asked_uid = artifact_uid if artifact_uid is not None and artifact_uid != '' else None
+        asked_alias = artifact_alias.lower() if asked_uid is None and artifact_alias is not None and artifact_alias != '' else None
 
         # Data is taken directly from cache to be fast - it should not be changed externally
         index_file = os.path.join(self.index_path, category_alias + self.index_extension)
@@ -2160,6 +2475,24 @@ class Repos:
         else:
             # Data from cache - do not change!
             index = r['data']
+
+        # One UID in two folders where a protected repository is concerned (pair_counts): the pair answers to no
+        # lookup by its name alone until the two are settled. A lookup that NAMES it - the UID, the alias of a
+        # folder that the call may see - is refused and says the folders that the call may see; a lookup of many
+        # (a pattern, everything) goes on without the pair, below
+        pairs = {}
+
+        if not only_uids and index.get(self.KEY_INDEX_LEFT_OUT):
+            pairs = self._pairs_concerned(index, repos, bool(scope and self.scoped))
+
+            named = self._pair_named(index, pairs, repos, asked_uid, asked_alias, bool(scope and self.scoped)) if pairs else None
+
+            if named is not None:
+                return _error(self._pair_said(category_alias, named, index[self.KEY_INDEX_UIDS][named], pairs[named], bool(scope and self.scoped)) +
+                              '. One UID names one artifact, and the folder that the index keeps is not answered in the place of '
+                              'an artifact of a protected repository: this lookup is refused, and nothing is read or written, '
+                              'until the two are settled. "cx repo duplicates" lists both folders and says what is known of each',
+                              1, None, self.fail_on_error)
 
         artifact_uids = []
 
@@ -2202,6 +2535,38 @@ class Repos:
             artifact_uids = list(index.get(self.KEY_INDEX_UIDS, {}).keys())
 
         result = {'return':0, 'index_file': index_file, 'index': index}
+
+        # A lookup of many (a pattern, everything): the pairs that count are left out of it - the copy in the index
+        # too - and it says so. (A lookup that names ONE artifact and no pair has nothing of a pair in it.)
+        if pairs and asked_uid is None and (asked_alias is None or '*' in asked_alias or '?' in asked_alias):
+            hidden_now = bool(scope and self.scoped)
+            there = lambda x: not repos or (x.get('cmeta_ref_parts') or {}).get('repo_uid') in repos
+            # (a pair that this lookup would have met: the copy in the index is among what it found - in a
+            # repository that the caller named, if it named any -, or a copy that counts would have been. A copy
+            # that the scope of the call hides meets nothing: a pattern would spell the name of its folder)
+            shown = lambda x: there(x) and not self._record_hidden(x, hidden_now)
+            met = [uid for uid in sorted(pairs)
+                   if (uid in artifact_uids and shown(index[self.KEY_INDEX_UIDS][uid])) or
+                   [x for x in pairs[uid] if shown(x) and (asked_alias is None or
+                                                           fnmatch.fnmatch(self._alias_of(x) or ('' if skip_uids else uid), asked_alias))]]
+            artifact_uids = [uid for uid in artifact_uids if uid not in pairs]
+
+            if met:
+                result[KEY_PAIRS_NOT_ANSWERED] = []
+
+                for uid in met:
+                    kept, counted = index[self.KEY_INDEX_UIDS][uid], pairs[uid]
+                    seen = [not self._record_hidden(x, hidden_now) for x in (kept, counted[0])]
+
+                    result[KEY_PAIRS_NOT_ANSWERED].append({'uid': uid, 'alias': self._alias_said(kept, counted[0], hidden_now, lower = True),
+                                                           'kept': kept.get('path', '') if seen[0] else '',
+                                                           'left_out': counted[0].get('path', '') if seen[1] else ''})
+
+                    if (category_alias, uid) not in _pairs_said:
+                        _pairs_said.add((category_alias, uid))
+                        utils.common.console_line(self._pair_said(category_alias, uid, kept, counted, hidden_now) +
+                                                  ': neither is in the answer of a lookup until the two are settled ("cx repo duplicates" '
+                                                  'lists them)', 'warning', logger=self.logger)
 
         # The scope of the current call: the artifacts of the hidden repositories are left out (the repositories
         # themselves - the records of the repo category, which are inside no repository - stay listed)
@@ -2493,6 +2858,7 @@ class Repos:
         category_artifacts = r['artifacts']
 
         artifacts = []
+        pairs_not_answered = []
 
         if category_artifacts:
 
@@ -2534,6 +2900,8 @@ class Repos:
                             continue
 
                         return r
+
+                    pairs_not_answered.extend(r.get(KEY_PAIRS_NOT_ANSWERED) or [])
 
                 # An old alias left behind by "migrate" stands for the artifact it points to
                 if follow_migrated and (artifact_uid is None or artifact_uid == '') and \
@@ -2641,9 +3009,18 @@ class Repos:
 
         if len(artifacts) == 0:
             x_artifact_alias = "artifacts" if artifact_alias == '' or artifact_alias == None else f'"{artifact_alias}"'
-            return _error(f'{category_alias} {x_artifact_alias} not found', 16, None, False) #self.fail_on_error)
+            r = _error(f'{category_alias} {x_artifact_alias} not found', 16, None, False) #self.fail_on_error)
+            if pairs_not_answered:
+                r[KEY_PAIRS_NOT_ANSWERED] = pairs_not_answered
+            return r
 
-        return {'return':0, 'artifacts':artifacts}
+        r = {'return':0, 'artifacts':artifacts}
+
+        # (one UID in two folders where a protected repository is concerned: what a lookup of many left out)
+        if pairs_not_answered:
+            r[KEY_PAIRS_NOT_ANSWERED] = pairs_not_answered
+
+        return r
 
     ###################################################################################################
     def _follow_migrated(
@@ -4570,6 +4947,14 @@ class Repos:
                             from . import protected as _pr
                             if _pr.rows() and _pr.row_of(path_to_artifact) is not None:
                                 artifact_meta = _pr.clear_meta(artifact_meta)
+                    else:
+                        # ... and where the sealed whole does not open for that call - a key handed under the
+                        # repository's UID that is not its key -, the clear part is read as it lies on the disk:
+                        # no artifact is left out of the index for the key of who runs it
+                        from . import protected as _pr
+                        clear = _pr.clear_meta_on_disk(artifact_meta_file)
+                        if isinstance(clear, dict):
+                            artifact_meta = clear
 
                 tt2 = time.perf_counter()
 

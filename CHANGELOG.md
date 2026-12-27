@@ -59,9 +59,30 @@ All notable changes to cMeta are documented here, newest first.
   folder: how far a stop had come differed between Windows and Linux or macOS). `readers --add` compares a key
   with the readers by its UID: a key artifact under a reader's UID with another public half is refused however
   its alias is written. A clear part of a meta that does not read is written again from the sealed whole by
-  `protect`. A `_cmr.yaml` that is no UTF-8 no longer stops the protection commands of the
-  home. `cmeta/protected.py` (new), `core.py`, `repos.py`, `category_api_v1.py`, `utils/files.py`, the categories
-  `protection`, `cserver.browse` and `cserver.cref`; docs: `docs/protected-repositories.md`; tests:
+  `protect`. A home pays little for repositories that are not protected: the `_cmr.yaml` of a plugged folder is
+  parsed, once per process, only where the folder holds a key file (before, of every plugged repository: about
+  0.6 ms each at the first command of a process). A `_cmr.yaml` that is no UTF-8 no longer stops the protection
+  commands of the home. One UID in two folders: where the folder that the index leaves out lies in a protected
+  repository that the home knows (a key of the call opens it, or the machine kept its pin) and the folder in the
+  index does not lie in it, the pair answers to no lookup by its name alone until it is settled, whatever the
+  setting `duplicate_uids` - a lookup by the UID or the alias is refused and names both folders, a lookup of many
+  leaves the two out and says so where its pattern, if it has one, meets a copy that the call may see (before, in
+  the default setting, a folder put into a repository that comes first answered in the protected artifact's place,
+  and a holder's write landed there in clear). `cx repo duplicates` says what is known of the repository of each
+  copy, and `--fix` does not offer to take away a copy that a sealed list opened by the call names; one name that
+  meets an artifact inside such a repository and one outside it is not written through, and, in a category that has
+  an index, no artifact - nor a record of the index alone - is made with the UID of an artifact of a protected
+  repository that the index knows (`add`, with `--virtual` or `--index` too, and the command `index`; a `copy` or a
+  `move` that names its target with it) - a folder that came there outside cMeta is known after an index run. Where
+  a folder left out lies in a protected repository, a copy in the index that is given another UID hands the record
+  over at once, as a delete does. What a machine remembers of its protected repositories is read for a lookup with
+  nothing of the call set aside. Threads that work for one call through one engine object share its scope: what that
+  means for a page is said where a page with threads reads (`carry`). Where the sealed meta of an artifact of a
+  protected repository does not open for a call, which artifact its folder holds is read from the clear part of the
+  meta: a key that opens nothing makes no folder count as gone. The control word `protection_keys` is a program's: a
+  command line that spells it is refused, before a log keeps the line. `cmeta/protected.py` (new), `core.py`,
+  `cli.py`, `repos.py`, `category_api_v1.py`, `utils/files.py`, the categories `protection`, `repo`,
+  `cserver.browse` and `cserver.cref`; docs: `docs/protected-repositories.md`, `docs/using-cmeta.md`; tests:
   `test_protected_*.py`, `test_cserver_browse_protected*.py`.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
   The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that

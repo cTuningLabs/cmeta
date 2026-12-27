@@ -602,6 +602,21 @@ def detect_cid_in_the_current_directory(
                 artifact_alias = artifact_cmeta_ref_parts.get('artifact_alias')
                 artifact_uid = artifact_cmeta_ref_parts.get('artifact_uid')
 
+        # One UID in two folders: a current directory inside a folder that the index of the category LEFT OUT, in
+        # a protected repository of this home, names that artifact all the same - by its alias and its UID. The
+        # lookup above cannot answer it (the index keeps another folder under the UID); the command is then
+        # answered as one that names the artifact is, and not as one for the whole category of the repository
+        if artifact_alias is None and artifact_uid is None:
+            from .. import protected as _pr
+
+            _pr.home_of(cmeta)
+
+            left_out = cmeta.repos.left_out_in_protected(category_alias, cur_dir)
+
+            if left_out is not None:
+                artifact_alias = left_out['alias'] or None
+                artifact_uid = left_out['uid']
+
     if category_alias != None or category_uid != None:
         r = names.restore_cmeta_name({'alias':category_alias, 'uid':category_uid})
         if r['return']>0: return r

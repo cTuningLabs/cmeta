@@ -912,6 +912,149 @@ class Category(InitCategory):
         return {'return':1, 'error':f'{what} refused: {why}'}
 
     ###############################################################################################
+    def _one_name_in_and_out(
+        self,
+        arg1: str,  # What the caller named.
+        artifacts: list,  # What it met (as find returns them).
+        what: str,  # What was about to be done ("updating an artifact", ...).
+    ):
+        """
+            The error when ONE name - a UID, or an alias with no wildcard, with no repository in front - met
+            several artifacts, one of them in a protected repository that this home knows as one
+            (cmeta/protected.py: how_known) and another outside that repository - in no protected repository, or
+            in another one; else None. What is written for the first is sealed with the key of its repository, what
+            is written for the other is not: somebody who writes another repository of the home, and holds no key,
+            makes such a second artifact with a folder of the same alias (or, in a category that has no index, of
+            the same UID).
+
+            Args:
+                arg1 (str): What the caller named.
+                artifacts (list): The artifacts found.
+                what (str): What was about to be done.
+
+            Returns:
+                dict or None: A cMeta error dictionary, or None when the write may go on.
+        """
+
+        if not arg1 or not isinstance(arg1, str) or len(artifacts) < 2:
+            return None
+
+        from . import protected as _pr
+
+        if not _pr.rows():
+            return None
+
+        r = utils.names.parse_cmeta_obj(arg1, key="artifact", fail_on_error = False)
+        if r['return'] >0:
+            return None
+
+        parts = r['obj_parts']
+        alias, uid = parts.get('artifact_alias'), parts.get('artifact_uid')
+
+        if parts.get('artifact_repo_alias') or parts.get('artifact_repo_uid'):
+            return None
+
+        if not uid and (not alias or '*' in alias or '?' in alias):
+            return None
+
+        rows = [_pr.row_of(a.get('path', '')) for a in artifacts]
+
+        reader = self.cm.repos.machine_memory_reader
+
+        if len(set(row['cmp'] if row is not None else '' for row in rows)) < 2 or not [row for row in rows if row is not None and _pr.known(row, reader)]:
+            return None
+
+        paths = ', '.join(self.cm.repos.name_said(a.get('path', '')) for a in artifacts)
+        name = f'{alias},{uid}' if alias and uid else (uid or alias)
+
+        return {'return':1, 'error':f'{what} refused: "{arg1}" names {len(artifacts)} artifacts ({paths}) that do not lie in one '
+                                    f'repository, and one of them lies in a protected repository of this home: what is written '
+                                    f'into that one is sealed with the key of its repository, what is written into another is '
+                                    f'not. Nothing is written. A name with its repository in front ("<repository>:{name}") '
+                                    f'names one of them'}
+
+    ###############################################################################################
+    def _uid_of_a_protected_artifact(
+        self,
+        ctx: dict,  # cMeta context.
+        uid: str,  # The UID that a new artifact was named with, or that a folder to index carries.
+        folder: str = None,  # The folder that is about to be indexed, if it is there already.
+        what: str = 'creating an artifact',  # What was about to be done.
+    ):
+        """
+            The error when a new artifact is named with the UID of an artifact that lies in a protected repository
+            of this home - by `add` (a record of the index alone too: `virtual`; a folder that is put into the
+            index under that name too: `index`), or as the target of a copy or a move - or a folder that carries
+            such a UID is about to be put into the index (`index`) -, whatever repository it is for, and whatever
+            the scope of the call lets it see; else None. The index keeps one record for a UID: another folder
+            with that UID would take the record, and the protected repository's own artifact would answer for
+            nothing without any word of it. (An index run of a repository leaves such a folder out and says so:
+            "cx repo duplicates".)
+
+            Asked in a category that has an index, and there alone. A category without one (`no_index`) keeps no
+            record per UID that a folder could take: `add`, `copy` and `move` do make a folder with such a UID
+            there - one more folder with that UID, as a hand could put there. A call without the key sees that
+            folder alone (it sees nothing of the protected repository); a holder's `load` by the UID alone is
+            refused (more than one artifact), a `find` lists both, an `update` or a `set` by one name that meets
+            both is refused (_one_name_in_and_out), a `delete` by the UID alone removes both, and a `copy` or a
+            `move` by the UID alone is refused by sentences of its own.
+
+            What the question knows is what the INDEX knows: the record that it keeps under the UID, and the
+            records of the folders that it left out under it (read also where it keeps none). A folder that came
+            into a protected repository outside cMeta - a sync, a pull by hand, a restore - is in neither until an
+            index run of that repository: until then the question says nothing of its UID.
+
+            Args:
+                ctx (dict): cMeta context.
+                uid (str): The UID.
+                folder (str | None): The folder about to be indexed: the artifact itself is not another one.
+                what (str): What was about to be done.
+
+            Returns:
+                dict or None: A cMeta error dictionary, or None when the artifact may be made.
+        """
+
+        from . import protected as _pr
+
+        # (a program may hand the name as a dictionary, as it is: the UID in capitals, or with a blank around it -
+        # the same UID for the index run that reads the meta of the folder later)
+        uid = str(uid).strip().lower()
+
+        category = ctx['category_artifact']
+        parts = category['cmeta_ref_parts']
+
+        if not _pr.rows() or (category.get('cmeta') or {}).get('no_index', False):
+            return None
+
+        repos = self.cm.repos
+
+        r = repos.find_in_index(str(parts.get('artifact_alias') or ''), parts.get('artifact_uid'), None, uid, only_uids = True, scope = False)
+        if r['return'] == 16:
+            # no record is KEPT under the UID: the index is read for the folders that it left out under it (an
+            # index that an engine of before wrote, where the copy that it kept was given another UID)
+            r = repos.find_in_index(str(parts.get('artifact_alias') or ''), None, None, None, only_uids = True, scope = False)
+        if r['return'] >0:
+            return None
+
+        index = r.get('index') or {}
+        records = [(index.get(repos.KEY_INDEX_UIDS) or {}).get(uid)] + list((index.get(repos.KEY_INDEX_LEFT_OUT) or {}).get(uid) or [])
+
+        same = lambda a, b: os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+        for record in records:
+            path = (record or {}).get('path', '')
+
+            if path and not (folder and same(path, folder)) and _pr.row_of(path) is not None and \
+                    repos._uid_in_folder(path, record.get('cmeta_ref_parts')) == uid:
+                return {'return':1, 'error':f'{what} refused: the UID "{uid}" is the UID of an artifact that lies in a '
+                                            f'protected repository of this home. One UID names one artifact: in a category '
+                                            f'that has an index, as this one, no other artifact and no other record of the index '
+                                            f'is made with it, no other artifact is given it, and no other folder is put into '
+                                            f'the index with it - in any repository'}
+
+        return None
+
+    ###############################################################################################
     def _wall_of(
         self,
         artifact: dict,  # An artifact as find returns it (its path and cmeta_ref_parts).
@@ -1129,6 +1272,10 @@ class Category(InitCategory):
 
         artifacts = r['artifacts']
         updated_artifacts = []
+
+        # ONE name that met several artifacts, one in a protected repository and one outside it: nothing is written
+        r = self._one_name_in_and_out(arg1, artifacts, 'updating an artifact')
+        if r: return r
 
         category_cmeta = ctx['category_artifact']['cmeta']
         no_index = category_cmeta.get('no_index', False)
@@ -1924,6 +2071,15 @@ class Category(InitCategory):
             elif r['return'] != 16:
                return r
 
+            # The UID of an artifact that lies in a protected repository of the home: no other artifact is made with it,
+            # no record of the index alone (virtual), and no folder is put into the index under it (index) - whatever
+            # folder the name is for, and whatever that folder holds: where no folder of that name is there, or it
+            # holds no meta, or a meta that names no UID, the UID of the NAME is the one that the artifact gets
+            # (a folder that is there, to index, with a UID in its meta: asked again below, with that UID)
+            if artifact_uid is not None:
+                r = self._uid_of_a_protected_artifact(ctx, artifact_uid)
+                if r: return r
+
         # Find path to target repository or local if not specified
         artifact_repo_alias = artifact_obj_parts.get('artifact_repo_alias')
         artifact_repo_uid = artifact_obj_parts.get('artifact_repo_uid')
@@ -2098,6 +2254,11 @@ class Category(InitCategory):
                             meta_uid = str(meta.get('artifact') or '').split(',')[-1].strip()
                             if meta_uid and utils.names.is_valid_cmeta_uid(meta_uid):
                                 artifact_uid = meta_uid.lower()
+
+                                # (the UID of an artifact that lies in a protected repository of the home: this
+                                # folder is not put into the index in its place)
+                                r = self._uid_of_a_protected_artifact(ctx, artifact_uid, artifact_path)
+                                if r: return r
 
                         else:
                             return {'return':8, 'error':f'artifact already exists in "{artifact_path}"'}
@@ -2892,6 +3053,13 @@ class Category(InitCategory):
                 if why:
                     return {'return':1, 'error':f'{command2} an artifact refused: {why}'}
 
+            # The UID that the target is named with: the UID of an artifact that lies in a protected repository of the
+            # home names that artifact alone - no copy is made with it, and no other artifact is given it
+            if target_uid is not None and (copy or [a for a in artifacts
+                                                    if str((a.get('cmeta_ref_parts') or {}).get('artifact_uid') or '').lower() != str(target_uid).lower()]):
+                r = self._uid_of_a_protected_artifact(ctx, target_uid, what = command2 + ' an artifact')
+                if r: return r
+
         # An artifact in use is not moved (2026-11-20, the user: a Far or mc panel, a terminal or an AI session in
         # it, and the artifact moved to an archive by accident was broken). Linux and macOS: the programs listed here
         # before anything changes; Windows refuses the rename itself (move_folder below)
@@ -3603,8 +3771,13 @@ class Category(InitCategory):
 
                 # A conflict only when the folder the index knows still holds this very UID
                 if old_path and not _same_folder(old_path, e['path']) and _uid_in_folder(old_path, record.get('cmeta_ref_parts')) == uid:
+                    # (a folder that the call may not see - in a protected repository whose key it does not hold, or
+                    # in a repository that its scope hides - is not named to it; any other folder is said as before)
+                    hidden = self.cm.repos._record_hidden(record, self.cm.repos.scoped)
+                    old_said = self.cm.repos._folder_said(record, True) if hidden else f'"{old_path}"'
+
                     errors.append({'ref': _ref(parts), 'path': e['path'],
-                                   'error': f'{category_alias} artifact {_ref(parts)} is indexed at "{old_path}", which still exists, while the same UID is in "{e["path"]}" - '
+                                   'error': f'{category_alias} artifact {_ref(parts)} is indexed at {old_said}, which still exists, while the same UID is in "{e["path"]}" - '
                                             f'two folders with one UID: give one of them a new UID (or remove it), then reindex'})
                     continue
 

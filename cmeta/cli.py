@@ -95,6 +95,14 @@ def process(
         # Update utils fail_on_error
         fail_on_error = cmeta_init.get('fail_on_error', False)
  
+    # A key is never a word of a command line: it would stay in the history of the shell and show in the list of
+    # processes. The control word with which a PROGRAM hands keys with its call (protected.WORD) is refused here,
+    # whatever its value and wherever the word came from - typed, or read from a file that a word of the line names -
+    # and before the line is logged: no log keeps a word of a line that is refused for it
+    if 'protection_keys' in params:
+        from . import protected as _pr
+        return {'return': 1, 'error': _pr.NOT_ON_A_COMMAND_LINE}
+
     # Logger is now initialized
     # Use lazy formatting for performance to log original command
     logger.debug('Calling "cli" with command "{}" ...'.format(cmd))

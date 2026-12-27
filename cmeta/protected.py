@@ -144,6 +144,9 @@ LIST_PLACE = '_cmr.sealed'
 LIST_FORMAT = 'cmeta-sealed-list-1'
 HIDDEN_FILES = frozenset([KEY_FILE, LIST_FILE])
 WORD = 'protection_keys'
+NOT_ON_A_COMMAND_LINE = ('a key is not a word of a command line - it would stay in the history of the shell and show in the list of processes: '
+                         '"%s" is the word with which a program hands keys with its call. On a command line a protected repository is read with a '
+                         'key of this machine that needs no passphrase (%s=yes)' % (WORD, 'CMETA_PROTECTION_AUTO'))
 DATE_WORD = 'as_at'
 AUTO_ENV = 'CMETA_PROTECTION_AUTO'
 NEVER_SEALED = frozenset(['_cmeta.yaml', '_cmeta.json', '_cmr.yaml', '.gitignore', '.gitattributes'])
@@ -351,10 +354,17 @@ class _Home:
             stamp = (st.st_mtime_ns if st else None, tuple(stamps))
             if stamp != self.stamp:
                 rows = []
-                names = _names_by_folder(listed)
+                names = None
                 for p, _ in stamps:
+                    # (a row is a folder that holds a key file AND whose _cmr.yaml holds the block. The cheap
+                    # question first: a home has many repositories and few protected ones, or none, and a
+                    # _cmr.yaml is parsed only where a key file is)
+                    if not os.path.isfile(os.path.join(p, KEY_FILE)):
+                        continue
                     r = _read_cmr(p)
-                    if r and r[2] is not None and os.path.isfile(os.path.join(p, KEY_FILE)):
+                    if r and r[2] is not None:
+                        if names is None:
+                            names = _names_by_folder(listed)
                         # ('uid': what the folder's file names; 'registered': what this home registered the folder
                         # with - this line of its list; 'twice': the list names the folder more than once, and not
                         # under one name; 'strange': the file names another UID than the registered one, or
@@ -634,8 +644,114 @@ def open_uids():
     return sorted(u for u in k if any(r['uid'] == u and not r.get('strange') for r in rows()))
 
 
+def remembering():
+    """Whether this thread is reading what the machine remembers for a lookup (memory_now): the lookups of that
+    reading ask nothing of it."""
+    return getattr(_tls, 'remembering', False)
+
+
+def memory_now(cm):
+    """What this machine remembers (machine_memory), as a lookup asks it: read through the engine object of the
+    lookup ITSELF (cm) - never through another caller's -, whatever repositories the call may see (the machine's
+    memory is the machine's), once for the keys that the thread has now and for REFRESH seconds at most. {} while
+    that reading itself runs; None when the memory is there and cannot be read - a reading that ends with an
+    exception too.
+
+    NOTHING of the call is set aside for it: not its scope - which lives on the engine object, and is the scope of
+    every thread that works through that object - and not its keys. The read makes no call into a category
+    (_memory_read, _memory_of_a_lookup: the data file of the artifact in the home's own repository, found in the
+    index whatever the scope hides)."""
+    if remembering():
+        return {}
+    home = list_of(cm)
+    memo = getattr(_tls, 'memo', None)
+    if memo is not None and memo[0] == home and memo[1] == getattr(_tls, 'gen', 0) and time.monotonic() - memo[2] < REFRESH:
+        return memo[3]
+    _tls.remembering = True
+    try:
+        data = machine_memory(cm)
+    except Exception:
+        data = None
+    finally:
+        _tls.remembering = False
+    _tls.memo = (home, getattr(_tls, 'gen', 0), time.monotonic(), data)
+    return data
+
+
+def how_known(row, reader = None):
+    """How this home knows the repository of a row as protected by MORE than the word of its folder - a file named
+    as a key file and a block in _cmr.yaml make a row, and whoever writes the folder writes both: 'key' (the
+    current call holds its key), 'pin' (this machine kept a pin of its key when it opened it, under the UID of the
+    repository - or remembers a sealed-only repository in the folder), 'unread' (what the machine remembers is
+    there and cannot be read, or the caller gives no `reader` of it: what it says of the row is not guessed, and
+    the row counts as known) - or '' (the folder's word alone). `reader`: what reads the machine's memory for the
+    lookup that asks, through that lookup's own engine object (Repos.machine_memory_reader: memory_now).
+
+    A folder that is not as the home registered it opens for no call, and its pin is asked under the UID that the
+    home REGISTERED it with; the pin of any other folder under the UID that its file names - where that IS a UID: a
+    pin is kept under a UID and under nothing else, and the name of another line of the machine's memory, written
+    into the line `artifact:` of a folder, is asked of nothing. (A folder that the home's list keeps WITHOUT a
+    registered name is the repository that its file names - the limit that the commands say of such a folder.)"""
+    if row is None:
+        return ''
+    strange = row.get('strange')
+    if not strange and key_of(row):
+        return 'key'
+    memory = reader() if reader is not None else None
+    if memory is None:
+        return 'unread'
+    uid = str((row.get('registered') if strange else row.get('uid')) or '')
+    return 'pin' if (UID.match(uid.lower()) and memory.get(uid)) or known_at(memory, row['root']) else ''
+
+
+def known(row, reader = None):
+    return bool(how_known(row, reader))
+
+
+def said_of_copy(path, uid, category = None, reader = None):
+    """What is known of the repository that the folder of an artifact lies in, and of the artifact in it, for a
+    pair of two folders with one UID (cx repo duplicates): {'protected': the folder lies in a protected repository
+    of the home - the word of that repository's folder; 'known': how_known of it (`reader`: as how_known
+    takes it); 'vouched': True where the
+    current call opened the sealed list of a sealed-only repository and the list names the artifact in this
+    folder with its meta as it is, False where it opened the list and the list does not, None where that cannot be
+    asked; 'list': why it cannot - 'strange' (the folder is not as the home registered it), 'code' (a category:
+    its folder is code, which no list names), 'none' (the repository is not sealed-only: it has no list), 'key'
+    (the call does not hold the key), 'gone' (no list in the folder, or one that does not open) - else ''."""
+    row = row_of(path)
+    if row is None:
+        return {'protected': False, 'known': '', 'vouched': None, 'list': ''}
+    out = {'protected': True, 'known': how_known(row, reader), 'vouched': None, 'list': ''}
+    key = key_of(row)
+    if row.get('strange'):
+        out['list'] = 'strange'
+    elif category == 'category':
+        out['list'] = 'code'
+    elif not strict(row):
+        out['list'] = 'none'
+    elif not key:
+        out['list'] = 'key'
+    elif sealed_list(row, key) is None:
+        out['list'] = 'gone'
+    else:
+        # (asked of the row that the folder lies in - not of the repository that a record of the index names)
+        out['vouched'] = not unlisted({'repo_uid': row['uid'], 'artifact_uid': uid}, path)
+    return out
+
+
 def carry(fn):
-    """fn made to run with the keys and the date of the current call, in whatever thread runs it (a page's pool)."""
+    """fn made to run with the keys and the date of the current call, in whatever thread runs it (a page's pool).
+
+    What a thread gets NO copy of is the scope of the call (hide_repos, a clearance, grants, write scopes): that
+    lives on the engine object, and the threads of one call that act through ONE engine object share it. Whatever
+    sets it aside, or narrows it, for a moment (Repos.suspend_scope - for a call into the config category where a
+    clearance or a write scope holds, for CMeta.own_artifact -, the scope of a nested call) does so for every
+    thread that acts through the object in that moment, and puts back what IT found: where the moments of two
+    threads cross, the object can be left without the scope of the call, or with a narrower one, until the call
+    ends. Never past the lock of a protected repository: the keys are the thread's own. (The lookups of this
+    module set nothing aside: what the machine remembers is read for them whatever the call may see - memory_now.)
+    A page that lets several threads work for one call lets one of them at a time call the engine, or gives each
+    an engine object of its own."""
     k, d = keys(), as_at()
 
     def run(*args, **kwargs):
@@ -1216,6 +1332,32 @@ def clear_meta(meta):
     if not isinstance(meta, dict):
         return meta
     return {k: meta[k] for k in CLEAR_META if k in meta}
+
+
+def clear_meta_on_disk(meta_file):
+    """The clear part of the meta of an artifact of a protected repository as it lies on the disk - what a call with
+    no key reads, and what the index keeps. For the question WHICH artifact a folder holds (the line `artifact:`)
+    where the sealed whole does not open for the call: a key handed under the repository's UID that is not its key,
+    a sealed meta that the repository's own key does not open. (Where the sealed whole opens, a call reads the line
+    from it.) None where the file is in no protected repository, is not there, or is no meta - read as the engine
+    reads the meta of an artifact of any repository (utils.files: the same text stream, the same two parsers): a
+    file that this reader does not read - a JSON file that starts with a byte-order mark, a file that is no
+    UTF-8, a YAML file that only another parser reads - is none."""
+    if not rows() or row_of(meta_file) is None:
+        return None
+    try:
+        suffix = os.path.splitext(str(meta_file))[1].lower()
+        with builtins.open(meta_file, 'r', encoding = 'utf-8') as h:
+            if suffix == '.json':
+                m = json.load(h)
+            elif suffix in ('.yaml', '.yml'):
+                import yaml
+                m = yaml.safe_load(h)
+            else:
+                m = None
+    except Exception:
+        return None
+    return clear_meta(m) if isinstance(m, dict) else None
 
 
 def index_not_clear(repos, root):
@@ -2561,10 +2703,52 @@ KNOWN_AT = 'sealed-only-at-'                            # + note_name(root): thi
 AT_LINE = re.compile(r'^[0-9a-f]{64}@[0-9]{1,12}@[0-9a-f]{16}\Z')     # ... the whole of such a line (or it is empty: a hand emptied it)
 
 
+def _memory_of_a_lookup(cm):
+    """What _memory_read answers, read for a LOOKUP (memory_now) - with no call into a category, so that nothing of
+    the call is set aside for it: neither its keys nor its scope, which lives on the engine object and is the
+    scope of every thread that works through it. The artifact is asked of the index of the config category - the
+    record of the pins' name in the home's own repository (as _pins_ref names it), whatever the scope of the call
+    hides: the machine's memory is the machine's - and its data file is read as it lies there. That repository is
+    known by its folder, never by a name or a UID (Repos.own_repo): the record must name it AND lie in its folder
+    (Repos.in_own_repo). The same answers: {} when this home has none yet (no such artifact, or one with no data
+    file), None when it is there and cannot be read or holds what is no dictionary - and where the home's own
+    repository is not known, or the index holds what cannot be: two records of the name there, or a record that
+    names that repository and lies elsewhere."""
+    from .utils import files as _files
+
+    repos = cm.repos
+    own = repos.own_repo()
+    if not own or not own.get('uid'):
+        return None
+    r = repos.find_in_index('config', None, PINS, None, repos = [own['uid']], only_uids = True, scope = False)
+    if r.get('return') == 16:
+        return {}
+    if r.get('return') != 0:
+        return None
+    uids = r.get('artifact_uids') or []
+    if not uids:
+        return {}
+    if len(uids) > 1:
+        return None
+    record = ((r.get('index') or {}).get(repos.KEY_INDEX_UIDS) or {}).get(uids[0]) or {}
+    if not repos.in_own_repo(record, own):
+        return None
+    file = os.path.join(str(record['path']), 'data.json')
+    if not os.path.isfile(file):
+        return {}
+    r = _files.safe_read_file(file, fail_on_error = False)
+    data = r.get('data') if r.get('return') == 0 else None
+    return dict(data) if isinstance(data, dict) else None
+
+
 def _memory_read(cm):
     """What the data file of the config artifact of this machine's pins holds, as it is: a dictionary - {} when this
     home has none yet (no such artifact, or one with no data file) -, None when it is there and cannot be read or
-    holds what is no dictionary. Only read. (What the lines say is machine_memory's to look at.)"""
+    holds what is no dictionary. Only read. (What the lines say is machine_memory's to look at.) A command reads
+    it through the config category; the reading of a lookup (remembering) makes no call into a category:
+    _memory_of_a_lookup."""
+    if remembering():
+        return _memory_of_a_lookup(cm)
     prev = set_keys({})
     _tls.opening = True
     try:

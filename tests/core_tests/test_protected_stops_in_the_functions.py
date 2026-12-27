@@ -1094,3 +1094,62 @@ def test_a_writing_back_takes_the_files_of_a_folder_before_its_folders_at_every_
     order = ['README.md', 'demo.person/p1/' + pr.META_SEALED, 'demo.person/p1/_desc.yaml', 'demo.person/p1/z-last.txt',
              'demo.person/p1/ck/20260101/a.yaml', 'demo.person/p2/' + pr.META_SEALED, 'demo.person/p2/_desc.yaml']
     assert calls == order + order, calls                                 # (the look before anything is written, then the writing back)
+
+
+# ----------------------------------------------------------------- what the numbers of the page's check do not count
+
+def test_what_waits_in_clear_is_taken_with_the_list_that_is_made_anew(tmp_path, monkeypatch):
+    """The numbers of the page's check are about sealed files alone. What somebody without a key puts into the
+    folder in clear after the stop - a file, an artifact with a clear meta alone, a tag in the clear part of a known
+    meta - does not move them; `status` counts each as it does everywhere, and the list that is made anew on the
+    holder's word takes what is there - a clear file is sealed, the clear part of a meta is vouched for as it is -,
+    as every `--take_clear` does: the page says to look at them too."""
+    root, key = make(tmp_path, True)
+    p2 = root / 'demo.person' / 'p2'
+    a_new_file(root)
+    a = the_run_whose_list_cannot_be_put_in_place(monkeypatch, root, key)
+    assert a['done'] == 1 and odd_counts(root, key) == {'not_listed': 1}, (a, odd_counts(root, key))
+    # no key is needed for any of this
+    write(p2 / 'planted.txt', 'put there by somebody without a key\n')
+    write(root / 'demo.person' / 'p9' / '_cmeta.yaml', 'artifact: p9,a1b2c3d4e5f60099\ncategory: demo.person,3d4e5f6071829304\ntags:\n- planted\n')
+    a_clear_part_alone(root)
+    c = odd_counts(root, key)
+    assert c.get('not_listed', 0) + c.get('other_bytes', 0) == a['done'], c                    # (the number of the check: as it was)
+    assert c == {'not_listed': 1, 'waiting': 1, 'meta_not_vouched': 1, 'meta_changed': 1}, c
+    # the page's way: the list out of the folder, and the sealing on the holder's word
+    (root / pr.LIST_FILE).replace(tmp_path / 'the-list-taken-out')
+    b = stopped(lambda: pr.seal_repository(str(root), key))
+    assert 'Refused' in b['raised'] and 'take_clear' in b['raised'], b
+    n = pr.seal_repository(str(root), key, take_clear = True, anew = True)
+    L = the_list(root, key)
+    assert n == 1 and 'demo.person/p2/planted.txt' in L['files'] and 'a1b2c3d4e5f60099' in L['artifacts'], (n, L)
+    assert 'demo.person/p1/a-first.txt' in L['files'] and odd_counts(root, key) == {}, (L, odd_counts(root, key))
+    assert b'planted' in (p2 / '_cmeta.yaml').read_bytes()               # (the clear part of a known meta: vouched for as it is then)
+
+
+# ----------------------------------------------------------------- a refusal of the sealing code itself
+
+def test_a_refusal_of_the_sealing_code_itself_is_said_with_the_file_that_the_call_was_at(tmp_path, monkeypatch):
+    """The sealing code has refusals of its own - "a wrong key, or the file was changed", for one - in a class of its
+    own, and they name no file: a stop says them with the file that the call was at. Nothing stands in for the
+    sealing code here: a real sealed file is cut by seven bytes between the look of a writing back and its turn."""
+    root, key = make(tmp_path, False)
+    victim = root / 'demo.person' / 'p2' / ('_desc.yaml' + SUFFIX)       # (the last file of the writing back)
+    P, calls = pr.P(), []
+    real = P.unseal
+
+    def unseal(blob, key, place = None, **k):
+        data = real(blob, key, place = place, **k)
+        calls.append(place)
+        if len(calls) == 4:                                              # (the look has opened all four: the file is cut now)
+            victim.write_bytes(victim.read_bytes()[:-7])
+        return data
+
+    monkeypatch.setattr(P, 'unseal', unseal)
+    with pytest.raises(pr.Stopped) as x:
+        pr.unseal_repository(str(root), key)
+    monkeypatch.undo()
+    cause = x.value.cause
+    assert len(calls) == 4 + 3 and type(cause) is P.Refused and not isinstance(cause, pr.Refused), (calls, type(cause))
+    assert x.value.done == 3 and x.value.at == 'demo.person/p2/_desc.yaml', (x.value.done, x.value.at)
+    assert str(x.value) == "Refused: %s; the file it was at: 'demo.person/p2/_desc.yaml'" % cause, str(x.value)
