@@ -32,6 +32,11 @@ counts on the note:
   is left and said);
 - `status` says of a list what is true: after an unprotect nothing "was taken out".
 
+A machine also keeps the highest NUMBER of the sealed list that it saw, and refuses an older list before any of the
+above is asked (test_protected_list_number.py). Where a step below puts an OLDER list back, it is told on a machine
+that keeps no such number - one that never saw the newer list, or whose memory of it was lost (no_number): what
+stands behind the number is what these stories are about.
+
 Made-up names, a throwaway key of a made-up machine. Every step is a process of its own, in a cMeta home of its own.
 
 Licensed under the Apache License, Version 2.0.
@@ -107,6 +112,13 @@ def note_name(home, repo = 'r-team'):
     return out[out.index('NAME ') + 5:].split()[0]
 
 
+def no_number(home, uid = None):
+    """As on a machine that keeps no number of the repository's sealed list: the line of that number in this home's
+    memory is emptied (the machine then takes the number of the list that it sees next)."""
+    rc, out = home.cx('config', 'set', 'local:protection-pins', '--meta.sealed-list-number-%s=' % (uid or TEAM_UID), '-q')
+    assert rc == 0, out[-400:]
+
+
 def make(box, strict = True):
     home = A.Home(box / 'home')
     rc, out = home.cx('protection', 'check')
@@ -175,6 +187,7 @@ def replay(tmp_path_factory):
 
     # ---- the block in place: the open list put back, the older sealed file put back, a clear file planted
     listf.write_bytes(open_list)
+    no_number(home)
     sealed.write_bytes(old_blob)
     A.write(planted, PLANTED)
     s['s1_read_before'] = home.read(desc)
@@ -190,6 +203,7 @@ def replay(tmp_path_factory):
     # ---- the block out too: for a reader the folder is a repository that is not protected; the holder's command
     A.block_out_by_hand(team)
     listf.write_bytes(open_list)
+    no_number(home)
     sealed.write_bytes(old_blob)
     A.write(planted, PLANTED)
     cmr = (team / '_cmr.yaml').read_bytes()
@@ -208,6 +222,7 @@ def replay(tmp_path_factory):
     assert home.answer('protection', 'unprotect', 'r-team', '--unattended')[0] == 0
     newer_open = listf.read_bytes()
     listf.write_bytes(open_list)
+    no_number(home)
     s['older_open_list'] = brief(home.answer('protection', 'protect', 'r-team', '--unattended'))
     s['older_open_list_block'] = clear_block(team)
     s['older_open_list_note'] = note(home)               # (used: it names no list any more)
@@ -401,6 +416,7 @@ def window(box, how):
         listf.unlink()
     else:
         listf.write_bytes(list_before if how == 'swap' else b'no list at all')
+    no_number(home)
     A.write(desc, V2)
     s['window: protect'] = brief(home.answer('protection', 'protect', 'r-team', '--unattended'))
     s['window: note'] = note(home)
@@ -413,6 +429,7 @@ def window(box, how):
     # ---- later
     A.block_out_by_hand(team)
     listf.write_bytes(open_list)
+    no_number(home)
     sealed.write_bytes(old_blob)
     A.write(planted, PLANTED)
     s['later: protect'] = brief(home.answer('protection', 'protect', 'r-team', '--unattended'))
@@ -476,6 +493,7 @@ def tries(box, how):
         listf.unlink()
     else:
         listf.write_bytes({'damage': b'no list at all', 'older-open': older_open, 'older-closed': list_before}[how])
+    no_number(home)
     A.write(planted, PLANTED)
     s['try 1'] = brief(home.answer('protection', 'protect', 'r-team', '--unattended'))
     s['note after try 1'] = note(home)
@@ -663,6 +681,7 @@ def word_and_open_list(tmp_path_factory):
     assert home.answer('protection', 'protect', 'r-team', '--unattended')[0] == 0
     word_out_by_hand(team)
     listf.write_bytes(open_list)
+    no_number(home)
     A.write(planted, PLANTED)
     s['status'] = brief(home.answer('protection', 'status', 'r-team', '--unattended'))
     s['protect'] = brief(home.answer('protection', 'protect', 'r-team', '--unattended'))

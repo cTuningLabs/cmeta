@@ -147,6 +147,24 @@ All notable changes to cMeta are documented here, newest first.
   whose keys open by themselves, the index run of a plug, of a first pull, of an unzip, of `cx repo reindex <folder>
   --take_identity` and of an index that the engine builds by itself is made again with the keys, and says what
   it left out. A home without a protected repository asks none of this.
+- **A machine keeps the highest number of a sealed list that it saw.** The sealed list of a sealed-only repository
+  carries a number that grows with every write, and a process refused a list that was older than one that it had
+  seen - until it ended. The machine now keeps that number: one line per repository in the config artifact
+  `protection-pins` of the home's own repository, written at the end of a command that wrote the list or saw a
+  higher number (a command that saw nothing new writes nothing, and a home that opened no sealed-only repository
+  is asked nothing). An OLDER state of the folder that is put back whole - a sync, a push, a restore - reads as
+  locked after a restart too; the command line, `cx protection status --open` and `cx protection protect` say
+  both numbers, and `cx protection forget <repository> --list_number`, from a shell, is the one command by which
+  the owner of the machine takes an older state on purpose: that ONE list counts from then on (its fingerprint is
+  kept beside the number), every other older list stays refused - the state that was left too -, and what is
+  written next goes on above the highest number that the machine saw. A list that a holder makes anew on a
+  machine goes on from the number that the machine keeps. A line that is no number is not guessed: no list of
+  that repository counts until it is emptied. A machine that never saw the newer state cannot know; a call whose
+  keys a program hands to it keeps none (the program keeps its own) - after the way back, let the next write be a
+  command of the same shell. The line is read again and written under a lock of its own: two commands that end at
+  the same moment leave the higher of their two numbers, and a memory that cannot be read at that moment is not
+  written over. The way back goes by what the machine keeps for the folder, then by what the home registered the
+  folder as. `protected.py`, `core.py`, the category `protection`; tests: `test_protected_list_number.py`.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**
   The key that signs the session cookie is kept in the file `session-secret` beside the config `cserver`, so that
   a restart keeps every browser signed in. When that key could not be kept - the config could not be read at the

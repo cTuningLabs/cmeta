@@ -671,11 +671,13 @@ def _err(text):
 # made and nothing sealed after it is worse than no command. (A story reads this list against the file itself.)
 _CORE = ('GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIST_FILE', 'LIST_UNREAD', 'NOTE', 'NOTE_HOURS',
          'NOTE_NO_LIST', 'PINS', 'Refused', 'Stopped', 'TWICE', 'UID', '_machine_pin', '_meta_items', '_meta_waiting', '_norm',
-         '_pins_ref', '_row_at', '_says_protected', '_tls', 'folder_in_list', 'folders_registered_as', 'forget_protected',
+         '_pins_ref', '_row_at', '_says_protected', '_tls', 'folder_in_list', 'folders_registered_as', 'forget_list_number',
+         'forget_protected',
          'git_attributes', 'gone_said', 'home_of', 'index_not_clear', 'keep_known', 'keep_machine_note', 'keep_protected',
          'kept_at', 'key_file_readers', 'key_in_file', 'keys_handed', 'known_at', 'known_key', 'known_uid', 'lines_naming',
          'list_look', 'list_mark', 'list_of', 'machine_memory', 'machine_note', 'memory_fault', 'not_as_registered',
-         'note_is_for', 'note_name', 'note_names_a_list', 'opened_by_this_command', 'other_than_registered', 'pin_of', 'plan',
+         'note_is_for', 'note_name', 'note_names_a_list', 'number_of_this_machine', 'older_list', 'older_said',
+         'opened_by_this_command', 'other_than_registered', 'pin_of', 'plan',
          'put_machine_note_back', 'readers_differ', 'refresh', 'registered_as', 'remember_opened', 'rows', 'seal_repository',
          'sealed_list', 'set_keys', 'sodium_ok', 'status', 'stays_locked_at', 'strict', 'subdir_in_list', 'suspend',
          'take_new_pin', 'unseal_repository', 'write_key_file')
@@ -2029,9 +2031,20 @@ class Category(InitCategory):
             # (the note was read, and used up, before any key was opened: above - `note` is what was read)
             look = 'Look at what the folder holds (cx protection status %s --open)' % arg1
             refused = None
+            # (a list that OPENS and does not count on this machine: an older one than the machine saw - its number -,
+            # or any list while the machine's line of that number is no number)
+            older = pr.older_list(row['uid']) if has_list and listed is None and row is not None and list_why == 'closed' else None
             if has_list and listed is None:
                 # a file of that name that does not open with the key: damaged, put back from before, or never a list
-                if block and not was_strict and take_clear and sealed_only:
+                if older and older[1] is None:
+                    # (no list counts here, one that this command would make anew included: nothing is done, on the
+                    # holder's word too, until the line is emptied)
+                    refused = 'nothing is done: %s' % pr.older_said(row)
+                elif older and not take_clear:
+                    refused = ('nothing is done: %s. Or, when what the folder holds now IS the repository, say so: cx '
+                               'protection protect %s --take_clear - its list is made anew from what the folder holds, '
+                               'and goes on above the highest number that this machine saw' % (pr.older_said(row), arg1))
+                elif block and not was_strict and take_clear and sealed_only:
                     word_back, anew = True, True        # the holder's own word: it IS a sealed-only repository
                 elif block and not was_strict and not knew:
                     stray = True                        # not this repository's list, as far as anything says
@@ -2133,6 +2146,9 @@ class Category(InitCategory):
                                 'the folder holds belongs here now, sealed-only')
                 if lost_list:
                     took.append('no sealed list was in the folder: it is made anew from what the folder holds')
+                elif has_list and listed is None and older:
+                    took.append('the sealed list was an OLDER one (the number %d) than this machine saw (%d): it is '
+                                'made anew from what the folder holds' % (older[0], older[1]))
                 elif has_list and listed is None:
                     took.append('the sealed list did not open: it is made anew from what the folder holds')
                 elif said_open and not mine:
@@ -2185,6 +2201,9 @@ class Category(InitCategory):
         # else changed either meanwhile; what is said at the end is said of the repository that was asked about.
         went_by = dict(row, block = dict(row.get('block') or {}, sealed_only = bool(pr.strict(row) if first else ends_strict)))
         st = None
+        # (the number of the sealed list that this machine keeps for the repository, where this command did not open it
+        # against its pin - a new key on the holder's word: the list that the sealing writes goes on above it)
+        pr.number_of_this_machine(self.cm, went_by)
         try:
             try:
                 n = pr.seal_repository(root, key, take_clear = bool(take_clear), anew = anew, asked = (went_by['uid'], pr.strict(went_by)),
@@ -2536,6 +2555,8 @@ class Category(InitCategory):
                       'is under way at this moment, or one was cut: the next write into the repository settles it by what '
                       'lies in the folder. Where it stays so, what lies at one of these places cannot be read: %s)'
                       % (out['status']['list_under_way'], out['status'].get('list_under_way_at') or '-'))
+            if out['status'].get('list_older') or out['status'].get('list_number_line'):
+                print('cMeta warning: nothing of this repository is read on this machine - %s' % pr.older_said(row))
             if out['status'].get('list_unread'):
                 print('cMeta info:   (list not read: the sealed list cannot be read at this moment - another '
                       'program has the file for itself, or the drive does not answer. That is not "no list": again in a '
@@ -2847,7 +2868,7 @@ class Category(InitCategory):
         return {'return': 0, 'repository': root, 'unsealed': n}
 
     ########################################################################################################
-    def forget_(self, ctx, arg1 = None):
+    def forget_(self, ctx, arg1 = None, list_number = False):
         """This machine forgets that the folder of a repository held a protected one: the word that the list of the
         repositories of this cMeta home keeps of it (written when this machine opened the repository) is taken away,
         and the folder is what its files say from now on - a protected repository while it holds its key file and
@@ -2855,8 +2876,24 @@ class Category(InitCategory):
         another machine), or given to another repository. Nothing in the folder is touched. From a shell alone: a
         call that was given a scope, or handed keys - a server's - is refused.
 
+        With --list_number the machine does ONE thing instead, and touches nothing else that it keeps of the folder:
+        it takes the sealed list that lies in the folder now, although it saw a higher number of that list. For an
+        OLDER state of a sealed-only repository that was put back on purpose - a restore from a backup -, which
+        reads as locked on a machine that saw a newer one. That ONE list counts from then on (its fingerprint is
+        kept beside the number); every other older list stays refused, the state that was left too; and what is
+        written next goes on above the highest number that the machine saw - other machines follow by themselves.
+        Let that next write be a command of this shell: a program that is handed its keys (a server) keeps no number
+        of its own and writes on from the list that was taken - its list is an older one for this machine again, and
+        this command is asked once more. The number is the one of the repository that this home registered the folder
+        as: what the folder's own file names counts only for a folder that the home's list does not name.
+        No key is asked. Look first (cx protection status <repository> --open): an older state that nobody put back
+        on purpose is what the number is kept for. (A line of the number that is no number is emptied by the same
+        command: the machine then takes the number of the list that it sees next.)
+
         Args:
             arg1 (str): The repository.
+            list_number (bool): Take the sealed list that lies in the folder now, although this machine saw a higher
+                number of it - and nothing else.
         """
         from cmeta import protected as pr
         if not hasattr(pr, 'forget_protected'):
@@ -2876,6 +2913,36 @@ class Category(InitCategory):
             return e
         pr.refresh()
         here = [x for x in pr.rows() if x['cmp'] == pr._norm(root) + os.sep]
+        if list_number:
+            # (the number is kept under the UID that this machine keeps for the folder - where it keeps none, the
+            # one that this home REGISTERED the folder as. What the folder's own file names counts only for a folder
+            # that the home's list does not name: somebody who writes two folders could make one of them name the
+            # repository of the other, and the owner's command for the one would take an older list of the other)
+            registered = pr.registered_as(root, pr.list_of(self.cm))
+            if registered is None:
+                return _err('the list of the repositories of this cMeta home cannot be read at this moment: nothing is '
+                            'done (again in a moment)')
+            if registered == pr.TWICE:
+                return _err(pr.not_as_registered((pr._row_at(root) or {}).get('uid') or '', registered,
+                                                 pr.lines_naming(root, pr.list_of(self.cm))))
+            uid = (((here[0].get('kept') or {}) if here else {}).get('uid')
+                   or (registered if pr.UID.match(str(registered or '')) else (pr._row_at(root) or {}).get('uid')) or '')
+            took = pr.forget_list_number(self.cm, uid, root)
+            if took is None:
+                return _err('what this machine keeps of the sealed list of this repository (the config artifact %s of this '
+                            'home) could not be read or written at this moment: nothing is done (again in a moment)' % pr.PINS)
+            if con:
+                print('cMeta info: %s' % {
+                    'taken': 'this machine takes the sealed list that lies in the folder of this repository now - that ONE '
+                             'list, although it saw a higher number: it counts again, every other older list stays '
+                             'refused, and what is written next goes on above the highest number that the machine saw '
+                             '(let the next write be a command of this shell: a program that is handed its keys - a '
+                             'server - keeps no number, and its write would be an older list for this machine again)',
+                    'emptied': 'the line that kept the number of the sealed list of this repository was no number, and is '
+                               'emptied: this machine takes the number of the list that it sees next'}.get(
+                    took, 'this machine keeps no number of the sealed list of this repository, or no sealed list lies in '
+                          'its folder: nothing is done'))
+            return {'return': 0, 'repository': root, 'list_number_forgotten': bool(took), 'list_number': took}
         was = bool(here and (here[0].get('kept') or here[0].get('gone')))
         if not pr.forget_protected(self.cm, root):
             return _err('the list of the repositories of this cMeta home could not be written at this moment: nothing is '

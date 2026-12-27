@@ -1491,6 +1491,10 @@ NOT_READ = object()                                     # in the place of a hash
 _lists = {}                                             # (the list's file, its stamp, its size, the key's fingerprint) -> (the list or False, whether it was kept YOUNG)
 _list_lock = threading.RLock()                          # the small dicts of this block are read and written inside it
 _serials = {}
+_numbers_kept = {}                                      # {repository UID: the highest number of its sealed list that this MACHINE keeps, as read when the repository was opened against its pin - None: its line is no number}
+_older = {}                                             # {repository UID: (the number of the list that lies in the folder, the highest number seen - None: the machine's line is no number)}: a list that was refused
+_accepted = {}                                          # {repository UID: (the mark of the ONE older list that the owner of this machine took on purpose - the SHA-256 of its file -, the number that the machine's line holds with it)}
+_taken = {}                                             # {repository UID: (the number of that list, the highest number seen)}: the list that lies in the folder counts by that word
 _turns = {}                                             # the folder of a repository -> [the turn among this process's threads, how deep it is taken, the engine's lock of the list's file]
 
 
@@ -1684,12 +1688,32 @@ def _look_at_list(row, key, look):
             d = False
         young = abs(time.time() - st.st_mtime) < YOUNG
         if d:
-            # a list from before (put back) is refused: the serial only grows in a process
+            # a list from before (put back) is refused: the serial only grows - in a process, and on a machine,
+            # which keeps the highest one that it saw (seen_number) - but for the ONE older list that the owner of the
+            # machine took on purpose (forget_list_number). Where the machine's line is no number, what it said is
+            # not guessed: no list of the repository counts until the line is emptied
             n = int(d.get('serial') or 0)
-            if n < _serials.get(row['uid'], 0):
+            seen = _serials.get(row['uid'], 0)
+            if row['uid'] in _numbers_kept and _numbers_kept[row['uid']] is None:
+                _older[row['uid']] = (n, None)
+                _taken.pop(row['uid'], None)
+                d = False
+            elif n < seen and _taken_on_purpose(row['uid'], raw, seen):
+                # (an older list - the ONE that the owner of this machine took on purpose: it counts, and the highest
+                # number seen stays as it is: what is written after it goes on above every list that the machine saw)
+                _taken[row['uid']] = (n, seen)
+                _older.pop(row['uid'], None)
+            elif n < seen:
+                _older[row['uid']] = (n, seen)
+                _taken.pop(row['uid'], None)
                 d = False
             else:
                 _serials[row['uid']] = n
+                _older.pop(row['uid'], None)
+                _taken.pop(row['uid'], None)
+        else:
+            _older.pop(row['uid'], None)                # (what lies there is no list of this key and repository at all: it is not said as an older one)
+            _taken.pop(row['uid'], None)
         if len(_lists) > 256:
             _lists.clear()
         _lists[ck] = (d, young)
@@ -1792,7 +1816,10 @@ def _write_list(row, key, L):
     """A sealed list written (its serial one more), sealed with the repository key, put in place by one replace."""
     L = dict(L)
     L['format'], L['repo'] = LIST_FORMAT, row['uid']
-    L['serial'] = int(L.get('serial') or 0) + 1
+    # (one more than the list that the writer read inside its turn - and never a number that this process, or this
+    # machine, has seen already: a list that a holder makes ANEW from what the folder holds goes on from there, and
+    # is no older list for the machine that made it)
+    L['serial'] = max(int(L.get('serial') or 0), _serials.get(row['uid'], 0) or 0) + 1
     L['made'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     data = json.dumps(L, sort_keys = True, separators = (',', ':')).encode('utf-8')
     blob = P().seal(data, key, place = LIST_PLACE, sodium = sodium())
@@ -3124,6 +3151,15 @@ def status(root, key = None, row = False):
             out.update(_list_report(row, L, found))
             if why == 'unread':
                 out['list_unread'] = True               # (the list cannot be read at this moment: that is not "no list")
+            older = _older.get(row['uid']) if L is None and why == 'closed' else None
+            if older and older[1] is None:
+                out['list_number_line'] = 'no number'   # (the machine's line of the number: what it said is not guessed)
+            elif older:
+                # (an OLDER list than one that this process - or this machine - saw: the folder as it was before?)
+                out['list_older'] = {'number': older[0], 'seen': older[1]}
+            elif L is not None and _taken.get(row['uid']):
+                # (an older list that the owner of this machine took on purpose: it counts)
+                out['list_taken_older'] = {'number': _taken[row['uid']][0], 'seen': _taken[row['uid']][1]}
     return out
 
 
@@ -3917,7 +3953,276 @@ def _machine_pin(cm, row, key):
               'it - the repository stays locked (put in place by a writer of another key?); a new key is taken after its '
               'line is removed from the config artifact %s' % (row['alias'], PINS), flush = True)
         return False
+    # (the highest number of its sealed list that this machine saw, read with the pin: a list of a lower number that
+    # lies in the folder is an older one for this process from here on)
+    seen_number(row, number_kept(pins, row['uid']), mark_kept(pins, row['uid']))
     return True
+
+
+LIST_NUMBER = 'sealed-list-number-'                     # + the repository's UID, in the artifact of the pins: the highest number of its sealed list that this machine saw - and, after a colon, the mark of the ONE older list that its owner took on purpose
+A_NUMBER = re.compile(r'^([0-9]{1,15})(?::([0-9a-f]{64}))?\Z')
+
+
+def number_kept(data, uid):
+    """The highest number of the sealed list of the repository `uid` that this machine keeps (data: what the config
+    artifact of the pins holds): 0 where it keeps none - no line, or an empty one -, None where the line holds what
+    is no number as the engine writes one: what such a line said is not guessed."""
+    v = (data or {}).get(LIST_NUMBER + str(uid))
+    if v is None or v == '':
+        return 0
+    if isinstance(v, bool) or not isinstance(v, (str, int)):
+        return None
+    m = A_NUMBER.match(str(v))
+    return int(m.group(1)) if m else None
+
+
+def mark_kept(data, uid):
+    """The mark that the line of the number carries after its colon: of the ONE older list that the owner of this
+    machine took on purpose (forget_list_number) - the SHA-256 of that list's file. '' where the line carries none,
+    or is no line as the engine writes one."""
+    v = (data or {}).get(LIST_NUMBER + str(uid))
+    m = A_NUMBER.match(v) if isinstance(v, str) else None
+    return (m.group(2) or '') if m else ''
+
+
+def _taken_on_purpose(uid, raw, seen):
+    """Is the list whose file holds the bytes `raw` the ONE older list that the owner of this machine took on purpose?
+    Its mark is kept with the machine's number, and counts while this process saw no higher number than the one
+    kept with it (seen): a list that is read or written after it ends that word."""
+    mark, number = _accepted.get(uid) or ('', 0)
+    return bool(mark) and seen <= number and hashlib.sha256(raw).hexdigest() == mark
+
+
+def seen_number(row, number, mark = ''):
+    """The number that this MACHINE keeps of the sealed list of the row's repository (number_kept), taken as seen by
+    this process too: a list of a lower number that lies in the folder is an older one from now on (_look_at_list),
+    as after a list of that number was read - but for the ONE list whose mark the line carries (mark_kept). None -
+    the machine's line is no number: no list of the repository counts. What this process kept of the list's file
+    was weighed without that number, and is dropped."""
+    with _list_lock:
+        uid = row['uid']
+        was, was_mark = _numbers_kept.get(uid, 0), (_accepted.get(uid) or ('', 0))[0]
+        _numbers_kept[uid] = number
+        if mark and number is not None:
+            _accepted[uid] = (mark, number)
+        else:
+            _accepted.pop(uid, None)
+        if number is None or was is None or number > _serials.get(uid, 0) or (mark or '') != was_mark:
+            if number is not None and number > _serials.get(uid, 0):
+                _serials[uid] = number
+            p = _norm(os.path.join(row['root'], LIST_FILE))
+            for ck in [c for c in _lists if c[0] == p]:
+                del _lists[ck]
+
+
+def number_of_this_machine(cm, row):
+    """The number that this machine keeps of the sealed list of the row's repository, read now and taken as seen by
+    this process (seen_number) - where the process did not read it yet: asked by a command before it WRITES a list
+    in a repository that it did not open against its pin (one that gets a new key on the holder's word), so that
+    the list goes on above the number and is no older one for the machine that made it. Where the machine's memory
+    cannot be read at this moment, nothing is taken."""
+    if row['uid'] in _numbers_kept:
+        return
+    data = _memory_read(cm)
+    if isinstance(data, dict):
+        seen_number(row, number_kept(data, row['uid']), mark_kept(data, row['uid']))
+
+
+def older_list(uid):
+    """(the number of the sealed list that lies in the folder of the repository `uid`, the highest number that this
+    process - or this machine - saw of it; None in its place: the machine's line of the number is no number) where
+    that list was refused at the last look for its number; else None."""
+    return _older.get(uid)
+
+
+def older_said(row):
+    """The sentence for a sealed list that was refused for its number (older_list), with the one command by which
+    the owner of the machine takes what lies in the folder on purpose - '' where the list of the row's repository
+    was not refused so."""
+    older = _older.get((row or {}).get('uid'))
+    if not older:
+        return ''
+    if older[1] is None:
+        return ('the line %s of the config artifact %s of this home is no number as the engine writes one. It keeps the '
+                'highest number of the sealed list (%s) of this repository that this machine saw, and what it said is '
+                'not guessed: no list counts until the line is emptied (look first: cx protection status "%s" --open): '
+                'cx protection forget "%s" --list_number - from a shell; this machine then takes the number of the list '
+                'that it sees next' % (LIST_NUMBER + row['uid'], PINS, LIST_FILE, row['root'], row['root']))
+    return ('its sealed list (%s) has the number %d, and this machine saw the number %d of it: an OLDER state of the '
+            'folder lies there - put back by a restore, a sync or a push, or by somebody who writes the folder. Where '
+            'that was done on purpose (look first: cx protection status "%s" --open): cx protection forget "%s" '
+            '--list_number - from a shell; this machine then takes that ONE list - every other older one stays refused -, '
+            'and what is written after it goes on above the highest number that the machine saw (let the next write be '
+            'a command of this shell: a program that is handed its keys - a server - keeps no number, and its write '
+            'would be an older list for this machine again)'
+            % (LIST_FILE, older[0], older[1], row['root'], row['root']))
+
+
+def numbers_to_keep():
+    """{repository UID: number}: the sealed lists of which this process saw a higher number than this machine keeps
+    - of the repositories that it opened against their pin (_machine_pin), and not where the machine's line is no
+    number."""
+    if not _numbers_kept:
+        return {}
+    with _list_lock:
+        return {u: _serials[u] for u, kept in _numbers_kept.items() if kept is not None and (_serials.get(u, 0) or 0) > kept}
+
+
+NUMBERS_LOCK = '.numbers'                               # + the data file of the pins: what every writer of a number line of this home locks (utils.files: a lock file <that>.lock, gone when the lock is let go) around its read of the line and its write
+
+
+def _numbers_locked(path):
+    """The lock of the number lines of the home whose pins lie in the data file `path`, taken - with the waiting time
+    of every lock of the engine: what a writer of a line read before, it reads again under it, so that the line is
+    compared and written with nothing in between. None where the lock cannot be taken at this moment (the folder
+    cannot be written, or another program holds the lock for longer than a lock is waited for): nothing is written
+    then."""
+    if not path:
+        return None
+    try:
+        from .utils import files as _files
+        r = _files.lock_path(str(path) + NUMBERS_LOCK)
+    except Exception:
+        return None
+    return r.get('file_lock') if isinstance(r, dict) and r.get('return') == 0 else None
+
+
+def _numbers_freed(path, lock):
+    """The lock of _numbers_locked let go (nothing where none was taken)."""
+    if lock is None:
+        return
+    try:
+        from .utils import files as _files
+        _files.unlock_path(str(path) + NUMBERS_LOCK, lock)
+    except Exception:
+        pass
+
+
+def keep_list_numbers(cm):
+    """What numbers_to_keep names, written into the config artifact of this machine's pins: one line per repository
+    (LIST_NUMBER), never a lower number than the line holds. Asked by the engine at the end of the outermost call
+    of a thread: a command that wrote into a sealed-only repository, or that saw a higher number of its list than
+    the machine kept, writes the line once - a call that saw nothing new writes nothing, and a home that opened no
+    sealed-only repository is asked nothing. Returns what it wrote. What cannot be written at this moment is
+    written by a later call; nothing is raised. The line is read and written under a lock of its own
+    (_numbers_locked): two commands that end at the same moment leave the higher of their two numbers. A memory
+    that cannot be read at this moment is no empty memory: nothing is written over it."""
+    if not _numbers_kept or opening() or getattr(_tls, 'keeping', False):
+        return {}
+    more = numbers_to_keep()
+    if not more:
+        return {}
+    prev = set_keys({})
+    _tls.opening = _tls.keeping = True
+    path = lock = None
+    try:
+        r = cm.access({'category': 'config', 'command': 'get', 'arg1': _pins_ref(cm), 'con': False})
+        if r.get('return') != 0:
+            return {}
+        path = ((r.get('loaded_files') or {}).get('data.json') or {}).get('path')
+        lock = _numbers_locked(path)
+        if lock is None:
+            return {}
+        # (read again under the lock: what another process kept a moment ago is in it)
+        r = cm.access({'category': 'config', 'command': 'get', 'arg1': _pins_ref(cm), 'con': False})
+        if r.get('return') != 0:
+            return {}
+        data = ((r.get('loaded_files') or {}).get('data.json') or {}).get('data')
+        data = data if isinstance(data, dict) else {}
+        # (another process may have kept a higher number: the line is not written below what is read here, under
+        # the lock; a line that is no number is left as it is - the next open says it)
+        has = {u: number_kept(data, u) for u in more}
+        lines = {u: n for u, n in more.items() if has[u] is not None and has[u] < n}
+        if lines:
+            r = cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'con': False,
+                           'meta': {LIST_NUMBER + u: str(n) for u, n in lines.items()}})
+            if r.get('return') != 0:
+                return {}
+        with _list_lock:
+            for u, n in more.items():
+                if has[u] is not None and _numbers_kept.get(u) is not None:
+                    _numbers_kept[u] = max(_numbers_kept[u], n, has[u])
+        return lines
+    except Exception:
+        return {}
+    finally:
+        _numbers_freed(path, lock)
+        _tls.keeping = False
+        _tls.opening = False
+        set_keys(prev)
+
+
+def forget_list_number(cm, uid, root):
+    """The way back, on the word of the machine's owner alone (the command asks whether the call is a shell's; no key
+    is needed): this machine takes the sealed list that lies in the folder `root` of the repository `uid` NOW,
+    although it saw a higher number. The mark of that list - the SHA-256 of its file - is kept with the machine's
+    number, raised by one: that ONE list counts; every other list below the number stays refused, the state that
+    was left too; and what is written after it goes on above the number - 'taken' (asked again for the same list:
+    nothing more is written). A line that is no number is emptied instead - the machine takes the number of the
+    list that it sees next: 'emptied'. '' where the machine keeps no number of the repository, or no list lies in
+    the folder: nothing is done. None when the config artifact could not be read or written at this moment
+    (nothing is done then)."""
+    if not UID.match(str(uid or '')):
+        return ''
+    done, number, mark = '', 0, ''
+    prev = set_keys({})
+    _tls.opening = True
+    path = lock = None
+    try:
+        r = cm.access({'category': 'config', 'command': 'find', 'arg1': _pins_ref(cm), 'con': False})
+        if r.get('return') == 0 and r.get('artifacts'):
+            r = cm.access({'category': 'config', 'command': 'get', 'arg1': _pins_ref(cm), 'con': False})
+            if r.get('return') != 0:
+                return None
+            # (the line is read again and written under the lock of the number lines, as a command that keeps a
+            # number does it: a number that such a command keeps at this moment is not written over)
+            path = ((r.get('loaded_files') or {}).get('data.json') or {}).get('path')
+            lock = _numbers_locked(path)
+            if lock is None:
+                return None
+            r = cm.access({'category': 'config', 'command': 'get', 'arg1': _pins_ref(cm), 'con': False})
+            if r.get('return') != 0:
+                return None
+            data = ((r.get('loaded_files') or {}).get('data.json') or {}).get('data')
+            data = data if isinstance(data, dict) else {}
+            line = None
+            if data.get(LIST_NUMBER + uid) not in (None, ''):
+                number = number_kept(data, uid)
+                if number is None:
+                    line, done = '', 'emptied'
+                else:
+                    mark = list_mark(root)
+                    if mark and mark == mark_kept(data, uid):
+                        done = 'taken'                  # (asked again for the same list: the line stays as it is)
+                    elif mark:
+                        number += 1
+                        line, done = '%d:%s' % (number, mark), 'taken'
+            if line is not None:
+                r = cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {LIST_NUMBER + uid: line}, 'con': False})
+                if r.get('return') != 0:
+                    return None
+        elif r.get('return') not in (0, 16):
+            return None
+    finally:
+        _numbers_freed(path, lock)
+        _tls.opening = False
+        set_keys(prev)
+    if done:
+        with _list_lock:
+            _older.pop(uid, None)
+            _taken.pop(uid, None)
+            if done == 'emptied':
+                _serials.pop(uid, None)
+                _accepted.pop(uid, None)
+                if uid in _numbers_kept:
+                    _numbers_kept[uid] = 0
+            else:
+                _accepted[uid] = (mark, number)
+                _serials[uid] = max(_serials.get(uid, 0), number)
+                if _numbers_kept.get(uid) is not None:
+                    _numbers_kept[uid] = max(_numbers_kept.get(uid, 0), number)
+            _lists.clear()
+    return done
 
 
 NOTE = 'written-back-'                                  # + note_name(root), in the artifact of the pins
@@ -4334,6 +4639,9 @@ def machine_keys(cm):
                     print('cMeta warning: nothing of the protected repository in %s is read at this moment - its sealed list '
                           '(%s) cannot be read (another program has the file for itself, or the drive does not answer): '
                           'again in a moment' % (r['root'], LIST_FILE), flush = True)
+                elif opens is None and older_list(r['uid']):
+                    _said_strange.add(r['cmp'])
+                    print('cMeta warning: nothing of the protected repository in %s is read - %s' % (r['root'], older_said(r)), flush = True)
                 elif opens is None:
                     _said_strange.add(r['cmp'])
                     print('cMeta warning: nothing of the protected repository in %s is read - it is sealed-only, and its sealed '

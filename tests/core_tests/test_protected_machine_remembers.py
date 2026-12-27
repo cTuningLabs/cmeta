@@ -172,6 +172,7 @@ def test_the_folder_s_own_sealed_files_put_back_then_its_block_and_list_taken_ou
     unprotect(home)
     in_clear = files_of(team)
     put(team, as_sealed)                                  # as it was before the unprotect: the routine passes
+    R.no_number(home)                                     # (on a machine that keeps no number of the list: one that does refuses this older list first - test_protected_list_number.py)
     a = routine(home)
     assert a['rc'] == 0 and a['sealed_only'] is True and note(home) == 'NOTE none', a
     put(team, with_a_planted_file(in_clear))              # the clear files: no block, no list, a file planted

@@ -224,6 +224,23 @@ the matter. In a sealed-only repository:
 - a sealed file counts only when the repository's **sealed list** (`_cmr.sealed.fpk`, sealed with the repository
   key, so that only a holder of the key writes it) names its place with the hash of its sealed bytes. An older
   sealed file put back in the place of a newer one, or a sealed file that the list does not name, is not read;
+- the list carries a NUMBER that grows with every write. An older LIST put back with the files of its time - the
+  whole folder as it was: a sync, a push, a restore, or somebody who writes the folder - is refused by a process
+  that saw a newer one, and by this machine after a restart too: it keeps the highest number that it saw (section
+  5). Nothing of the repository is read then; the command line and `cx protection status <repository> --open`
+  say both numbers. Where the older state was put back ON PURPOSE: `cx protection forget <repository>
+  --list_number`, from a shell - the machine then takes that ONE list (its fingerprint is kept beside the
+  number); every other older list stays refused, the state that was left too, and what is written next goes on
+  above the highest number that the machine saw, so that other machines follow by themselves. Let that next write
+  be a command of the same shell: a program that is handed its keys (a site's server) keeps no number of its own
+  and writes on from the list that was taken, and its list is an older one for the machine again (the same
+  command takes it). Or, when what the
+  folder holds now IS the repository: `cx protection protect <repository> --take_clear` makes the list anew from
+  it. Where the repository is kept in git, every move of its folder to an older state is such a case - a checkout
+  of an older commit or of a branch that is behind, a reset, a revert, a pull after a forced push, a restore
+  from a backup: the machine that saw the newer list reads the repository as locked until one of the two
+  commands. A machine that never saw the newer state cannot know, and a program that hands the keys with its calls
+  keeps such a number itself, if it wants one;
 - an artifact that a holder DELETES (`cx <category> delete`) leaves the list with its folder: the lines of its files
   and of its meta go, inside the writer's turn, and what somebody kept of it and puts back after the delete is
   read by nobody (`status --open` counts it: `not_listed`, `meta_not_vouched`). A delete that was CUT - its
@@ -322,7 +339,7 @@ are not served by what was read before.
 ## 5. What a machine keeps by itself
 
 Somebody who can write the repository's folder - a push to its git repository, a sync - and holds no key cannot
-read anything. Three small things, written by the engine itself into the config artifact `protection-pins` of the
+read anything. Four small things, written by the engine itself into the config artifact `protection-pins` of the
 home's own repository (never into the protected repository), keep them from changing what the repository IS:
 
 | What | Written when | What it is for |
@@ -330,6 +347,7 @@ home's own repository (never into the protected repository), keep them from chan
 | a **pin**: the fingerprint of the repository key, under the repository's UID | this machine first opens the repository | a key file replaced by one of another key is refused and said; the repository stays locked |
 | a **note** of an unprotect, under the repository's folder | `unprotect` | the first `protect` of that folder on this machine after it, the same day, asks nothing (section 3); it serves once, however that `protect` ends - but for a `protect` that could not read the sealed list at that moment: it decides nothing and puts the note back (where the machine cannot keep it, the command says so). The folder is left as it was - but for the block of `_cmr.yaml` where the command had put it back otherwise than by its note - on the holder's own word (`--take_clear`), or beside a sealed list that vouches for the folder: that stays, and the error says so |
 | the **memory** of a sealed-only repository: its key, and its folder with the repository's UID | this machine seals it sealed-only or writes it back, on what a key vouched for or on your own word (`--sealed_only`) | for that key and in that folder `protect` ends sealed-only or does nothing - whatever `_cmr.yaml` says by then |
+| the **number** of the sealed list, under the repository's UID (`sealed-list-number-<UID>`) | at the end of a command that wrote the list, or that saw a higher number of it than the machine kept (a command that saw nothing new writes nothing) | an older state of a sealed-only repository put back whole reads as locked here, also after a restart (section 4); a list that a holder makes anew on this machine goes on from the number. After `cx protection forget <repository> --list_number` the line holds the number, raised by one, a colon, and the fingerprint of the one list that was taken (the SHA-256 of its file: it opens nothing). Lost: the machine takes the number of the list that it sees next. Two commands that end at the same moment leave the higher of their two numbers: each reads the line again and writes it under a lock of its own (a lock file beside the data file of the artifact, there only while one of them writes). A memory that cannot be read at that moment is not written over: a later command keeps the number. A line that is no number is not guessed: no list of that repository counts until the same command empties it (the machine then takes the number of the list that it sees next) |
 
 You never write these in ordinary use, and no set-up is needed. A command asks only when the folder changed in a way
 that no key vouches for. It then does nothing, says what it found, and names what to do:
@@ -342,7 +360,7 @@ that no key vouches for. It then does nothing, says what it found, and names wha
 | a key file of another key, or another UID in `_cmr.yaml` (for another UID, before any key is opened) | nothing | put it back; or `protect --take_clear` when what is there belongs there (for another UID: only where the home has taken it as the folder's name - below) |
 | the folder was given to **another** repository, one that is not to be sealed-only | nothing, and it prints the one command that empties what this machine remembers of the folder | run that command, then `protect` |
 
-A fourth thing is kept in the home's own list of repositories (`repos.json` - the home's file, not the folder's),
+A fifth thing is kept in the home's own list of repositories (`repos.json` - the home's file, not the folder's),
 in the line of the repository's folder: the word `protected` - the UID of the protected repository that this
 machine OPENED in that folder, whether it is sealed-only, and when. The engine writes it by itself: when a key of
 this machine opens the repository there (a command line whose key opens by itself, `protect`, `unprotect`,

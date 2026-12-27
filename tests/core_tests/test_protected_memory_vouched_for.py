@@ -452,6 +452,7 @@ def test_unprotect_writes_nothing_back_beside_a_list_that_says_written_back(tmp_
     else:
         A.block_out_by_hand(team)
     listf.write_bytes(open_list)
+    R.no_number(home)                                     # (on a machine that keeps no number of the list: one that does refuses this older list first - test_protected_list_number.py)
     sealed.write_bytes(old)
     if not remembers:
         A.memory(home, 'forget')

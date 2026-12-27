@@ -728,12 +728,19 @@ class CMeta:
         try:
             return self._access_scoped(request)
         finally:
-            _pr.leave(depth)
-            if keys_set:
-                _pr.set_keys(saved_keys)
-            if date_set:
-                _pr.set_typed(saved_typed)
-                _pr.set_date(saved_date)
+            try:
+                if depth == 0:
+                    # (the outermost call of this thread ends: the highest number of a sealed list that it saw is
+                    # kept by the machine - nothing where no number grew, nothing in a home that opened no
+                    # sealed-only repository; cmeta/protected.py, keep_list_numbers)
+                    _pr.keep_list_numbers(self)
+            finally:
+                _pr.leave(depth)
+                if keys_set:
+                    _pr.set_keys(saved_keys)
+                if date_set:
+                    _pr.set_typed(saved_typed)
+                    _pr.set_date(saved_date)
 
     def _access_scoped(
         self,
