@@ -2285,7 +2285,13 @@ class Category(InitCategory):
             if con:
                 print('')
                 print('Reindexing ...')
-            return self.cm.repos.index(clean=False, con=con, add_repo_paths=[path])
+            r = self.cm.repos.index(clean=False, con=con, add_repo_paths=[path])
+            if r['return'] > 0:
+                return r
+
+            # (a protected repository that opens with a key of this machine by now is indexed again with its key, as
+            # after a pull)
+            return self._with_what_opens_now(r, con)
 
         # first time: register and index in one step (reuses the tested `plug` path)
         if con:
@@ -3548,13 +3554,20 @@ class Category(InitCategory):
         the clear files alone and met no second folder there), said as an index run says it (`con`: at a console)."""
         from cmeta import protected as _pr
 
-        again = _pr.index_with_what_opens_now(self.cm)
+        # (a server that was not restarted after the engine was upgraded runs this file on its older core)
+        index_again = getattr(_pr, 'index_with_what_opens_now', None)
+
+        again = index_again(self.cm) if index_again is not None else None
 
         if again is None:
             return r
 
         if again['return'] > 0:
-            return again
+            # (the first run is in the index, made without the keys of the repositories that open by now: said, with
+            # the command that makes it again)
+            return dict(again, error = f'{again.get("error")} (the index run before this one is in the index: it was made without the '
+                                       f'keys of the protected repositories that open by now - "cx repo reindex <repository>" makes '
+                                       f'it again with them)')
 
         mark_of = lambda d: repr(sorted(d.items())) if isinstance(d, dict) else repr(d)
         first = set(mark_of(d) for d in r.get('duplicates') or [])

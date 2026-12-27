@@ -57,6 +57,8 @@ LIST_FILE = '_cmr.sealed.fpk'
 #   clear-not-removed  the clear file `victim` cannot be removed after its sealed file is put in place (once)
 #   list-not-put       the sealed list cannot be put in place (its new bytes are written beside it by then)
 #   not-a-file-error   the sealing meets, at the clear file `victim`, something that is no file error
+#   turn               another thread of the process HAS the writer's turn of the repository `victim` (for real), and
+#                      the engine waits 0.3 s for a lock
 STOPPED = '''
 import builtins
 import json
@@ -68,6 +70,7 @@ cm = CMeta()
 pr.home_of(cm)
 how, command, name, victim = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 fired = []
+ending = []
 
 
 def caller(depth = 2):
@@ -119,6 +122,21 @@ elif how == 'plan':
         return real_plan(root)
 
     pr.plan = plan
+elif how == 'turn':
+    import threading
+    os.environ['CMETA_LOCK_TIMEOUT'] = '0.3'
+    has_it, done = threading.Event(), threading.Event()
+
+    def holder():
+        with pr.turn(victim):
+            has_it.set()
+            done.wait(120)
+
+    other = threading.Thread(target = holder, daemon = True)
+    other.start()
+    assert has_it.wait(30)
+    fired.append(1)
+    ending.append(lambda: (done.set(), other.join(30)))     # (the turn is given back: its lock's file goes with it)
 elif how in ('look', 'status'):
     real_status = pr.status
 
@@ -213,6 +231,8 @@ try:
            'looked': r.get('looked'), 'sealed_now': r.get('sealed_now')}
 except BaseException as x:
     out = {'rc': -9, 'error': '', 'raised': type(x).__name__ + ': ' + str(x)[:200]}
+for end in ending:
+    end()
 out['fired'] = fired
 sys.stdout.write('STOPPED ' + json.dumps(out))
 '''
@@ -787,3 +807,31 @@ def test_a_file_that_a_run_sealed_again_whose_list_cannot_be_put_in_place_is_rea
         rc, again, out = home.answer('protection', 'protect', 'r-team', '--unattended', *words)
         assert rc == 0, (words, out[-600:])
         as_the_run_left_it(words)
+
+
+@pytest.mark.parametrize('command', ['protect', 'unprotect'])
+def test_a_turn_that_another_writer_has_is_said_as_that_and_nothing_is_done(tmp_path, command):
+    """A sealing and a writing back of a sealed-only repository wait for the writer's turn first. Where another
+    writer keeps it for longer than the engine waits, the command says THAT, in the turn's own words - not that a
+    file could not be read -, and that nothing is sealed (written back); every file is as it was, and the same
+    command does its work when the turn is free."""
+    home, team, people = R.make(tmp_path, strict = True)
+    words = {}
+    if command == 'protect':
+        A.write(people / 'p1' / 'a-first.txt', 'written in clear by a program\n')
+        words = {'take_clear': True}
+    before = {n: (team / n).read_bytes() for n in names_of(team)}
+
+    a = told(home, 'turn', command, team, **words)
+    assert a['rc'] > 0, a
+    assert 'is still writing the protected repository' in a['error'] and 'nothing of this write was done' in a['error'], a
+    assert 'could not be read' not in a['error'] and 'TimeoutError' not in a['error'], a
+    assert a['error'].endswith('(nothing is sealed by this command)' if command == 'protect' else '(nothing is written back)'), a
+    assert {n: (team / n).read_bytes() for n in names_of(team)} == before
+
+    rc, _, out = home.answer('protection', command, 'r-team', '--unattended', *(['--take_clear'] if command == 'protect' else []))
+    assert rc == 0, out[-600:]
+    if command == 'protect':
+        assert counted(home, 'waiting') == 0 and home.read(people / 'p1' / 'a-first.txt') == 'READ written in clear by a program\n'
+    else:
+        assert (people / 'p1' / '_desc.yaml').read_text(encoding = 'utf-8') == R.V1 and not (people / 'p1' / '_desc.yaml.fpk').exists()

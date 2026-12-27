@@ -96,8 +96,13 @@ cx protection status people                         # what is there: counts only
   the call - a key that is not the repository's, or a list that somebody replaced. For such a call:
   - an index run - of one repository, or `cx --reindex` - takes no such record away and indexes its folder
     under no other UID (it says "... folder(s) of a protected repository that this machine remembers stay in
-    the index as they were"), and a folder ELSEWHERE that carries the UID is left out of the index and said, as
-    the second folder of a UID always is;
+    the index as they were"), and another folder that carries the UID - ELSEWHERE, or in the repository itself
+    - is left out of the index and said, as the second folder of a UID always is. A run that does not index
+    the repository again, and still reads it for a category that another repository brought or changed, does
+    the same;
+  - the repository's own `_cmr.yaml` taken away, made unreadable or left without its line `artifact:` takes
+    no record away either: while the folder is there, the repository stays in the index as it was - an index
+    run of another repository, or of everything, reads nothing of that folder, and says so;
   - a category's own `reindex`, `index`, `add`, `copy` and `move` give the UID to no folder elsewhere: they are
     refused and make no folder, and a category's `reindex` of the artifact's own folder takes no record away;
   - a record that stands keeps the clear part of the meta, and no more.
@@ -110,7 +115,8 @@ cx protection status people                         # what is there: counts only
   (`CMETA_PROTECTION_AUTO=yes`), a command line, for the repositories that are protected repositories of the
   home when the command STARTS and whose key the machine opens then. An index run that such a command line
   makes BEFORE a key is open - in the command that brings the repository into the home (`cx repo plug`, a
-  first `cx repo pull`) or lets the home take a folder's new name (`cx repo reindex <folder> --take_identity`,
+  first `cx repo pull`, a `cx repo unzip` that brings its key file) or lets the home take a folder's new name
+  (`cx repo reindex <folder> --take_identity`,
   section 5), and where the engine builds or mends its index by itself while the keys are opened - is made
   AGAIN with the keys that open by then, and the command says what that second run left out.
   WHAT IS LEFT:
@@ -128,6 +134,16 @@ cx protection status people                         # what is there: counts only
     elsewhere that carries its UID is then the artifact under that UID - a UID alone does not say which
     repository: a holder who asks by the UID alone is answered that folder and writes into it in clear, and
     nothing is said.
+  - A category that keeps NO index (`no_index`) has no record that could stand. While the repository stays
+    locked, nothing of its folder is read, and an artifact of such a category that is asked for by its UID or
+    its alias alone is the folder that ANOTHER repository holds under that name: a `load` or a `find` is
+    answered that folder. An `update` or a `set` that names no repository is refused for as long as the locked
+    repository holds a folder of the category, and says so (a name with its repository in front names what is
+    meant). Keep an index for a category whose artifacts are protected.
+  - An index that is built where NONE was - the index folder of the home removed - has no record that could
+    stand: its first run reads the clear files. Only whoever writes the home can bring that about. And a
+    repository whose FOLDER is not there at all - a drive that is detached - is out of reach as every other
+    one: its records leave with the next index run, and come back when it is indexed again.
   - A machine that remembers nothing of the folder - it never opened the repository, or was told to forget
     the folder (`cx protection forget`), or its home is a new one - takes the folder for what its clear files
     say. There a call that cannot open the sealed whole takes a folder whose clear line was changed for one
@@ -196,8 +212,9 @@ the matter. In a sealed-only repository:
   read by nobody (`status --open` counts it: `not_listed`, `meta_not_vouched`). A delete that was CUT - its
   program killed half-way - is settled by the next WRITER of the repository, by what lies in the folder then:
   until that writer comes, the files of the artifact are not there for a reader, and what was put back meanwhile
-  is taken as it lies (it is what a holder had sealed; the same delete again ends it). The delete of a whole
-  repository (`cx repo delete`) takes its list with it. A folder that goes WITHOUT the engine - removed by hand,
+  is taken as it lies (it is what a holder had sealed; where the meta of the artifact is back, the same delete
+  again ends it - a file that was put back without it is in no artifact for a command, and goes by hand). The
+  delete of a whole repository (`cx repo delete`) takes its list with it. A folder that goes WITHOUT the engine - removed by hand,
   by a sync; and the folder of an `add` that failed at its last step and was undone - tells the list nothing:
   its lines stay, `status --open` counts the places (`gone`), and somebody who writes the folder and kept the
   files can put them back as they were - they are vouched for as before. That ends when an artifact takes the
@@ -312,17 +329,28 @@ A fourth thing is kept in the home's own list of repositories (`repos.json` - th
 in the line of the repository's folder: the word `protected` - the UID of the protected repository that this
 machine OPENED in that folder, whether it is sealed-only, and when. The engine writes it by itself: when a key of
 this machine opens the repository there (a command line whose key opens by itself, `protect`, `unprotect`,
-`readers`, `status --open`), and when a holder's `protect` writes the block - never on a word of the folder's clear
-files, and not for a program that hands a key with its call. It holds no key; an engine that does not know the word
-leaves it in the line. From then on the folder IS that repository on this machine, whatever its clear files say
-later:
+`readers`, `status --open`), and when a holder's `protect` writes the block - not on a word of the folder's clear
+files alone, and not for a program that hands a key with its call. (A key file that opens for this machine can be
+made by whoever writes the folder and knows the machine's PUBLIC half: with a block beside it, a plain repository
+is remembered as a protected one - under a key that its maker knows - and stays locked when they take the two
+away again, until `cx protection forget`. They gain nothing by it that writing the folder does not give them.)
+It holds no key; an engine that does not know the word leaves it in the line - also where that engine writes the
+repository back in clear: the folder then stays locked for this engine, until `cx protection forget`. From then
+on the folder IS that repository on this machine, whatever its clear files say later:
 
 - Where the folder no longer says so - its key file is gone, the block is out of its `_cmr.yaml`, the line
   `artifact:` names another UID, the file is not there or cannot be read; sealed-only: also the word `sealed_only`
   gone, or the sealed list - the repository **stays locked**: nothing of it is read, by a holder either, and a
-  write into it is refused (nothing lands in clear). A command line that would open its key says so, with what
-  is gone; `cx protection status <repository>` says `STAYS LOCKED` and how it is put right; an index run that
-  names the repository does not index it again, leaves its records as they are, and says so.
+  write into it is refused (nothing lands in clear). It is locked under the UIDs that the HOME knows the folder
+  by: a line `artifact:` that names the UID of another repository of the home hides nothing of that
+  repository. A command line that would open its key says so, with what is gone; `cx protection status
+  <repository>` says `STAYS LOCKED` and how it is put right; an index run that names the repository does not
+  index it again, leaves its records as they are, and says so. (`cx --reindex` reads the folder: the records
+  that the index holds of it stand, and a folder that is NEW there comes into the index by its clear part -
+  hidden like the rest. Where the folder's `_cmr.yaml` itself cannot be read, no run reads anything of the
+  folder: section 2.) A line `subdir:` in its `_cmr.yaml` locks it too: a protected repository keeps its content
+  in its own folder, and `cx protection protect` refuses a repository that names a subfolder for it - the metas
+  of its artifacts would stay in clear there.
 - For a call that cannot open the repository, the records that the index holds of its folders stand (section 2).
 - `cx repo duplicates` offers nothing that writes into a folder that stays locked, or takes something out of it.
 
@@ -519,11 +547,11 @@ change before the release.
 - One UID in two folders. A UID is in clear, so somebody who writes ANOTHER repository of the home, and holds no
   key, can put a folder there that carries the UID of an artifact of a protected repository. The index keeps one
   folder per UID - the one of the repository that comes first in the home's list - and leaves the other out.
-  (What follows is said of an artifact that lies in its folder, with a clear part that names its own UID.
-  Where somebody removed the folder there is no pair: the folder elsewhere is the artifact under the UID then.
-  Where a hand changed that line in place, a call that cannot open the sealed whole no longer takes the folder
-  for the artifact, and the pair and the refusals below do not come about for it. That limit is said above,
-  with the keys that a program hands.)
+  (What follows is said of an artifact that lies in its folder. Where somebody removed the folder there is no
+  pair: the folder elsewhere is the artifact under the UID then. Where a hand changed the line `artifact:` of
+  its clear part in place, the record stands on a machine that remembers the repository (section 2), and the
+  pair comes about as for a line that nobody changed; what is left of that is said there - the keys that a
+  program hands, a category without an index, a machine that remembers nothing.)
   - Where the index keeps the protected repository's own artifact, nothing changes: the planted folder is the one
     left out and answers for nothing, as a folder left out never did; the setting `duplicate_uids` says the rest.
     (A holder who deletes the artifact deletes it, as always; the index then takes the folder left out under the
@@ -613,6 +641,14 @@ change before the release.
   (the other repository's own artifact is not moved to the trash for a copy). Until such a folder is put right, an
   artifact whose UID a copy in an earlier folder of the list carries is not found; one index run after the cure
   finds it again.
+- Capitals. The sealed list of a sealed-only repository names a place as its writer spelled it, and tells
+  capitals apart; a disk of Windows, and the usual disk of macOS, does not. The engine's own commands take the
+  folder of an artifact as the disk spells it, so the two agree. A program that hands the engine a folder or a
+  file name in other capitals than the disk's writes a line of its own: what it wrote so is read under that
+  spelling alone, a reader that goes by the disk's spelling is refused, and `status --open` counts both places
+  (`gone`, and `not_listed` or `other_bytes`). A holder's delete follows the folder: on Windows its lines leave
+  the list however the folder was spelled; elsewhere a delete spelled in other capitals leaves them, counted as
+  `gone`.
 - Not there yet: a new repository key with everything sealed again in one command; writing into a protected
   repository through a server's API.
 

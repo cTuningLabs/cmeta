@@ -974,6 +974,89 @@ class Category(InitCategory):
                                     f'names one of them'}
 
     ###############################################################################################
+    def _written_beside_a_locked_folder(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str,  # What the caller named.
+        artifacts: list,  # What it met (as find returns them).
+        what: str,  # What was about to be done ("updating an artifact", ...).
+    ):
+        """
+            The error when a name with no repository in front - a UID, an alias, a pattern - is about to be WRITTEN
+            in a category that keeps no index, while a protected repository of this home that STAYS LOCKED on this
+            machine (cmeta/protected.py: stays_locked_at - its folder no longer says what the machine remembers of
+            it, and nothing of it is read) holds a folder of the category; else None.
+
+            In a category with an index the record of an artifact of such a repository STANDS, and its UID is given
+            to no other folder. A category without one keeps no record: its scan passes the locked folder over, and
+            what the name met lies in ANOTHER repository - where somebody who writes that repository, and holds no
+            key, makes a folder under any name. What is written there is not sealed. (A `load` or a `find` by such
+            a name is answered that folder: the page says so. A protected repository that is as the machine
+            remembers it is asked nothing here: its folders are there for the scan, and one name that meets an
+            artifact inside it and one outside is not written through.)
+
+            Args:
+                ctx (dict): cMeta context.
+                arg1 (str): What the caller named.
+                artifacts (list): The artifacts found.
+                what (str): What was about to be done.
+
+            Returns:
+                dict or None: A cMeta error dictionary, or None when the write may go on.
+        """
+
+        if not arg1 or not isinstance(arg1, str) or len(artifacts) == 0:
+            return None
+
+        from . import protected as _pr
+
+        # (a home with no protected repository has no row, and is asked nothing more)
+        locked = [row['root'] for row in _pr.rows() if _pr.stays_locked_at(row['root'])]
+
+        if not locked:
+            return None
+
+        r = utils.names.parse_cmeta_obj(arg1, key="artifact", fail_on_error = False)
+        if r['return'] >0:
+            return None
+
+        parts = r['obj_parts']
+
+        if parts.get('artifact_repo_alias') or parts.get('artifact_repo_uid'):
+            return None
+
+        category_alias = str((ctx['category_artifact'].get('cmeta_ref_parts') or {}).get('artifact_alias') or '')
+
+        if not category_alias:
+            return None
+
+        # (the folder of a repository's content is the repository's folder, or the `subdir` of its descriptor: as
+        # the index of the repositories holds it)
+        repos = self.cm.repos
+        same = lambda a, b: os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+        r = repos.find_in_index('repo', self.cm.cfg['category_repo_uid'], None, None, scope = False)
+        known = r.get('artifacts') or [] if r['return'] == 0 else []
+
+        holds = [root for root in locked
+                 if any(os.path.isdir(os.path.join(folder, category_alias))
+                        for folder in [root] + [str(a.get('full_path')) for a in known if a.get('full_path') and same(str(a.get('path') or ''), root)])]
+
+        if not holds:
+            return None
+
+        paths = ', '.join(repos.name_said(a.get('path', '')) for a in artifacts[:3]) + \
+                (' and %d more' % (len(artifacts) - 3) if len(artifacts) > 3 else '')
+
+        return {'return':1, 'error':f'{what} refused: the category "{category_alias}" keeps no index, and a protected repository of '
+                                    f'this home that stays locked on this machine ({repos.name_said(holds[0])}) holds a folder of '
+                                    f'it. "{arg1}" may name an artifact of that repository - where there is no index, no record '
+                                    f'stands for one, and nothing of a folder that stays locked is read - and what it met lies '
+                                    f'elsewhere ({paths}): what is written there is not sealed. Nothing is written. A name with '
+                                    f'its repository in front ("<repository>:{arg1}") names what is meant; cx protection status '
+                                    f'"{holds[0]}" says how the locked folder is put right'}
+
+    ###############################################################################################
     def _uid_of_a_protected_artifact(
         self,
         ctx: dict,  # cMeta context.
@@ -1282,6 +1365,12 @@ class Category(InitCategory):
 
         category_cmeta = ctx['category_artifact']['cmeta']
         no_index = category_cmeta.get('no_index', False)
+
+        # A write that names no repository, in a category that keeps no index, while a protected repository that
+        # holds a folder of the category stays locked on this machine: nothing is written
+        if no_index:
+            r = self._written_beside_a_locked_folder(ctx, arg1, artifacts, 'updating an artifact')
+            if r: return r
 
         ignore_root_keys = ['artifact']
         if not update_category:

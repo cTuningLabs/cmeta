@@ -3678,6 +3678,44 @@ class Repos:
                     pass
 
 
+    def _stays_as_remembered(
+        self,
+        path,  # A registered folder that cannot be read as a repository at this moment.
+        local_meta,  # Its line of repos.json.
+        live_repo_records,  # The records of the index of the repositories as it is now (by UID).
+    ):
+        """
+            The descriptor of the repository in `path` as the index of the repositories holds it - for a folder
+            that the home's list keeps as a PROTECTED repository of this machine (cmeta/protected.py: kept_in_line)
+            and that is there, while its descriptor cannot be read as one. Such a folder IS that repository here
+            whatever its files say by now, and a run of the index carries its record over (`_index`).
+
+            None where the line keeps nothing of one - every folder of a home that has no protected repository:
+            nothing more is asked -; where the folder itself is not there (a repository out of reach, as every
+            other one); and where the index holds no record of that repository at that folder (nothing to carry:
+            an index that is built where none was).
+        """
+        from . import protected as _pr
+
+        uid = _pr.kept_in_line(local_meta)
+
+        if not uid or not os.path.isdir(path):
+            return None
+
+        import copy
+
+        for record in live_repo_records.values():
+            if not isinstance(record, dict) or not isinstance(record.get('_cmr'), dict):
+                continue
+
+            if str((record.get('cmeta_ref_parts') or {}).get('artifact_uid') or '').lower() != uid or \
+               not self._same_path(record.get('path') or '', path):
+                continue
+
+            return copy.deepcopy(record['_cmr'])
+
+        return None
+
     def _settle_names(
         self,
         paths_to_repos,  # path -> the entry of repos.json of every repository this run reaches, in the order of repos.json.
@@ -3999,11 +4037,25 @@ class Repos:
         repos_to_write = {}           # what repos.json lists after it: those, and - in their places - the registered
                                       # repositories that cannot be reached now
         unreachable = {}              # path -> why
+        kept_out_of_reach = {}        # path -> why, for those of them that stay in the index as they were: a protected
+                                      # repository that this machine remembers, in a folder that is there (see below)
         newly_unreachable = []        # those of them that were reachable at the run before
         back = []                     # paths that could not be reached at an earlier run and can now
         original_paths_to_repos = r['data']
 
         to_update = False
+
+        # (the index of the repositories as it is now: what it holds of a folder that is left out from this run on
+        # leaves with this run, as the records of a repository out of reach do; the labels it held are compared
+        # below; and the record of a protected repository that this machine remembers is carried over from it while
+        # its descriptor cannot be read - see `kept_out_of_reach`)
+        live_repo_records = {}
+
+        live_index_repo_file = os.path.join(str(self.index_path), 'repo' + self.index_extension)
+        if os.path.isfile(live_index_repo_file):
+            r = utils.files.safe_read_file(live_index_repo_file, fail_on_error=False, logger=self.logger)
+            if r['return']==0 and isinstance(r.get('data'), dict):
+                live_repo_records = r['data'].get(self.KEY_INDEX_UIDS) or {}
 
         for path in original_paths_to_repos:
             local_meta = original_paths_to_repos[path]
@@ -4067,7 +4119,13 @@ class Repos:
                     repo_meta = r['data']
 
                     if len(extra_meta)>0:
-                        repo_meta.update(extra_meta)
+                        # (what the list keeps of a protected repository that this machine opened in the folder -
+                        # protected.KEPT, a word of the list's own that has the name of the descriptor's block -
+                        # is this machine's word about the folder, like the name it was registered with: it does
+                        # not take the place of the block in the descriptor as the index holds it)
+                        from . import protected as _pr_kept
+
+                        repo_meta.update({k: v for k, v in extra_meta.items() if k != _pr_kept.KEPT})
 
                     # (the name the folder was registered with is this machine's word about it, kept with the
                     # registration: no part of the descriptor as the index holds it - see _settle_names)
@@ -4097,6 +4155,38 @@ class Repos:
                 else:
                     why_not = 'its ' + self.cfg['repo_meta_desc'] + ' cannot be read' + (f" ({r.get('error')})" if r.get('error') else '')
 
+            # A PROTECTED repository that this machine remembers in this folder (the home's list keeps it:
+            # protected.kept_in_line) IS that repository here whatever its folder says by now - also where its
+            # descriptor is away, is no descriptor, or names nothing. While the folder is there, the repository
+            # STAYS IN THE INDEX AS IT WAS: its record of the index of the repositories is carried over, at its
+            # place in the order of repos.json; nothing of its folder is read by this run; and every record of
+            # its artifacts stands (`stands` below). Its records left with the run until here: a descriptor that
+            # was away for ONE run of another repository took them all out of the index, a folder elsewhere
+            # took their UIDs, and the descriptor was put back. Not for a repository that this run is to
+            # remove; a folder that is not there at all is a repository out of reach, as every other one
+            stays = None
+
+            if not any(self._same_path(path, p) for p in delete_repo_paths):
+                stays = self._stays_as_remembered(path, local_meta, live_repo_records)
+
+            if stays is not None:
+                repos_meta[path] = stays
+
+                paths_to_repos[path] = {}
+                if len(extra_meta)>0:
+                    paths_to_repos[path]['meta'] = extra_meta
+                if 'keep_repo_meta' in local_meta:
+                    paths_to_repos[path]['keep_repo_meta'] = local_meta['keep_repo_meta']
+                repos_to_write[path] = paths_to_repos[path]
+
+                if local_meta.get(self.KEY_REPO_UNREACHABLE):
+                    to_update = True
+
+                kept_out_of_reach[path] = why_not
+                content_out.add(path)
+
+                continue
+
             # A registered repository that cannot be reached - a detached drive, a share that is down, a
             # descriptor that is being edited - stays registered (it was dropped from repos.json without a
             # word, and had to be plugged again) and is left out of this index
@@ -4118,16 +4208,6 @@ class Repos:
             paths_to_repos[path].setdefault('meta', {})[KEY_REPO_REGISTERED] = name
             to_update = True
 
-        # (the index of the repositories as it is now: what it holds of a folder that is left out from this run on
-        # leaves with this run, as the records of a repository out of reach do; the labels it held are compared below)
-        live_repo_records = {}
-
-        live_index_repo_file = os.path.join(str(self.index_path), 'repo' + self.index_extension)
-        if os.path.isfile(live_index_repo_file):
-            r = utils.files.safe_read_file(live_index_repo_file, fail_on_error=False, logger=self.logger)
-            if r['return']==0 and isinstance(r.get('data'), dict):
-                live_repo_records = r['data'].get(self.KEY_INDEX_UIDS) or {}
-
         for d in names['left_out']:
             del paths_to_repos[d['path']]
             del repos_meta[d['path']]
@@ -4147,6 +4227,12 @@ class Repos:
         for path in unreachable:
             message = (f'repository "{path}" cannot be reached ({unreachable[path]}): it stays registered and is left out of the index - '
                        f'"cx repo reindex {path}" or "cx --reindex" brings it back when it is there again, "cx repo unplug {path}" forgets it')
+            utils.common.console_line(message, 'warning', logger=self.logger, con=con)
+
+        for path in kept_out_of_reach:
+            message = (f'repository "{path}" cannot be read as a repository ({kept_out_of_reach[path]}): this machine remembers a protected '
+                       f'repository in this folder - it stays in the index as it was, with every record, and nothing of the folder is read '
+                       f'by this run (cx protection status "{path}" says how it is put right; "cx repo unplug {path}" forgets it)')
             utils.common.console_line(message, 'warning', logger=self.logger, con=con)
 
         if len(back) > 0 and not clean:
@@ -4193,7 +4279,7 @@ class Repos:
             # The folder of its content (the `subdir` of its descriptor) is a folder of the repository: one that
             # leaves it - by its name ("..", a full path elsewhere) or through a link - would make another place
             # the content of this repository. Nothing of it is indexed then; the repository stays listed
-            if full_path != path and not utils.files.stays_in_repo(walls[path], full_path):
+            if full_path != path and path not in kept_out_of_reach and not utils.files.stays_in_repo(walls[path], full_path):
                 content_out.add(path)
                 links_out.setdefault(path, []).append(self._link_left_out(full_path, LINK_SUBDIR))
 
@@ -4788,15 +4874,32 @@ class Repos:
 
         stands_asked = {}
 
+        # (the repositories whose records can stand at all: the protected ones that this machine remembers - the
+        # home's list keeps them - and those of them that this run carried over, `kept_out_of_reach`; by UID. Asked
+        # of a record before anything is asked of its folder: a home has many repositories and few of these)
+        remembered = {}
+
+        def of_a_remembered_repository(record):
+            if 'uids' not in remembered:
+                remembered['carried'] = set(str(uid).lower() for uid, entry in index_repos[self.KEY_INDEX_UIDS].items()
+                                            if entry['path'] in kept_out_of_reach)
+                remembered['uids'] = remembered['carried'] | set(str(uid).lower() for uid, entry in index_repos[self.KEY_INDEX_UIDS].items()
+                                                                 if _pr_stands.kept_at(entry['path']) is not None)
+
+            return str(record.get('cmeta_ref_parts', {}).get('repo_uid', '')).lower() in remembered['uids']
+
         def stands(record):
             path = record.get('path', '')
 
-            if not path or not _pr_stands.rows() or repo_rank(record) >= len(repo_uids_to_use):
+            if not path or not _pr_stands.rows() or repo_rank(record) >= len(repo_uids_to_use) or not of_a_remembered_repository(record):
                 return False
 
             if path not in stands_asked:
-                # (while a folder lies at its path: a place where nothing lies is empty for every call)
-                stands_asked[path] = os.path.isdir(path) and _pr_stands.cannot_open_at(path)
+                # (while a folder lies at its path: a place where nothing lies is empty for every call. A record of
+                # a repository that this run CARRIED OVER stands for every run, a holder's too: nothing of that
+                # folder is read by the run, so nothing that it read could take the record's place)
+                stands_asked[path] = os.path.isdir(path) and (
+                    str(record.get('cmeta_ref_parts', {}).get('repo_uid', '')).lower() in remembered['carried'] or _pr_stands.cannot_open_at(path))
 
             return stands_asked[path]
 
@@ -4816,7 +4919,7 @@ class Repos:
         carried = {}
 
         if clean and os.path.isdir(str(self.index_path)) and not self._same_path(index_path, str(self.index_path)) and \
-           any(_pr_stands.cannot_open_at(row['root']) for row in _pr_stands.rows() if row.get('kept') or row.get('gone')):
+           (kept_out_of_reach or any(_pr_stands.cannot_open_at(row['root']) for row in _pr_stands.rows() if row.get('kept') or row.get('gone'))):
             for category_mix in categories:
                 category = category_mix['category']
 
@@ -4939,6 +5042,25 @@ class Repos:
                             left_out[uid] = [clear_only(record) if leaving(record) and stands(record) else record
                                              for record in left_out[uid] if (not leaving(record) or stands(record)) and repo_rank(record) < len(repo_uids_to_use)]
 
+                        # (a record that does NOT leave - of a repository that this run does not index again -
+                        # stands as well where this run cannot open its repository: a run READS the other
+                        # repositories too, for a category that a touched one brought or changed, and what it
+                        # reads in such a folder is the word of whoever wrote its clear files
+                        # - asked only where this run READ a folder of such a repository in this category)
+                        if _pr_stands.rows():
+                            read_here = list(category_index.get(self.KEY_INDEX_UIDS, {}).values()) + \
+                                        [record for records in category_index.get(self.KEY_INDEX_LEFT_OUT, {}).values() for record in records]
+
+                            if any(not leaving(record) and of_a_remembered_repository(record) for record in read_here):
+                                for uid, record in uids.items():
+                                    if not leaving(record) and stands(record):
+                                        standing[os.path.normcase(os.path.normpath(record.get('path', '')))] = uid
+
+                                for uid, records in left_out.items():
+                                    for record in records:
+                                        if not leaving(record) and stands(record):
+                                            standing[os.path.normcase(os.path.normpath(record.get('path', '')))] = uid
+
                         # The aliases of the records that left; an alias shared by records of two repositories
                         # keeps the one that stays (a dict lookup: the list of every UID made this quadratic)
                         for lowercase_alias in list(lowercase_aliases.keys()):
@@ -4977,12 +5099,23 @@ class Repos:
                                     stood.append({'category': category, 'path': new['path'], 'uid': standing[os.path.normcase(os.path.normpath(new['path']))]})
                                     continue
 
+                                if old is not None and not self._same_path(old.get('path', ''), new['path']) and \
+                                   standing.get(os.path.normcase(os.path.normpath(old.get('path', '')))) == uid and repo_rank(old) == repo_rank(new):
+                                    # (the record of this UID STANDS, and the scan read the UID in ANOTHER folder of
+                                    # the same repository. A run that cannot open the repository reads its clear
+                                    # files, the word of whoever wrote them: the record goes to no such folder -
+                                    # it is left out, and said, as the second folder of a UID always is)
+                                    leave_out(left_out, uid, new)
+                                    lost.add(uid)
+                                    continue
+
                                 if old is not None and not self._same_path(old.get('path', ''), new['path']):
                                     old_rank = repo_rank(old)
                                     new_rank = repo_rank(new)
 
-                                    # (the folder of the other record is read only for a UID met at two places)
-                                    if old_rank != new_rank and old_rank < len(repo_uids_to_use) and self._carries(old, uid, wall_of_record):
+                                    # (the folder of the other record is read only for a UID met at two places; a
+                                    # record that stands carries its UID whatever its folder says)
+                                    if old_rank != new_rank and old_rank < len(repo_uids_to_use) and (stands(old) or self._carries(old, uid, wall_of_record)):
                                         if old_rank < new_rank:
                                             leave_out(left_out, uid, new)
                                             lost.add(uid)
@@ -5034,7 +5167,7 @@ class Repos:
                             if met and uid in left_out:
                                 left_out[uid] = [record for record in left_out[uid]
                                                  if not self._same_path(record.get('path', ''), uids[uid]['path']) and
-                                                    self._carries(record, uid, wall_of_record)]
+                                                    (stands(record) or self._carries(record, uid, wall_of_record))]
 
                                 for record in left_out[uid]:
                                     duplicates.append(self._duplicate_record(category, uids[uid], record))

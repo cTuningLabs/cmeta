@@ -96,7 +96,7 @@ All notable changes to cMeta are documented here, newest first.
   folder), and what somebody kept of the artifact and puts back is read by nobody; the delete of a whole repository
   takes its list with it. A folder that goes without the
   engine tells the list nothing; an artifact that is then moved, copied or written to that name, or sealed there,
-  takes the folder: every line that the list still held under it, and that the artifact does not bring, goes. What is no plain file under the list's name (a
+  takes the folder: what the list still held under it, and does not lie there as the list names it, goes. What is no plain file under the list's name (a
   pipe, a link that leads to one or round in a circle) is not read and not waited for, on every system. Where the sealed meta of an artifact of a protected repository does not open for a call,
   which artifact its folder holds is read from the clear part of the meta: a key that opens nothing makes no folder
   count as gone. The control word `protection_keys` is a program's: a command line that spells it is refused, before
@@ -113,8 +113,18 @@ All notable changes to cMeta are documented here, newest first.
   written there in clear, the commands say why, and `cx protection status` says how it is put right. For a call
   that cannot open the repository, the records that the index holds of its folders stand while a folder lies at
   their path: an index run (`cx --reindex` too) and a category's `reindex`, `index`, `add`, `copy` and `move` take
-  no such record away, index its folder under no other UID, and give its UID to no folder elsewhere. On a machine
-  whose keys open by themselves, the index run of a plug, of a first pull, of `cx repo reindex <folder>
+  no such record away, index its folder under no other UID, and give its UID to no other folder - elsewhere, or in
+  the repository itself -, also where a run only reads the repository for a category that another one changed. A
+  remembered repository whose `_cmr.yaml` cannot be read stays in the index as it was while its folder is there. A
+  folder that stays locked is locked under the UIDs that the home knows it by (a line `artifact:` with the UID of
+  another repository hides nothing of that one). In a category that keeps no index, where no record can stand, an
+  `update` that names no repository is refused while a protected repository that holds a folder of the category
+  stays locked. `cx protection status` takes the folder of a repository of the home too - the warnings of a folder
+  that stays locked name it so - and says what a remembered folder is also where its `_cmr.yaml` is not there.
+  `cx protection protect` refuses a repository that keeps its content in a subfolder (`subdir` in `_cmr.yaml`): the
+  metas of its artifacts stayed in clear there; a protected repository that the machine remembers stays locked while
+  its `_cmr.yaml` names one. On a machine
+  whose keys open by themselves, the index run of a plug, of a first pull, of an unzip, of `cx repo reindex <folder>
   --take_identity` and of an index that the engine builds by itself is made again with the keys, and says what
   it left out. A home without a protected repository asks none of this.
 - **The engine's server says when its sign-ins will not outlive a restart, and a sign-in can be prolonged by use.**

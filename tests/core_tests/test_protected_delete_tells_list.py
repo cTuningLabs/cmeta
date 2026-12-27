@@ -933,13 +933,17 @@ def test_the_delete_of_the_folder_that_the_repository_is_takes_no_turn_and_write
         # (the folder of the repository itself is in the repository, as the engine's own row_of has it)
         m.setattr(pr, 'row_of', lambda path: row if (pr._norm(str(path)) + os.sep).startswith(row['cmp']) else None)
         m.setattr(pr, '_write_list', lambda *a, **k: (_ for _ in ()).throw(AssertionError('a list was written')))
-        for spelling in (str(root) + os.sep, str(root)):
+        spellings = [str(root) + os.sep, str(root)]
+        if os.path.normcase('A') == 'a':
+            # (where capitals do not count for the system, the folder in other capitals is the same folder)
+            spellings.insert(0, str(root.parent / root.name.upper()))
+        for spelling in spellings:
             with pr.delete_turn(spelling) as why:
                 seen.append(sorted(n for n in os.listdir(str(root)) if n.endswith('.lock')))
                 if why is None and spelling == str(root):
                     shutil.rmtree(str(root))
             assert why is None and turns == [] and seen[-1] == [], (spelling, why, turns, seen)
-    assert len(seen) == 2 and not root.exists(), seen
+    assert len(seen) == len(spellings) and not root.exists(), seen
 
     # the folder of an artifact in a repository, for the comparison: the turn is taken
     root2, key2, row2 = made(tmp_path / 'second')
@@ -1071,3 +1075,25 @@ def test_at_the_command_a_sealed_only_repository_that_is_unplugged_is_as_it_was(
     s = whole_repositories['r-unplug']
     assert s['rc'] == 0 and s['its list is the one of before'] and s['the repository is found'] == [], s
     assert pr.LIST_FILE in s['left in its folder'] and pr.LIST_LOCK not in s['left in its folder'], s
+
+
+@pytest.mark.skipif(os.path.normcase('A') != 'a', reason = 'this system tells capitals apart: a folder in other capitals is another folder')
+@pytest.mark.parametrize('spelled', ['P2', 'DEMO.PERSON/P2'], ids = ['in its own name', 'in the name of its category too'])
+def test_a_delete_whose_caller_spells_the_folder_in_other_capitals_tells_the_list_too(tmp_path, monkeypatch, spelled):
+    """Where capitals do not count for the system, a folder that a caller spells in other capitals than the list
+    does is the same folder: its delete takes the turn, the lines of the artifact leave the list - of its files and
+    of its meta -, every other line is as it was, nothing is under way, and status counts nothing (no place is
+    `gone`)."""
+    root, key, row = one(tmp_path, monkeypatch)
+    p2 = root / PERSONS / 'p2'
+    before = from_file(row, key)
+    had = under(before, PERSONS + '/p2')
+    assert len(had[0]) == 2 and had[1] == [P2] and had[2] == [], had
+    as_spelled = root.joinpath(*(([PERSONS] if '/' not in spelled else []) + spelled.split('/')))
+    why = delete(as_spelled)
+    after = from_file(row, key)
+    others = lambda L: ({p: h for p, h in L['files'].items() if not p.startswith(PERSONS + '/p2/')}, {u: a for u, a in L['artifacts'].items() if u != P2})
+    rec = {'the delete said': why, 'the folder is there': p2.exists(), 'the list holds, after': under(after, PERSONS + '/p2'),
+           'every other line is as it was': others(after) == others(before), 'under way': bool(after.get('was')), 'counted': counted(root, key)}
+    assert rec == {'the delete said': None, 'the folder is there': False, 'the list holds, after': ([], [], []),
+                   'every other line is as it was': True, 'under way': False, 'counted': {}}, rec

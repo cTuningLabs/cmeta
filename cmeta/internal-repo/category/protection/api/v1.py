@@ -1445,13 +1445,29 @@ class Category(InitCategory):
 
     _MARK = '# protected: written by "cx protection protect" and "cx protection readers" - not by hand'
 
-    def _repository(self, name):
-        """(the root of a repository named by alias, UID or alias,UID; None) or (None, the error). Its name is found
-        with the lock set aside: a locked repository is hidden from every reading, never from its own commands."""
+    def _repository(self, name, locked_too = False):
+        """(the root of a repository named by alias, UID or alias,UID - or by its FOLDER: an absolute path that the
+        list of the repositories of this cMeta home names, as the warnings of a folder that stays locked write it;
+        None) or (None, the error). Its name is found with the lock set aside: a locked repository is hidden from
+        every reading, never from its own commands. `locked_too`: a folder of which the home's list keeps that
+        this machine opened a protected repository there is answered also where its _cmr.yaml is not there
+        (status: it says what the folder is, and how it is put right)."""
         from cmeta import protected as pr
         if not name:
             return None, _err('which repository? cx protection <command> <repository>')
         pr.home_of(self.cm)
+        remembered = lambda folder: bool(locked_too) and pr.kept_at(folder) is not None
+        if hasattr(pr, 'folder_in_list') and os.path.isabs(str(name)) and os.path.isdir(str(name)):
+            root = pr.folder_in_list(str(name), pr.list_of(self.cm))
+            if root is None:
+                return None, _err('the list of the repositories of this cMeta home could not be read at this moment: '
+                                  'again in a moment')
+            if not root:
+                return None, _err('the folder %s is no repository of this cMeta home (cx repo list says its '
+                                  'repositories)' % name)
+            if not os.path.isfile(os.path.join(root, '_cmr.yaml')) and not remembered(root):
+                return None, _err('the repository in %s has no _cmr.yaml' % root)
+            return root, None
         pr.suspend(True)
         try:
             r = self.cm.access({'category': 'repo', 'command': 'find', 'arg1': name, 'con': False})
@@ -1462,7 +1478,7 @@ class Category(InitCategory):
             # folder that is not as the home registered it, or whose record stands as it was: its own commands
             # find it by the list, and say what the folder is)
             listed = pr.folders_registered_as(name, pr.list_of(self.cm))
-            if len(listed) == 1 and os.path.isfile(os.path.join(listed[0], '_cmr.yaml')):
+            if len(listed) == 1 and (os.path.isfile(os.path.join(listed[0], '_cmr.yaml')) or remembered(listed[0])):
                 return listed[0], None
         if r['return'] > 0:
             return None, r
@@ -1470,7 +1486,7 @@ class Category(InitCategory):
         if len(found) != 1:
             return None, _err('"%s" names %d repositories here: name one by alias,UID' % (name, len(found)))
         root = str(found[0].get('path') or '')
-        if not os.path.isfile(os.path.join(root, '_cmr.yaml')):
+        if not os.path.isfile(os.path.join(root, '_cmr.yaml')) and not remembered(root):
             return None, _err('the repository %s has no _cmr.yaml at %s' % (name, root))
         return root, None
 
@@ -1545,7 +1561,10 @@ class Category(InitCategory):
         if not pr._machine_pin(self.cm, row, key):
             key = None
             return None, None, _err('the key of this repository is not the one this machine kept when it first opened it: nothing done')
-        pr.remember_opened(self.cm, row, key)           # (kept in the home's list: the folder is this repository here from now on)
+        # (kept in the home's list: the folder is this repository here from now on. A server that was not restarted
+        # after the engine was upgraded runs this file on its older core, which keeps no such word)
+        if hasattr(pr, 'remember_opened'):
+            pr.remember_opened(self.cm, row, key)
         if sealed_for is not None:
             sealed_for.extend(inside)
         return key, row, None
@@ -1645,7 +1664,8 @@ class Category(InitCategory):
                  'block': 'cx protection protect <repository> puts the block back (it opens the key first)',
                  'uid': 'put the line "artifact:" back as it was',
                  'word': 'cx protection protect <repository> puts the word back (it opens the key first)',
-                 'list': 'cx protection protect <repository> says what it needs (--take_clear makes the list anew from what the folder holds: look first)'}
+                 'list': 'cx protection protect <repository> says what it needs (--take_clear makes the list anew from what the folder holds: look first)',
+                 'subdir': 'take the line "subdir:" out of its _cmr.yaml'}
 
     def _reindex(self, root, con, opened = False):
         """The repository indexed again: after a protect the index keeps the clear part of each meta alone, after an
@@ -1763,6 +1783,12 @@ class Category(InitCategory):
             return e
         key_file = os.path.join(root, pr.KEY_FILE)
         row = pr._row_at(root)
+        if (row or {}).get('subdir'):
+            # (the metas of the artifacts are found in the repository's own folder: those of a content folder
+            # would stay whole in clear beside the sealed files)
+            return _err('this repository keeps its content in a subfolder (the line "subdir: %s" of its _cmr.yaml): cx '
+                        'protection protect does not seal such a repository - the metas of its artifacts would stay in '
+                        'clear. Nothing is done' % _words(row['subdir']))
         block = (row or {}).get('block') or {}
         first = not os.path.isfile(key_file)
         anew = first                                    # what the sealing may take as the repository's own, with no list
@@ -2161,7 +2187,10 @@ class Category(InitCategory):
                                'is not made.' if ex.listed is None and pr.strict(went_by) else '',
                                arg1))
             except OSError as ex:
-                # (before a file was sealed: the look that the sealing takes first)
+                # (before a file was sealed: the writer's turn, which another writer kept for longer than the engine
+                # waits - said in the turn's own words; or the look that the sealing takes first)
+                if isinstance(ex, TimeoutError):
+                    return _err('%s (nothing is sealed by this command)' % ex)
                 return _err('a file of the repository could not be read at this moment (%s: %s): nothing is sealed by '
                             'this command' % (type(ex).__name__, ex))
             try:
@@ -2244,7 +2273,7 @@ class Category(InitCategory):
         """
         from cmeta import protected as pr
         con = _control(ctx).get('con', False)
-        root, e = self._repository(arg1)
+        root, e = self._repository(arg1, locked_too = True)
         if e:
             return e
         row = pr._row_at(root)
@@ -2303,6 +2332,8 @@ class Category(InitCategory):
                 out['status']['not_as_registered'] = True
             elif not pr.UID.match(row['uid']) and (protected or 'readers' in out):
                 out['status']['no_uid'] = True                      # a protected repository whose line names no UID
+            if row is not None and row.get('subdir') and (protected or 'readers' in out):
+                out['status']['content_in_subfolder'] = True        # (the metas of its artifacts are not sealed by protect)
             if row is not None and not pr.strict(row) and os.path.isfile(os.path.join(root, pr.LIST_FILE)):
                 # a file of the sealed list's name in a repository that _cmr.yaml does not call sealed-only
                 listed = pr.sealed_list(row, key) if key else None
@@ -2359,16 +2390,23 @@ class Category(InitCategory):
             if out['status'].get('readers_changed'):
                 self._said_other_readers(root, sealed, True, arg1, described = out.get('readers'))
             if out['status'].get('stays_locked'):
-                print('cMeta warning: the repository stays locked on this machine - %s. To put it right: %s. Or, where '
-                      'the folder was made a plain repository on purpose (written back in clear on another machine, for '
-                      'one): cx protection forget %s, from a shell - this machine then takes the folder for what its '
-                      'files say' % (pr.gone_said(here).replace(' - cx protection status "%s" says how' % root, ''),
-                                     self._WAY_BACK.get(here['gone']) or 'look at what the folder holds', arg1))
+                print('cMeta warning: the repository stays locked on this machine - %s. To put it right: %s. Or, %s'
+                      % (pr.gone_said(here).replace(' - cx protection status "%s" says how' % here['root'], ''),
+                         self._WAY_BACK.get(here['gone']) or 'look at what the folder holds',
+                         'where the folder was made a plain repository on purpose (written back in clear on another '
+                         'machine, for one): cx protection forget %s, from a shell - this machine then takes the folder '
+                         'for what its files say' % arg1 if os.path.isfile(os.path.join(root, '_cmr.yaml')) else
+                         'where the folder is no repository of this home any more: cx repo unplug "%s" - its records '
+                         'leave the index, and this machine keeps nothing more of the folder' % root))
             elif out['status'].get('kept_as_protected'):
                 print('cMeta info:   (kept as protected: this machine opened the repository in this folder, and the list '
                       'of the repositories of this cMeta home keeps that: the folder stays this repository here, and '
                       'locked, whatever its clear files say later - until a holder writes it back, or "cx protection '
                       'forget" from a shell)')
+            if out['status'].get('content_in_subfolder'):
+                print('cMeta warning: _cmr.yaml of this folder names a subfolder for the content of the repository (the line '
+                      '"subdir:"), and a protected repository keeps its content in its own folder: cx protection protect '
+                      'seals no meta of an artifact in a subfolder - look at what the artifacts there hold in clear')
             if out['status'].get('key_file_not_read'):
                 print('cMeta warning: a file named %s is in the folder and is no key file as the engine writes one (%s): '
                       'the repository opens for nobody until its key file is put back'
@@ -2740,7 +2778,10 @@ class Category(InitCategory):
                            ' The sealed list of this sealed-only repository still names what was written back as '
                            'sealed.' if (ex.done or ex.found) and pr.strict(row) else '', arg1))
         except OSError as ex:
-            # (before a file was written back: the look that the writing back takes first)
+            # (before a file was written back: the writer's turn, which another writer kept for longer than the
+            # engine waits - said in the turn's own words; or the look that the writing back takes first)
+            if isinstance(ex, TimeoutError):
+                return _err('%s (nothing is written back)' % ex)
             return _err('a file of the repository could not be read at this moment (%s: %s): nothing is written back'
                         % (type(ex).__name__, ex))
         finally:
@@ -2783,6 +2824,10 @@ class Category(InitCategory):
             arg1 (str): The repository.
         """
         from cmeta import protected as pr
+        if not hasattr(pr, 'forget_protected'):
+            # (a server that was not restarted after the engine was upgraded runs this file on its older core)
+            return _err('this process runs the engine of before this command - it was not started again after the engine was '
+                        'upgraded: nothing is forgotten (start it again, or ask from a shell)')
         con = _control(ctx).get('con', False)
         repos = self.cm.repos
         why = repos.managing_refused() if hasattr(repos, 'managing_refused') else None
