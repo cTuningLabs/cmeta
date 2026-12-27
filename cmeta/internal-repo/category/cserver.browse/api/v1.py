@@ -157,6 +157,7 @@ created, then by updated; "-alias": by name from the end (dated names: the lates
 """
 
 import base64
+import copy
 import datetime
 import errno
 import fnmatch
@@ -2674,7 +2675,13 @@ class Category(InitCategory):
         cat_def = {'uid': cat_item['uid'], 'alias': cat_item['alias'], 'repo': cat_item['repo'],
                    'name': str(cat_item['meta'].get('name') or ''), 'desc': str(cat_item['meta'].get('desc') or '')} \
             if cat_item and cat_item['uid'] in shown else None
-        out = {'row': _row(it), 'repo_uid': it['repo_uid'], 'meta': it['meta'], 'desc': desc_out,
+        # The meta that is answered is the caller's own, at every level: `it['meta']` is the dictionary that the
+        # catalogue keeps - for a call that holds the key of a protected repository, the one that the engine keeps
+        # for the sealed meta -, and the label of the artifact is weighed on it. A caller in this process (another
+        # page of the server) that changes what it was answered changes nothing of what is kept. The _desc of the
+        # artifact is answered as a copy for the same reason: `desc_out` is the dictionary that this page keeps of
+        # the file (_desc_cache), and the connections of the next answers are read from it.
+        out = {'row': _row(it), 'repo_uid': it['repo_uid'], 'meta': copy.deepcopy(it['meta']), 'desc': copy.deepcopy(desc_out),
                'desc_file': desc_file, 'connections': links, 'uses': uses, 'ai_uses': ai_uses, 'incoming': incoming,
                'incoming_total': n_in, 'index': _conn_status(),
                'files': bool(files_on) and not SECRET_DIR_RE.search(it['cat']),
@@ -2849,8 +2856,9 @@ class Category(InitCategory):
                               'n': n, 'total': in_scope[cuid]})
                 if show_core:
                     links.append({'s': '__cmeta__', 't': '__cat__' + cuid, 'k': 'core'})
+        seen = {it['uid']: it for it in vis}         # (with the whole meta of what this call opened: a node's name)
         for u in picked:
-            it = by_uid[u]
+            it = seen.get(u) or by_uid[u]
             n = {'id': u, 'kind': 'artifact', 'label': it['alias'], 'cat': it['cat'], 'cat_uid': it['cat_uid'].lower(),
                  'repo': it['repo'], 'deg': ddeg[u]}
             if it['name'] and it['name'] != it['alias']:

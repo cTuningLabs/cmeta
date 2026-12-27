@@ -409,6 +409,100 @@ def test_in_a_category_without_an_index_the_label_in_a_sealed_meta_is_weighed_ag
     assert low['found'] == ['n2', 'n3'] and low['load n1'] != 0 and str(n1) not in low['error'], o
 
 
+OWN_COPY = '''
+import json, sys, time
+from cmeta import CMeta
+from cmeta import protected as pr
+
+category = sys.argv[1]
+cm = CMeta()
+out = {}
+
+
+def meta_of(name, **more):
+    r = cm.access(dict(more, category = category, command = 'find', arg1 = name, con = False))
+    arts = r.get('artifacts') or []
+    return arts[0]['cmeta'] if r.get('return') == 0 and arts else None
+
+
+first = meta_of('n1')
+out['the first answer'] = [first.get('name'), sorted(first.get('tags') or [])]
+# the caller changes what it was answered - in memory, as a page does that prepares a meta for showing
+first['name'] = 'changed in memory'
+first.setdefault('tags', []).append('added-in-memory')
+first['a word of the caller'] = 'in no file'
+again = meta_of('n1')
+out['the second answer is the object of the first'] = again is first
+out['the second answer'] = [again.get('name'), sorted(again.get('tags') or []), 'a word of the caller' in again]
+r = cm.access({'category': category, 'command': 'load', 'arg1': 'n1', 'con': False})
+out['a load'] = [(r.get('cmeta') or {}).get('name'), 'a word of the caller' in (r.get('cmeta') or {})]
+# the label of an artifact is in its sealed meta: the caller takes the word out of the meta that it was answered
+out['below the label, before'] = meta_of('s1', clearance = 'public') is not None
+mine = meta_of('s1')
+out['the label'] = mine.get('sensitivity')
+mine.pop('sensitivity', None)
+out['below the label, after'] = meta_of('s1', clearance = 'public') is not None
+time.sleep(pr.REFRESH + 0.6)                  # (what the engine keeps of its look at the home is looked at again after this long)
+later = meta_of('n1')
+out['a moment later'] = [later.get('name'), 'a word of the caller' in later, meta_of('s1', clearance = 'public') is not None]
+# a call with a clearance that is answered the artifact (n1 carries no label) changes what it was answered the same way
+low = meta_of('n1', clearance = 'public')
+out['with a clearance'] = [low.get('name'), sorted(low.get('tags') or [])]
+low['name'] = 'changed in memory, by a call with a clearance'
+low.setdefault('tags', []).append('added-in-memory')
+low['a word of the caller'] = 'in no file'
+again = meta_of('n1', clearance = 'public')
+out['with a clearance, again'] = [again is low, again.get('name'), sorted(again.get('tags') or []), 'a word of the caller' in again]
+plain = meta_of('n1')
+out['after a call with a clearance'] = [plain.get('name'), sorted(plain.get('tags') or []), 'a word of the caller' in plain]
+print('OWN ' + json.dumps(out))
+'''
+
+
+@KINDS
+@pytest.mark.parametrize('category', ['demo.person', 'demo.note'], ids = ['with an index', 'without an index'])
+def test_what_a_lookup_answers_a_holder_is_the_callers_own_copy_and_no_change_in_memory_is_answered_again(tmp_path, category, strict):
+    """One process that runs on, as a server is. A caller changes, IN MEMORY, the meta that a `find` answered it -
+    a word, a tag, the label - and writes nothing. The next lookups of the process answer the artifact as its files
+    say it, and a call with a clearance below the label of `s1` is not answered `s1`: with an index, where an
+    answer was always the caller's copy, and without one, where a holder is answered the whole meta that the
+    process keeps for the sealed file. The same for a caller whose call carries a clearance and is answered `n1`."""
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', strict = strict)
+    for name, more in (('r-team:n1', []), ('r-team:s1', ['--meta.sensitivity=confidential'])):
+        rc, said = holder.cx(*([category, 'add', name, '--meta.name=A made-up one ' + name[-2:], '--tags=real'] + more + ['-q']))
+        assert rc == 0, said[-600:]
+
+    o = told(holder, OWN_COPY, 'OWN', category)
+    assert o['the first answer'] == ['A made-up one n1', ['real']], o
+    assert o['the second answer is the object of the first'] is False and o['the second answer'] == ['A made-up one n1', ['real'], False], o
+    assert o['a load'] == ['A made-up one n1', False], o
+    assert o['below the label, before'] is False and o['the label'] == 'confidential' and o['below the label, after'] is False, o
+    assert o['a moment later'] == ['A made-up one n1', False, False], o
+    assert o['with a clearance'] == ['A made-up one n1', ['real']], o
+    assert o['with a clearance, again'] == [False, 'A made-up one n1', ['real'], False], o
+    assert o['after a call with a clearance'] == ['A made-up one n1', ['real'], False], o
+
+
+def test_a_copy_of_a_holders_folder_under_another_name_is_not_answered_where_no_index_is_kept(tmp_path):
+    """Somebody who writes the folder of a SEALED-ONLY repository copies the holder's own note `n1` - every file,
+    byte for byte - to the name `n9`: one UID in two folders, and the sealed list vouches for the UID at `n1`
+    alone. A category that keeps no index scans both folders: the copy is answered to nobody, the holder included -
+    by its name, by a pattern, by the UID -, and the note itself is answered as before."""
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', strict = True)
+    team = folders['r-team']
+    rc, said = holder.cx('demo.note', 'add', 'r-team:n1', '--meta.name=A made-up note', '--tags=note', '-q')
+    assert rc == 0, said[-600:]
+    n1, n9 = team / 'demo.note' / 'n1', team / 'demo.note' / 'n9'
+    shutil.copytree(str(n1), str(n9))
+    one = U.uid_of(n1)
+    seen = {}
+    for words in (['find'], ['find', 'n*'], ['find', 'n9'], ['load', 'n9'], ['load', one], ['find', one], ['load', 'n1']):
+        a = U.asked(holder, 'demo.note', *words)
+        seen[' '.join(words).replace(one, '<the UID>')] = [a['rc'] != 0, sorted(os.path.basename(p) for p in a['paths'])]
+    assert seen == {'find': [False, ['n1']], 'find n*': [False, ['n1']], 'find n9': [True, []], 'load n9': [True, []],
+                    'load <the UID>': [False, ['n1']], 'find <the UID>': [False, ['n1']], 'load n1': [False, ['n1']]}, seen
+
+
 ############################################################ a call that hands a made-up key (never printed)
 KEYED = '''
 import base64, json, os, sys

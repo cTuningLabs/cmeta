@@ -57,6 +57,8 @@ cx protection status people                         # what is there: counts only
   makes; a nested call may only drop keys. The word is a program's: a command line that spells it - typed, or in a
   file that a word of the line names - is refused before anything is looked up, and before a log of the engine
   keeps the line (a key typed there would stay in the history of the shell and show in the list of processes).
+  A program that sets the keys of its thread itself is not taken for the machine either: the machine's own keys
+  are the ones that the engine opened for a command line.
   The engine takes a handed key as it is: it does not compare it with the repository's key file, nor with what
   the machine remembers - that is the work of whoever opened the key (a server that keeps a pin of the first key
   of each repository has `check_pin` for it). A call that hands, under a repository's UID, a key that is NOT that
@@ -102,9 +104,22 @@ cx protection status people                         # what is there: counts only
     the same;
   - the repository's own `_cmr.yaml` taken away, made unreadable or left without its line `artifact:` takes
     no record away either: while the folder is there, the repository stays in the index as it was - an index
-    run of another repository, or of everything, reads nothing of that folder, and says so;
+    run of another repository, or of everything, reads nothing of that folder but the definitions of the
+    categories that the repository defines itself (they are code, in clear in every state), and says so;
+  - a category whose DEFINITION is away for a run - the repository that defines it was unplugged, or cannot be
+    reached - is not known to that run, and its index file goes with the run. Not where the file holds a record
+    of a protected repository that this machine remembers: the file stays, with those records alone, and they
+    are there when the definition is back (a folder of the repository that the index had left out, because a
+    folder elsewhere carried its UID and held the record, takes the record there, with its own alias);
   - a category's own `reindex`, `index`, `add`, `copy` and `move` give the UID to no folder elsewhere: they are
     refused and make no folder, and a category's `reindex` of the artifact's own folder takes no record away;
+  - a command that MAKES the artifact that it does not find - `update --create`, `set`, `get` - makes none
+    under the alias or the UID of an artifact of a protected repository that did not open for it (the folder
+    stays locked, or the command asked this machine for its keys and none opened the repository): the name is
+    "not found" for that command, and what it would make would lie in another repository, in clear. It is
+    refused, names the repository, and nothing is made. A name with a repository in front, and a name that
+    stands nowhere, are made as they always were; a call that was handed keys, and none of this repository, is
+    told nothing of it;
   - a record that stands keeps the clear part of the meta, and no more.
   So a holder who asks by the UID is answered the artifact itself (in a sealed-only repository whose list does
   not vouch for the changed clear part: nobody) - or, once an index run met a second folder in a repository
@@ -135,11 +150,13 @@ cx protection status people                         # what is there: counts only
     repository: a holder who asks by the UID alone is answered that folder and writes into it in clear, and
     nothing is said.
   - A category that keeps NO index (`no_index`) has no record that could stand. While the repository stays
-    locked, nothing of its folder is read, and an artifact of such a category that is asked for by its UID or
-    its alias alone is the folder that ANOTHER repository holds under that name: a `load` or a `find` is
-    answered that folder. An `update` or a `set` that names no repository is refused for as long as the locked
-    repository holds a folder of the category, and says so (a name with its repository in front names what is
-    meant). Keep an index for a category whose artifacts are protected.
+    locked - or does not open for a command that asked this machine for its keys: a key file that opens
+    nothing, a sealed list that is gone -, nothing of its folder is read, and an artifact of such a category
+    that is asked for by its UID or its alias alone is the folder that ANOTHER repository holds under that
+    name: a `load` or a `find` is answered that folder. An `update`, a `set`, a `get` that would make the
+    artifact, a `delete`, a `move` (a rename too) and a `copy` that name no repository are refused for as long
+    as that repository holds a folder of the category, and say so (a name with its repository in front names
+    what is meant). Keep an index for a category whose artifacts are protected.
   - An index that is built where NONE was - the index folder of the home removed - has no record that could
     stand: its first run reads the clear files. Only whoever writes the home can bring that about. And a
     repository whose FOLDER is not there at all - a drive that is detached - is out of reach as every other
@@ -347,10 +364,20 @@ on the folder IS that repository on this machine, whatever its clear files say l
   <repository>` says `STAYS LOCKED` and how it is put right; an index run that names the repository does not
   index it again, leaves its records as they are, and says so. (`cx --reindex` reads the folder: the records
   that the index holds of it stand, and a folder that is NEW there comes into the index by its clear part -
-  hidden like the rest. Where the folder's `_cmr.yaml` itself cannot be read, no run reads anything of the
-  folder: section 2.) A line `subdir:` in its `_cmr.yaml` locks it too: a protected repository keeps its content
-  in its own folder, and `cx protection protect` refuses a repository that names a subfolder for it - the metas
-  of its artifacts would stay in clear there.
+  hidden like the rest. Where the folder's `_cmr.yaml` itself cannot be read, or names a subfolder for the
+  content, no run reads anything of the folder but the definitions of its own categories: section 2.) A line
+  `subdir:` in its `_cmr.yaml`, or the
+  word `subdir` in its line of the home's list (`cx repo plug --subdir` of a new repository writes both), locks
+  it too: a protected repository keeps its content in its own folder, and `cx protection protect` refuses a
+  repository that names a subfolder for it in either place - the metas of its artifacts would stay in clear
+  there. (`cx repo unplug` and `cx repo plug` of the folder make a line without the word. Content that still
+  lies in the subfolder is moved into the repository's own folder first: plugged without the word, what lies in
+  the subfolder is found by no lookup, and `cx protection protect` seals nothing of it. A word `subdir` that is
+  no text - a number, a yes, a no, a list - is read as the name that it is written as, by the index and by the
+  lock alike, and said: `subdir: true` locks a protected repository as `subdir: x` does. The two read the word at
+  one time as well: every index run looks at the folders again before it decides, and asks about the very text
+  that it reads - a line `subdir:` that a `cx repo pull` brings locks the repository with that pull, and no
+  record leaves the index.)
 - For a call that cannot open the repository, the records that the index holds of its folders stand (section 2).
 - `cx repo duplicates` offers nothing that writes into a folder that stays locked, or takes something out of it.
 
@@ -647,8 +674,13 @@ change before the release.
   file name in other capitals than the disk's writes a line of its own: what it wrote so is read under that
   spelling alone, a reader that goes by the disk's spelling is refused, and `status --open` counts both places
   (`gone`, and `not_listed` or `other_bytes`). A holder's delete follows the folder: on Windows its lines leave
-  the list however the folder was spelled; elsewhere a delete spelled in other capitals leaves them, counted as
-  `gone`.
+  the list however the folder was spelled; on the usual disk of macOS a delete spelled in other capitals leaves
+  them, counted as `gone` (on a disk that tells capitals apart such a spelling names no folder).
+- A SHARDED category (`sharding_slices`: its artifacts lie one or more folders below the folder of the
+  category) in a SEALED-ONLY repository: the sealed list vouches for a folder at `<category>/<name>` alone. What
+  a holder adds to such a category there is answered to nobody afterwards, the holder included - the `add` ends
+  without a word, and `status --open` counts nothing for it. Keep a sharded category in a repository that is
+  protected and not sealed-only (a holder is answered there), until the list vouches for a sharded folder.
 - Not there yet: a new repository key with everything sealed again in one command; writing into a protected
   repository through a server's API.
 

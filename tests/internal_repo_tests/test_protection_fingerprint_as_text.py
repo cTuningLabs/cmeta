@@ -228,3 +228,34 @@ def test_a_teams_key_whose_description_says_its_fingerprint_without_quotes_opens
     r = here.call(KEYS, 'open', 'a-team', identity = 'a-holder', into = got)
     the_key_itself = got.get('key') == key
     assert r['return'] == 0 and the_key_itself, {k: v for k, v in r.items() if k != 'key'}
+
+
+############################################################ the copy that is kept for a key, among the readers of a file
+class _OnlyNames:
+    """What the function below asks of the category that it is a method of: how a name is split."""
+    class cm:
+        class utils:
+            class names:
+                @staticmethod
+                def split_cmeta_name(name):
+                    alias, _, uid = str(name or '').rpartition(',')
+                    return (alias, uid) if alias else (uid, '')
+
+
+@pytest.mark.parametrize('kind', ['person', 'team'])
+@pytest.mark.parametrize('mark', [DIGITS, OCTAL, BINARY, 'abcdefabcdef'])
+def test_the_copy_kept_for_a_key_is_found_by_its_fingerprint_as_a_description_reads_it_for_a_person_and_for_a_team(mark, kind):
+    """The readers of a sealed file say the fingerprint of each key as a text (the engine wrote them). The same key
+    recorded under another UID is found among them by the fingerprint that ITS description says - a number where a
+    hand left the quotes out: for a person's key and for a team's key alike. No other reader is taken for it: not
+    one of the other kind, and not one whose fingerprint is another."""
+    P = module()
+    readers = [{'key': 'somebody-else,aaaaaaaaaaaaaaa1', 'kind': kind, 'public_fingerprint': '0123456789ab'},
+               {'key': 'a-made-up-key,aaaaaaaaaaaaaaa2', 'kind': kind, 'public_fingerprint': mark}]
+    said = yaml.safe_load('public_fingerprint: %s' % mark)['public_fingerprint']
+    assert type(said) is (str if mark == 'abcdefabcdef' else int), 'the set-up: how a description without quotes reads the value'
+    under_another_uid = 'bbbbbbbbbbbbbbb9'
+    assert P.Category._copy_of(_OnlyNames, readers, under_another_uid, said, (kind,)) is readers[1]
+    assert P.Category._copy_of(_OnlyNames, readers, under_another_uid, said, ('team' if kind == 'person' else 'person',)) is None
+    another = said + 1 if type(said) is int else mark[:-1] + '0'
+    assert P.Category._copy_of(_OnlyNames, readers, under_another_uid, another, (kind,)) is None

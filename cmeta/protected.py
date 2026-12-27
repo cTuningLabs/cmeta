@@ -366,9 +366,26 @@ def _norm(path):
     return os.path.normcase(os.path.abspath(path))
 
 
+def subdir_word(word):
+    """The folder that a word `subdir` names for the content of a repository - ONE reading for every reader of the
+    word: the descriptor of a folder (_read_cmr) and its line of the home's list (_line_subdir), which decide whether
+    a protected repository opens, and the index (Repos._get_full_path), which reads the content there. '' where
+    there is no word, or an empty text; a text without the spaces around it; and a word that is NO text - a yes, a
+    no, a number, a list, a dictionary, which a hand or a reader of the file left there - is the name that it is
+    written as, never "no subfolder". (Two readings of one word are a way past the lock: with a yes in the
+    descriptor, one reader said "no subfolder" and the protected repository opened, while the index looked for its
+    content in a folder of that name, found nothing there and let every record of the repository go - and a folder
+    elsewhere took their UIDs.)"""
+    if word is None:
+        return ''
+    return (word if isinstance(word, str) else repr(word)).strip()
+
+
 def _read_cmr(path):
-    """(alias, uid, protected block) of a repository's _cmr.yaml, or None: a file that is not there, cannot be read,
-    is no UTF-8 or holds no YAML dictionary names nothing."""
+    """(alias, uid, protected block, subdir) of a repository's _cmr.yaml - the block None where the file holds
+    none, the subdir '' where it names no folder for the content (subdir_word: a word that is no text names the
+    folder that it is written as) -, or None: a file that is not there, cannot be read, is no UTF-8 or holds no YAML
+    dictionary names nothing."""
     f = os.path.join(path, '_cmr.yaml')
     try:
         with builtins.open(f, encoding = 'utf-8') as h:
@@ -388,8 +405,7 @@ def _read_cmr(path):
     subdir = meta.get('subdir')
     # (the two parts without the spaces around them, as the engine reads the line: `artifact: name, <UID>`; then the
     # folder that the file names for the content of the repository, `subdir`, '' where it names none)
-    return alias.strip(), uid.strip().lower(), block if isinstance(block, dict) else None, \
-        str(subdir).strip() if isinstance(subdir, (str, int, float)) and not isinstance(subdir, bool) else ''
+    return alias.strip(), uid.strip().lower(), block if isinstance(block, dict) else None, subdir_word(subdir)
 
 
 KEPT = 'protected'      # a word of a folder's line in the home's list of repositories (its `meta`): this machine opened a protected repository in the folder
@@ -403,7 +419,8 @@ GONE = {'line': 'what the list of the repositories of this cMeta home keeps of t
         'uid': 'the line "artifact:" of its _cmr.yaml names another UID than the repository that this machine opened there',
         'word': 'the word "sealed_only" is not in the block "protected:" of its _cmr.yaml any more',
         'list': 'its sealed list (%s) is not in the folder' % LIST_FILE,
-        'subdir': 'its _cmr.yaml names a subfolder for its content (the line "subdir:"), and a protected repository keeps its content in its own folder'}
+        'subdir': 'its _cmr.yaml names a subfolder for its content (the line "subdir:"), and a protected repository keeps its content in its own folder',
+        'subdir_line': 'the list of the repositories of this cMeta home names a subfolder for its content (the word "subdir" of its line), and a protected repository keeps its content in its own folder'}
 
 
 def _kept(entry):
@@ -432,6 +449,15 @@ def kept_in_line(entry):
     return k['uid'] if k else _registered_uid(entry)
 
 
+def _line_subdir(entry):
+    """The folder that ONE line of the home's list of repositories names for the content of its repository - the
+    word `subdir` of the line's `meta`: `cx repo plug --subdir` writes it there as well as into the descriptor, and
+    an index run lays the line over the descriptor (it reads the content there whatever the file says by now). ''
+    where the line names none; a word that is no text is said as it is, never read as "none" (subdir_word)."""
+    meta = entry.get('meta') if isinstance(entry, dict) else None
+    return subdir_word(meta.get('subdir')) if isinstance(meta, dict) else ''
+
+
 def _known_by(row):
     """The UIDs that the HOME knows the folder of a row by - the one that its list registered the folder with, the
     one of the protected repository that this machine opened there (KEPT): what a folder that stays locked is locked
@@ -442,10 +468,10 @@ def _known_by(row):
     return known or [u for u in (row.get('uid'),) if u]
 
 
-def _gone(path, cmr, has_key, kept):
+def _gone(path, cmr, has_key, kept, entry = None):
     """What the folder `path` no longer says of the protected repository that the home's list keeps for it (a word
     of GONE), '' while it says all of it. cmr: what _read_cmr answered for the folder; has_key: whether its key
-    file is there; kept: what _kept answered (not None)."""
+    file is there; kept: what _kept answered (not None); entry: the folder's line of the home's list."""
     if kept is False:
         return 'line'
     if cmr is None:
@@ -460,12 +486,34 @@ def _gone(path, cmr, has_key, kept):
         # (a protected repository keeps its content in its own folder - protect refuses another one: a line that
         # names a subfolder was written since, and what a run reads there is not the repository)
         return 'subdir'
+    if _line_subdir(entry):
+        # (the folder's line of the home's list names one too - `cx repo plug --subdir` writes it there as well -,
+        # and an index run lays the line over the descriptor: it reads the content there whatever the file says)
+        return 'subdir_line'
     if kept['sealed_only']:
         if not strict({'block': cmr[2]}):
             return 'word'
         if not os.path.isfile(os.path.join(path, LIST_FILE)):
             return 'list'
     return ''
+
+
+def read_elsewhere(entry, meta):
+    """For a run of the index, at the moment when it has read the descriptor of a folder - `meta`: the dictionary of
+    its _cmr.yaml with the folder's line of the home's list (`entry`) laid over it, which is what the run looks for
+    the content of the repository by -: the word of GONE under which the folder stays locked FOR THAT RUN, '' where
+    there is none. A folder that the home's list keeps as a protected repository of this machine (KEPT) keeps its
+    content in its own folder; where the text that the run has in its hand names a subfolder - 'subdir_line': the
+    folder's line of the list does; 'subdir': the descriptor does -, the folder no longer says what the machine
+    remembers, whatever a look of a moment ago said of it (_Home.look is kept for REFRESH seconds, and the line may
+    have arrived since). ONE reading at ONE time: the run asks about the very text by which it would look for the
+    content. '' for every folder whose line keeps nothing of a protected repository - every folder of a home that
+    has none: nothing more is asked."""
+    if _kept(entry) is None:
+        return ''
+    if not isinstance(meta, dict) or not subdir_word(meta.get('subdir')):
+        return ''
+    return 'subdir_line' if _line_subdir(entry) else 'subdir'
 
 
 def kept_at(root):
@@ -524,6 +572,72 @@ def cannot_open_at(path):
             return sealed_list(r, key) is None
         except Exception:
             return True
+    return False
+
+
+def machine_asked():
+    """Whether the keys of the current call are THIS MACHINE's own: a command line on a machine whose keys open by
+    themselves (AUTO_ENV) - the engine asked for them when the call began, and a protected repository that the call
+    holds no key of did not open with any of them. Not a call whose keys its caller handed to it (a server's call
+    for a person: an empty set too), not a program that set the keys of its thread itself (it did not ask the
+    machine), and not a shell that opens nothing by itself (it has no keys at all). The engine marks the keys that
+    it opens for a command line (of_the_machine: core.access, opens_now)."""
+    return isinstance(keys(), _Machine)
+
+
+def does_not_open_at(root):
+    """Whether the folder `root` is a protected repository that this machine REMEMBERS (the home's list keeps it: a
+    row with 'kept', or one that stays locked) and that DID NOT OPEN for the current call although the call asked
+    for it: the folder stays locked or is not as the home registered it (nothing of it opens for any call); or the
+    call holds its key and - sealed-only - its sealed list does not open with the key; or the call holds no key of
+    it and its keys are the machine's own (machine_asked: they were asked for, and none opened it - a key file that
+    is in its place and opens nothing, a machine whose key is no reader any more). NOT for a call that simply
+    holds no key of it - a visitor, a shell that opens nothing by itself: from such a call the repository is
+    hidden, as every protected repository whose key a call does not hold. Asked before a name with no repository
+    in front is written (category_api_v1: _written_beside_a_locked_folder,
+    _made_in_the_place_of_a_hidden_artifact). False for every folder of a home that has no such repository (asked
+    of no file)."""
+    rs = rows()
+    if not rs:
+        return False
+    try:
+        c = _norm(root) + os.sep
+    except (TypeError, ValueError):
+        return False
+    for r in rs:
+        if r['cmp'] != c:
+            continue
+        if not (r.get('kept') or r.get('gone')):
+            return False
+        if r.get('gone') or r.get('strange'):
+            return True
+        key = key_of(r)
+        if not key:
+            return machine_asked()
+        if strict(r):
+            try:
+                return sealed_list(r, key) is None
+            except Exception:
+                return True
+        return False
+    return False
+
+
+def handed_a_key_of(root):
+    """Whether the keys that the current call was HANDED by its caller hold one under a UID that the home knows the
+    folder `root` by (_known_by) - whatever state the folder is in (key_of answers no key for a folder that stays
+    locked or is not as registered). Such a call is a holder's: it may be told that a name stands in the
+    repository. False for a call that was handed no keys, and for one that was handed none of this folder's."""
+    k = keys()
+    if not isinstance(k, _Handed):
+        return False
+    try:
+        c = _norm(root) + os.sep
+    except (TypeError, ValueError):
+        return False
+    for r in rows():
+        if r['cmp'] == c:
+            return any(k.get(u) for u in _known_by(r))
     return False
 
 
@@ -624,7 +738,7 @@ class _Home:
                     # 'listed': the folder as the home's list writes it)
                     reg = _registered_uid(line(p))
                     twice = len(names.get(_folder_id(p), ())) > 1
-                    gone = _gone(p, r, has_key, kept) if kept is not None else ''
+                    gone = _gone(p, r, has_key, kept, line(p)) if kept is not None else ''
                     block = dict(r[2]) if r and r[2] is not None else {}
                     if kept and kept['sealed_only'] and not strict({'block': block}):
                         block['sealed_only'] = True     # (what the machine remembers: it stays locked, and counts no clear file)
@@ -654,7 +768,10 @@ def home_of(cm):
 
 
 def refresh():
-    """The protected repositories looked at again at the next rows() (a command changed a block of _cmr.yaml)."""
+    """The protected repositories looked at again at the next rows(): a command changed a block of _cmr.yaml - or a
+    run of the index begins (Repos.index), which looks again before it decides anything: the command that makes the
+    run may have changed the files itself since its last look (a pull brings them and indexes at once, inside the
+    REFRESH seconds for which a look is kept)."""
     if _current_home is not None:
         _current_home.at = -1e9
 
@@ -791,6 +908,20 @@ def folders_registered_as(name, home = None):
     return out
 
 
+def subdir_in_list(root, home = None):
+    """The subfolder that the home's list of repositories names for the content of the repository in the folder
+    `root` (_line_subdir of the lines that name THIS folder, however each writes its path: the first that names
+    one), '' where no line names one - and where the list cannot be read (the commands refuse on that themselves:
+    registered_as). `home`: as for registered_as."""
+    here = _folder_id(root)
+    for p, entry in (_home_list(home) or {}).items():
+        if _folder_id(p) == here:
+            sub = _line_subdir(entry)
+            if sub:
+                return sub
+    return ''
+
+
 def lines_naming(root, home = None):
     """The lines of the home's list that name the folder `root`, however each writes its path: [(the path as the
     line writes it, the name that it keeps - '<alias>,<UID>', or '')]. [] when the list cannot be read."""
@@ -890,6 +1021,17 @@ class _Handed(dict):
 
 def handed(k):
     return _Handed(k)
+
+
+class _Machine(dict):
+    """The keys of THIS MACHINE itself, as the engine opened them for a call that named none (a command line on a
+    machine whose keys open by themselves): told from the keys that its caller handed to a call, and from keys that
+    a program set for its thread itself (set_keys with a dictionary of its own) - such a call did not ask the
+    machine for its keys."""
+
+
+def of_the_machine(k):
+    return _Machine(k)
 
 
 def keys_handed():
@@ -1397,7 +1539,8 @@ def turn(root):
                 t[2] = _files._acquire_lock(p, timeout = max(wait - (time.monotonic() - since), 0.0),
                                             what = "the write into the protected repository at '%s'" % root)
             except TimeoutError as e:
-                raise TimeoutError('%s - another writer has the turn of this repository (the lock of its sealed list): '
+                raise TimeoutError('%s - the turn of this repository was not got (the lock of its sealed list: another writer '
+                                   'has it, or the lock could not be made - the words in front say which): '
                                    'nothing of this write was done - try again' % e) from None
         t[1] += 1
         try:
@@ -2282,6 +2425,9 @@ def git_attributes(root):
                 words = line.split()
                 if words[:1] == ['*' + SUFFIX] and 'binary' in words[1:]:
                     return 'there'
+            if not os.access(path, os.W_OK):
+                # (a file that may not be written: left as it is - also where a replace asks the folder, not the file)
+                return None
         tmp = path + '.tmp-' + os.urandom(4).hex()
         with builtins.open(tmp, 'xb') as h:
             h.write(data + (b'' if not data or data.endswith(b'\n') else b'\n') + GIT_LINE.encode('ascii') + b'\n')
@@ -4243,7 +4389,7 @@ def opens_now(cm):
     roots = [r['root'] for r in rows() if r['uid'] in new and not r.get('strange') and not r.get('gone')]
     if not roots:
         return None
-    merged = dict(cur or {})
+    merged = of_the_machine(cur or {})
     merged.update(new)
     prev = set_keys(merged)
     return roots, (lambda: set_keys(prev))

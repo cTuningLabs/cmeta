@@ -3262,7 +3262,8 @@ class Repos:
                 # clear in the index, and in what the scan of a category without an index answers) gets its whole
                 # meta, opened in memory, before the match on other values
                 from . import protected as _pr
-                if _pr.keys() and _pr.rows():
+                opened = bool(_pr.keys() and _pr.rows())
+                if opened:
                     add_artifacts = _pr.with_full_meta(add_artifacts)
                     # an artifact's own label is in its sealed meta: looked at here, as find_in_index does
                     # for the meta of the index
@@ -3288,8 +3289,11 @@ class Repos:
                 # Adding artifacts: those from the index get their own copy of the meta and of its tags
                 # (one level: a caller that edits them - the aops selection adds a tag - edits its copy,
                 # not the cached index of this process; deeper values are shared and must be left as
-                # they are). Only the records returned pay for it, after the filters above.
-                if from_index:
+                # they are). Only the records returned pay for it, after the filters above. The same for what a
+                # call that holds a key is answered where no index is kept: the whole meta of such an answer is the
+                # dictionary that the process keeps for the sealed file (protected.with_full_meta) - the label of
+                # the artifact is weighed on it -, and a caller gets a copy of it, never the dictionary itself.
+                if from_index or opened:
                     for a in add_artifacts:
                         cmeta = a['cmeta']
                         if type(cmeta) is dict:
@@ -3474,13 +3478,22 @@ class Repos:
         if r['return']>0: return r
         index_lock = r['lock']
         try:
+            # Every run of the index LOOKS AGAIN at the protected repositories of the home before it decides
+            # anything (protected.refresh): a look is kept for some seconds, and the command that makes this run
+            # may have changed the files itself since its last look - a pull brings them and indexes at once. A
+            # run that decided by the look of before read a line `subdir:` that had just arrived while the lock
+            # still said "opens": every record of a repository that this machine remembers left the index, and a
+            # folder elsewhere took their UIDs. (In a home without a protected repository the look asks for the
+            # time of each descriptor, as it does every few seconds anyway.)
+            from . import protected as _pr
+
+            _pr.refresh()
+
             if not clean:
                 # A repository that stays locked on this machine - its folder no longer says what the machine
                 # remembers of it (protected.stays_locked_at) - is not indexed again by a run that names it: its
                 # records stay as they are, and the run says so. (Nothing of such a folder opens for the run, and
                 # what its clear files say by now is the word of whoever wrote them.)
-                from . import protected as _pr
-
                 held = [path for path in add_repo_paths if _pr.stays_locked_at(path)]
 
                 for path in held:
@@ -4039,6 +4052,7 @@ class Repos:
         unreachable = {}              # path -> why
         kept_out_of_reach = {}        # path -> why, for those of them that stay in the index as they were: a protected
                                       # repository that this machine remembers, in a folder that is there (see below)
+        named_elsewhere = set()       # those of them whose descriptor can be read and names a subfolder for the content
         newly_unreachable = []        # those of them that were reachable at the run before
         back = []                     # paths that could not be reached at an earlier run and can now
         original_paths_to_repos = r['data']
@@ -4131,6 +4145,47 @@ class Repos:
                     # registration: no part of the descriptor as the index holds it - see _settle_names)
                     repo_meta.pop(KEY_REPO_REGISTERED, None)
 
+                    # ONE READING AT ONE TIME. A folder that the home's list keeps as a PROTECTED repository of this
+                    # machine keeps its content in its own folder (protect refuses another one). Where the text that
+                    # this run has just read - the descriptor with the folder's line laid over it: what the run
+                    # looks for the content by - names a subfolder, the folder no longer says what the machine
+                    # remembers, WHATEVER A LOOK OF A MOMENT AGO SAID of it (protected.read_elsewhere): the line may
+                    # have arrived between that look and this reading. The repository then stays in the index as it
+                    # was, like one whose descriptor cannot be read (below): its record is carried over, and nothing
+                    # of its folder is read by this run but the definitions of its own categories. (Decided by the
+                    # look alone, such a run read the content in the subfolder, found nothing there, and every
+                    # record of the repository left the index.) Not for a repository that this run is to remove;
+                    # and where the index holds no record of the repository to carry, the run goes on as before.
+                    from . import protected as _pr_read
+
+                    elsewhere = _pr_read.read_elsewhere(local_meta, repo_meta)
+                    carried_over = None
+
+                    if elsewhere and not any(self._same_path(path, p) for p in delete_repo_paths):
+                        carried_over = self._stays_as_remembered(path, local_meta, live_repo_records)
+
+                    if carried_over is not None:
+                        repos_meta[path] = carried_over
+
+                        paths_to_repos[path] = {}
+                        if len(extra_meta)>0:
+                            paths_to_repos[path]['meta'] = extra_meta
+                        if 'keep_repo_meta' in local_meta:
+                            paths_to_repos[path]['keep_repo_meta'] = local_meta['keep_repo_meta']
+                        repos_to_write[path] = paths_to_repos[path]
+
+                        if local_meta.get(self.KEY_REPO_UNREACHABLE):
+                            to_update = True
+
+                        kept_out_of_reach[path] = _pr_read.GONE[elsewhere]
+                        named_elsewhere.add(path)
+                        content_out.add(path)
+
+                        # (a word that is no text is said, as a run said it that read the content by it)
+                        _get_full_path(path, repo_meta)
+
+                        continue
+
                     repos_meta[path] = repo_meta
 
                     paths_to_repos[path] = {}
@@ -4159,7 +4214,8 @@ class Repos:
             # protected.kept_in_line) IS that repository here whatever its folder says by now - also where its
             # descriptor is away, is no descriptor, or names nothing. While the folder is there, the repository
             # STAYS IN THE INDEX AS IT WAS: its record of the index of the repositories is carried over, at its
-            # place in the order of repos.json; nothing of its folder is read by this run; and every record of
+            # place in the order of repos.json; nothing of its folder is read by this run but the definitions of
+            # the categories that it defines itself (code, clear in every state: further down); and every record of
             # its artifacts stands (`stands` below). Its records left with the run until here: a descriptor that
             # was away for ONE run of another repository took them all out of the index, a folder elsewhere
             # took their UIDs, and the descriptor was put back. Not for a repository that this run is to
@@ -4230,9 +4286,12 @@ class Repos:
             utils.common.console_line(message, 'warning', logger=self.logger, con=con)
 
         for path in kept_out_of_reach:
-            message = (f'repository "{path}" cannot be read as a repository ({kept_out_of_reach[path]}): this machine remembers a protected '
+            # (said in two ways: a descriptor that cannot be read; one that can, and names a subfolder for the content)
+            what = 'is not read as its descriptor is now' if path in named_elsewhere else 'cannot be read as a repository'
+            message = (f'repository "{path}" {what} ({kept_out_of_reach[path]}): this machine remembers a protected '
                        f'repository in this folder - it stays in the index as it was, with every record, and nothing of the folder is read '
-                       f'by this run (cx protection status "{path}" says how it is put right; "cx repo unplug {path}" forgets it)')
+                       f'by this run but the definitions of its own categories (cx protection status "{path}" says how it is put right; '
+                       f'"cx repo unplug {path}" forgets it)')
             utils.common.console_line(message, 'warning', logger=self.logger, con=con)
 
         if len(back) > 0 and not clean:
@@ -4465,7 +4524,11 @@ class Repos:
             # categories, each category's folder and its meta file - see utils.files.stays_in_repo)
             wall = walls[path]
 
-            if path in content_out:
+            # (the definitions of a repository that this run CARRIES OVER - a protected one that this machine
+            # remembers, whose descriptor cannot be read: `kept_out_of_reach` - are read as in every other run. They
+            # are code, clear in every state; a category that such a repository defines itself stays known to the
+            # run, and keeps its index file)
+            if path in content_out and path not in kept_out_of_reach:
                 continue
 
             kind = utils.files.kind_in_repo(wall, category_full_path)
@@ -4671,13 +4734,23 @@ class Repos:
         for category_mix in categories:
             all_category_filenames.append(category_mix['category'] + self.index_extension)
         
+        # (in a home with a protected repository the index file of a category that this run does not know is looked
+        # at further down - `orphans`: it stays while it holds a record of a protected repository that this machine
+        # remembers. In every other home it is removed here, as before, unread)
+        from . import protected as _pr_orphans
+
+        orphans = []
+
         try:
             for filename in os.listdir(index_path):
                 if filename.endswith(self.index_extension):
                     if filename not in all_category_filenames:
                         file_path = os.path.join(index_path, filename)
                         if os.path.isfile(file_path):
-                            os.remove(file_path)
+                            if _pr_orphans.rows():
+                                orphans.append(filename)
+                            else:
+                                os.remove(file_path)
 
         except Exception as e:
             if self.fail_on_error:
@@ -4910,6 +4983,109 @@ class Repos:
             clear = _pr_stands.clear_meta(meta)
 
             return record if clear == meta else dict(record, cmeta=clear)
+
+        # THE INDEX FILE OF A CATEGORY THAT THIS RUN DOES NOT KNOW - its definition is away: taken out of the
+        # repository that defines it, for this one run perhaps - went with the run until here, and with it every
+        # record of the category in a protected repository that this machine remembers: when the definition was
+        # back, a folder elsewhere took their UIDs (the run that met the category again had no record to weigh what
+        # it read against). Such a file STAYS, reduced to the records of those repositories while a folder lies at
+        # their path - the clear part alone where this run cannot open the repository; a full rebuild carries it
+        # over from the index of before. A file that holds no such record is removed, as before. Whether the run
+        # holds a key does not matter for this: a holder's run would leave the same gap for the next run without
+        # one. (No lookup reads such a file: the category is not known until its definition is back.)
+        def remembered_there(record):
+            path = record.get('path', '')
+
+            return bool(path) and repo_rank(record) < len(repo_uids_to_use) and of_a_remembered_repository(record) and os.path.isdir(path)
+
+        def kept_of_an_orphan(before):
+            as_kept = lambda record: clear_only(record) if stands(record) else record
+            kept_uids = {uid: as_kept(record) for uid, record in (before.get(self.KEY_INDEX_UIDS) or {}).items()
+                         if isinstance(record, dict) and remembered_there(record)}
+            kept_left_out = {}
+
+            for uid, records in (before.get(self.KEY_INDEX_LEFT_OUT) or {}).items():
+                ones = [as_kept(record) for record in records or [] if isinstance(record, dict) and remembered_there(record)]
+
+                if ones:
+                    kept_left_out[uid] = ones
+
+            if not kept_uids and not kept_left_out:
+                return None
+
+            # A UID that the file would hold only as LEFT OUT - the record that the index kept under it was of a
+            # folder of another repository and goes with the file, or there was none: the first of its folders left
+            # out that still carries the UID takes the record, with its own alias, as in a run of the index
+            # (`_promote_left_out`). Otherwise the artifact is found under no name once the category is known again
+            # and before a run reads it - by a holder too -, and a command that makes the artifact that it does not
+            # find makes one in its place, in another repository. (A folder left out that does not carry the UID
+            # stays as it is: this file forgets nothing of a remembered repository.)
+            came_in = set()
+
+            for uid in list(kept_left_out):
+                if uid in kept_uids:
+                    continue
+
+                for at, record in enumerate(kept_left_out[uid]):
+                    if stands(record) or self._carries(record, uid, wall_of_record):
+                        kept_uids[uid] = record
+                        came_in.add(uid)
+                        del kept_left_out[uid][at]
+                        break
+
+                if not kept_left_out[uid]:
+                    del kept_left_out[uid]
+
+            part = {self.KEY_INDEX_UIDS: kept_uids, self.KEY_INDEX_LOWERCASE_ALIASES: {}}
+
+            for lowercase_alias, xuids in (before.get(self.KEY_INDEX_LOWERCASE_ALIASES) or {}).items():
+                # (an alias of before under a UID whose record has just come in was the alias of the folder that left)
+                of_kept = [xuid for xuid in xuids or [] if xuid in kept_uids and xuid not in came_in]
+
+                if of_kept:
+                    part[self.KEY_INDEX_LOWERCASE_ALIASES][lowercase_alias] = of_kept
+
+            for uid in sorted(came_in):
+                lowercase_alias = str((kept_uids[uid].get('cmeta_ref_parts') or {}).get('artifact_alias') or '').lower()
+
+                if lowercase_alias != '' and uid not in part[self.KEY_INDEX_LOWERCASE_ALIASES].setdefault(lowercase_alias, []):
+                    part[self.KEY_INDEX_LOWERCASE_ALIASES][lowercase_alias].append(uid)
+
+            if kept_left_out:
+                part[self.KEY_INDEX_LEFT_OUT] = kept_left_out
+
+            return part
+
+        orphans_from = index_path
+
+        if clean and _pr_orphans.rows() and os.path.isdir(str(self.index_path)) and not self._same_path(index_path, str(self.index_path)):
+            # (a full rebuild writes into a new folder: the files of the index of before are looked at)
+            orphans_from = str(self.index_path)
+
+            try:
+                orphans = [filename for filename in os.listdir(orphans_from)
+                           if filename.endswith(self.index_extension) and filename not in all_category_filenames and
+                           os.path.isfile(os.path.join(orphans_from, filename))]
+            except OSError:
+                orphans = []
+
+        for filename in sorted(orphans):
+            before = self._read_index_file(os.path.join(orphans_from, filename))
+            part = kept_of_an_orphan(before) if isinstance(before, dict) else None
+            file_path = os.path.join(index_path, filename)
+
+            if part is not None:
+                r = self._write_index_file(file_path, part, old=None if clean else before)
+                if r['return']>0: return r
+            elif not clean:
+                try:
+                    if os.path.isfile(file_path):
+                        os.remove(file_path)
+                except Exception as e:
+                    if self.fail_on_error:
+                        return {'return': 1, 'error': f'Failed to clean index files: {str(e)}'}
+                    else:
+                        self.logger.warning(f'Failed to clean some index files: {str(e)}')
 
         # A full rebuild builds the index anew from the folders, and the index of before is still in its place
         # while it does (`_index_full`): the records that STAND are carried over from it, and merged below with
@@ -5673,6 +5849,8 @@ class Repos:
                 'links_left_out': links_left_out}
 
 ################################################################################
+_SUBDIR_SAID = set()             # (the folders whose word `subdir` was said to be no text - once a process)
+
 def _get_full_path(
     path,  # Base repository path
     repo_meta,  # Repository metadata dictionary
@@ -5691,10 +5869,25 @@ def _get_full_path(
     """
     full_path = path
     
-    subdir = repo_meta.get('subdir')
-    
-    if subdir is not None:
-        subdir = subdir.strip()
+    word = repo_meta.get('subdir')
+
+    if word is not None:
+        # (ONE reading of the word, for the index here and for what decides whether a protected repository opens:
+        # protected.subdir_word)
+        from . import protected as _pr
+
+        subdir = _pr.subdir_word(word)
+
+        if not isinstance(word, str):
+            # (a word that is no text - a number, a yes or a no that a hand or a reader of the file left there: it
+            # is the name that it is written as, never "no subfolder", and it is said, once for a folder)
+            if (path, subdir) not in _SUBDIR_SAID:
+                _SUBDIR_SAID.add((path, subdir))
+                print(f'cMeta warning: the word "subdir" of the repository in {path} is no text ({subdir}): it is read '
+                      f'as the folder of that name, and nothing of the repository is read where no such folder is '
+                      f'there - write the name as a text, or take the word out (cx repo unplug and cx repo plug of '
+                      f'the folder make a line of the home\'s list without it)', flush=True)
+
         if subdir != '':
             full_path = os.path.join(path, subdir)
     

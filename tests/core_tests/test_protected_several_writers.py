@@ -1946,3 +1946,36 @@ def test_a_move_into_a_repository_behind_its_writing_back_seals_nothing_into_it(
     Lb = from_file(rowb, kb)
     assert said.startswith('Refused: '), said
     assert Lb['serial'] == serial and not [p for p in Lb['files'] if '/from-a/' in p]
+
+
+
+# ----------------------------------------------------------------------------- a turn that another program has
+
+
+def test_a_writer_that_waited_for_the_lock_of_the_list_says_that_its_turn_was_not_got_and_did_nothing(tmp_path, monkeypatch):
+    """Between programs the turn is the engine's own lock of the list's file. While another writer has that lock -
+    here it is taken as another program takes it: with the engine's own lock, and not through the turn of this
+    process - a writer waits the lock timeout, then says that the turn of the repository was not got, with the words
+    of the lock in front, and nothing of its write is done. A moment later the same write goes on."""
+    from cmeta.utils import files
+
+    root, key, row = make(tmp_path)
+    monkeypatch.setenv('CMETA_LOCK_TIMEOUT', '0.4')
+    place = root / 'demo.person' / 'p1' / 'new.txt'
+    before = (from_file(row, key)['serial'], names_of(root), (root / pr.LIST_FILE).read_bytes())
+    lock = files._acquire_lock(str(root / pr.LIST_FILE), timeout = 5, what = 'a made-up write of another program')
+    try:
+        said = raised(lambda: pr.write_sealed(row, key, str(place), b'x\n'))
+        during = [n for n in names_of(root) if n not in before[1]]
+    finally:
+        files._release_lock(str(root / pr.LIST_FILE), lock)
+    words = ('the turn of this repository was not got', 'another writer has it, or the lock could not be made', 'nothing of this write was done')
+    assert said.startswith('TimeoutError: ') and [w for w in words if w not in said] == [], said
+    assert 'is still writing the protected repository' not in said, said     # (the sentence of a THREAD that has the turn)
+    # the words of the engine's own lock stand in front: which lock was not got, and how the wait is made longer
+    front = said[len('TimeoutError: '):said.index(' - the turn of this repository was not got')]
+    assert pr.LIST_FILE in front and 'lock' in front and 'CMETA_LOCK_TIMEOUT' in front, said
+    assert during == [pr.LIST_LOCK], during
+    assert (from_file(row, key)['serial'], names_of(root), (root / pr.LIST_FILE).read_bytes()) == before
+    pr.write_sealed(row, key, str(place), b'x\n')
+    assert (root / 'demo.person' / 'p1' / ('new.txt' + SUFFIX)).exists() and clean(root, key)

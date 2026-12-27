@@ -2762,7 +2762,8 @@ class Category(InitCategory):
         # giving a folder its new name)
         from cmeta import protected as _pr
 
-        if not hasattr(repos, 'given') or not hasattr(_pr, 'keys_handed'):
+        # (every name that this command asks the core for: a core that lacks one says so before anything is asked)
+        if not hasattr(repos, 'given') or [name for name in ('keys_handed', 'kept_at', 'KEPT', 'refresh') if not hasattr(_pr, name)]:
             return {'return':1, 'error':'this server runs an engine core older than this command: restart it'}
 
         if repos.given or _pr.keys_handed():

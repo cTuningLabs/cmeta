@@ -1097,3 +1097,36 @@ def test_a_delete_whose_caller_spells_the_folder_in_other_capitals_tells_the_lis
            'every other line is as it was': others(after) == others(before), 'under way': bool(after.get('was')), 'counted': counted(root, key)}
     assert rec == {'the delete said': None, 'the folder is there': False, 'the list holds, after': ([], [], []),
                    'every other line is as it was': True, 'under way': False, 'counted': {}}, rec
+
+
+@pytest.mark.parametrize('spelled', ['p2', 'P2'], ids = ['as the list spells it', 'in other capitals'])
+def test_a_delete_of_a_folder_under_which_the_write_of_a_file_was_cut_and_is_not_settled_is_refused(tmp_path, monkeypatch, spelled):
+    """The write of a plain FILE of an artifact is cut, and what lies in its place cannot be read: the list keeps ONE
+    line of before, of a file, and nothing settles its write. The delete of the artifact's folder is refused - as
+    the list spells the folder and, where capitals do not count for the system, in other capitals -, the folder and
+    the file of the list are as they were. Once what lies there can be read again, the same delete goes on."""
+    if spelled != 'p2' and os.path.normcase('A') != 'a':
+        pytest.skip('this system tells capitals apart: a folder in other capitals is another folder')
+    root, key, row = one(tmp_path, monkeypatch)
+    p2 = root / PERSONS / 'p2'
+    note = p2 / 'note.txt'
+    with monkeypatch.context() as m:
+        W.cut_at_the_second_write_of_the_list(m)
+        cut = raised(lambda: pr.write_sealed(row, key, str(note), b'a file whose write is cut\n'))
+    sealed = pathlib.Path(str(note) + SUFFIX)
+    if sealed.exists():
+        os.remove(str(sealed))
+    sealed.mkdir()                                        # (what lies in the place of the file cannot be read: nothing settles its write)
+    pr._lists.clear()
+    before = from_file(row, key)
+    listed = (root / pr.LIST_FILE).read_bytes()
+    assert cut.startswith('Cut') and under(before, PERSONS + '/p2')[2] == [PERSONS + '/p2/note.txt'], (cut[:10], under(before, PERSONS + '/p2'))    # (the state: reached)
+    why = delete(root / PERSONS / spelled)
+    assert why and NOT_SETTLED in str(why), why
+    assert p2.is_dir() and (p2 / '_cmeta.yaml').is_file() and (root / pr.LIST_FILE).read_bytes() == listed
+    sealed.rmdir()
+    again = delete(root / PERSONS / spelled)
+    after = from_file(row, key)
+    rec = {'the delete said': again, 'the folder is there': p2.exists(), 'the list holds, after': under(after, PERSONS + '/p2'),
+           'under way': bool(after.get('was')), 'counted': counted(root, key)}
+    assert rec == {'the delete said': None, 'the folder is there': False, 'the list holds, after': ([], [], []), 'under way': False, 'counted': {}}, rec

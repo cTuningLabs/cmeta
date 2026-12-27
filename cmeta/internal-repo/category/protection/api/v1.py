@@ -665,6 +665,24 @@ def _err(text):
     return {'return': 1, 'error': text}
 
 
+# Every name of the engine's core (cmeta/protected.py) that this file asks for. A process that was not started again
+# after the engine was upgraded - a server - runs this file on the core that it started with: where that core lacks
+# one of them, the commands of a repository say so before anything is read or written (_repository) - a key file
+# made and nothing sealed after it is worse than no command. (A story reads this list against the file itself.)
+_CORE = ('GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIST_FILE', 'LIST_UNREAD', 'NOTE', 'NOTE_HOURS',
+         'NOTE_NO_LIST', 'PINS', 'Refused', 'Stopped', 'TWICE', 'UID', '_machine_pin', '_meta_items', '_meta_waiting', '_norm',
+         '_pins_ref', '_row_at', '_says_protected', '_tls', 'folder_in_list', 'folders_registered_as', 'forget_protected',
+         'git_attributes', 'gone_said', 'home_of', 'index_not_clear', 'keep_known', 'keep_machine_note', 'keep_protected',
+         'kept_at', 'key_file_readers', 'key_in_file', 'keys_handed', 'known_at', 'known_key', 'known_uid', 'lines_naming',
+         'list_look', 'list_mark', 'list_of', 'machine_memory', 'machine_note', 'memory_fault', 'not_as_registered',
+         'note_is_for', 'note_name', 'note_names_a_list', 'opened_by_this_command', 'other_than_registered', 'pin_of', 'plan',
+         'put_machine_note_back', 'readers_differ', 'refresh', 'registered_as', 'remember_opened', 'rows', 'seal_repository',
+         'sealed_list', 'set_keys', 'sodium_ok', 'status', 'stays_locked_at', 'strict', 'subdir_in_list', 'suspend',
+         'take_new_pin', 'unseal_repository', 'write_key_file')
+OLDER_CORE = ('this process runs the engine of before this command - it was not started again after the engine was '
+              'upgraded: nothing is done (start it again, or ask from a shell)')
+
+
 ############################################################################################################
 class Category(InitCategory):
 
@@ -1455,9 +1473,13 @@ class Category(InitCategory):
         from cmeta import protected as pr
         if not name:
             return None, _err('which repository? cx protection <command> <repository>')
+        if not all(hasattr(pr, word) for word in _CORE):
+            # (a server that was not started again after the engine was upgraded runs this file on its older core:
+            # said before anything of the repository is read or written)
+            return None, _err(OLDER_CORE)
         pr.home_of(self.cm)
         remembered = lambda folder: bool(locked_too) and pr.kept_at(folder) is not None
-        if hasattr(pr, 'folder_in_list') and os.path.isabs(str(name)) and os.path.isdir(str(name)):
+        if os.path.isabs(str(name)) and os.path.isdir(str(name)):
             root = pr.folder_in_list(str(name), pr.list_of(self.cm))
             if root is None:
                 return None, _err('the list of the repositories of this cMeta home could not be read at this moment: '
@@ -1561,10 +1583,8 @@ class Category(InitCategory):
         if not pr._machine_pin(self.cm, row, key):
             key = None
             return None, None, _err('the key of this repository is not the one this machine kept when it first opened it: nothing done')
-        # (kept in the home's list: the folder is this repository here from now on. A server that was not restarted
-        # after the engine was upgraded runs this file on its older core, which keeps no such word)
-        if hasattr(pr, 'remember_opened'):
-            pr.remember_opened(self.cm, row, key)
+        # (kept in the home's list: the folder is this repository here from now on)
+        pr.remember_opened(self.cm, row, key)
         if sealed_for is not None:
             sealed_for.extend(inside)
         return key, row, None
@@ -1665,7 +1685,9 @@ class Category(InitCategory):
                  'uid': 'put the line "artifact:" back as it was',
                  'word': 'cx protection protect <repository> puts the word back (it opens the key first)',
                  'list': 'cx protection protect <repository> says what it needs (--take_clear makes the list anew from what the folder holds: look first)',
-                 'subdir': 'take the line "subdir:" out of its _cmr.yaml'}
+                 'subdir': 'take the line "subdir:" out of its _cmr.yaml',
+                 'subdir_line': 'cx repo unplug <the folder>, then cx repo plug <the folder> (its line of the list then names no '
+                                'subfolder; content that lies in a subfolder is moved into the repository\'s own folder first)'}
 
     def _reindex(self, root, con, opened = False):
         """The repository indexed again: after a protect the index keeps the clear part of each meta alone, after an
@@ -1789,6 +1811,18 @@ class Category(InitCategory):
             return _err('this repository keeps its content in a subfolder (the line "subdir: %s" of its _cmr.yaml): cx '
                         'protection protect does not seal such a repository - the metas of its artifacts would stay in '
                         'clear. Nothing is done' % _words(row['subdir']))
+        in_list = pr.subdir_in_list(root, pr.list_of(self.cm))
+        if in_list:
+            # (`cx repo plug --subdir` writes the subfolder into the folder's line of the home's list too, and the
+            # index reads the content THERE whatever _cmr.yaml says by now)
+            return _err('the list of the repositories of this cMeta home names a subfolder for the content of this '
+                        'repository (the word "subdir: %s" of its line: the index reads the content there, whatever its '
+                        '_cmr.yaml says by now): cx protection protect does not seal such a repository - the metas of its '
+                        'artifacts would stay in clear. Nothing is done. (A repository that keeps its content in its own '
+                        'folder is plugged without that word: cx repo unplug "%s", then cx repo plug "%s". Where the '
+                        'content still lies in that subfolder, move it into the repository\'s own folder first: plugged '
+                        'without the word, what lies in the subfolder is found by no lookup and is not sealed)'
+                        % (_words(in_list), root, root))
         block = (row or {}).get('block') or {}
         first = not os.path.isfile(key_file)
         anew = first                                    # what the sealing may take as the repository's own, with no list
@@ -2332,7 +2366,7 @@ class Category(InitCategory):
                 out['status']['not_as_registered'] = True
             elif not pr.UID.match(row['uid']) and (protected or 'readers' in out):
                 out['status']['no_uid'] = True                      # a protected repository whose line names no UID
-            if row is not None and row.get('subdir') and (protected or 'readers' in out):
+            if ((row is not None and row.get('subdir')) or pr.subdir_in_list(root, pr.list_of(self.cm))) and (protected or 'readers' in out):
                 out['status']['content_in_subfolder'] = True        # (the metas of its artifacts are not sealed by protect)
             if row is not None and not pr.strict(row) and os.path.isfile(os.path.join(root, pr.LIST_FILE)):
                 # a file of the sealed list's name in a repository that _cmr.yaml does not call sealed-only
@@ -2404,8 +2438,9 @@ class Category(InitCategory):
                       'locked, whatever its clear files say later - until a holder writes it back, or "cx protection '
                       'forget" from a shell)')
             if out['status'].get('content_in_subfolder'):
-                print('cMeta warning: _cmr.yaml of this folder names a subfolder for the content of the repository (the line '
-                      '"subdir:"), and a protected repository keeps its content in its own folder: cx protection protect '
+                print('cMeta warning: _cmr.yaml of this folder - or its line of the list of the repositories of this cMeta '
+                      'home - names a subfolder for the content of the repository ("subdir:"), and a protected repository '
+                      'keeps its content in its own folder: cx protection protect '
                       'seals no meta of an artifact in a subfolder - look at what the artifacts there hold in clear')
             if out['status'].get('key_file_not_read'):
                 print('cMeta warning: a file named %s is in the folder and is no key file as the engine writes one (%s): '

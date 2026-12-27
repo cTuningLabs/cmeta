@@ -638,11 +638,23 @@ class CMeta:
         from . import protected as _pr
         home = _pr.home_of(self)
         keys_set = date_set = False
+        if not isinstance(request, dict) and hasattr(request, 'keys'):
+            # A request that is no dictionary and holds its words as one does - a mapping of another kind
+            # (collections.UserDict, a ChainMap, a mapping proxy, a class of its own), or any class that has
+            # keys() - is read as a dictionary from here on: the word of the keys, the date word (below) and the
+            # scope of the call (hide_repos, clearance, allow_repos, write_repos, default_sensitivity:
+            # _access_scoped) are taken out of a dictionary alone. The word of the keys must never reach a command
+            # as an ordinary word, and a call that names a scope must never run without it. A request that has
+            # keys() and cannot be read as a dictionary raises here, before anything is set - as a request that is
+            # no mapping at all does further down.
+            request = dict(request)
         if isinstance(request, dict):
             # The date word of the outermost call is READ first - a word of a request is one of its keys - and its
             # place among the words is worked out: what can raise here (a word whose comparison or text raises, a
-            # request of a class of its own) raises before a key of the call is set. From the first key on,
-            # nothing between "set" and the `try` below raises: neither a key nor a date outlives its call
+            # request of a class of its own) raises before a key of the call is set. From the first key that a
+            # request HANDS on, nothing between "set" and the `try` below raises: neither a handed key nor a date
+            # outlives its call. (The keys of the machine are opened after an EMPTY set was put in place: a failure
+            # there leaves that empty set, which opens nothing.)
             d = request[_pr.DATE_WORD] if _pr.outermost() and _pr.DATE_WORD in request else None
             nd = date_error = after = None
             if d is not None and d != '':
@@ -679,9 +691,10 @@ class CMeta:
             elif _pr.keys() is None and not _pr.opening() and \
                     os.environ.get(_pr.AUTO_ENV, '').strip().lower() in ('yes', 'on', 'true', '1') and home.look():
                 # the owner's machine (a command line only): what opens with a key of this machine by itself
-                saved_keys, keys_set = _pr.set_keys({}), True
+                # (marked as the machine's own: what a command line alone is told asks which keys they are)
+                saved_keys, keys_set = _pr.set_keys(_pr.of_the_machine({})), True
                 _pr.indexed_while_opening()
-                _pr.set_keys(_pr.machine_keys(self))
+                _pr.set_keys(_pr.of_the_machine(_pr.machine_keys(self)))
                 if _pr.indexed_while_opening():
                     # the engine built or mended its index by itself while the keys were being opened - a run that
                     # held no key: the protected repositories that opened are indexed again, with their keys

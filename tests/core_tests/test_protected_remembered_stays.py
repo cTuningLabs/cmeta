@@ -22,6 +22,10 @@ the UID of an artifact of the repository to another folder, in the repository it
 - a protected repository keeps its content in its own folder: `cx protection protect` refuses a repository whose
   descriptor names a subfolder for it (`subdir`: the metas of its artifacts would stay in clear), and a line
   `subdir:` written into the descriptor of a remembered repository locks it;
+- a line `subdir:` that arrives INSIDE a command of the holder - a hand between the look of the command and its
+  index run, the holder's own `cx repo pull` that brings the line, a program that runs on and indexes at once -
+  locks the repository with that very command: the lock and the index read the word at one time, and no record
+  leaves;
 - a second folder with the UID of an artifact INSIDE the protected repository, while the artifact's own clear line
   names another UID: a run that cannot open the repository leaves the record with the folder that it stands for -
   in a run of that repository, in a full rebuild, in a run that only reads the repository for a category that
@@ -51,6 +55,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 
 import pytest
 
@@ -414,7 +419,7 @@ print('OLDER ' + json.dumps(out))
 
 def test_the_commands_run_on_a_core_of_before_these_names_and_end_in_no_traceback(tmp_path):
     """A server that was not started again after the engine was upgraded runs the new files of the commands on its
-    older core: they say so, or do what that core can do."""
+    older core: the commands of a repository say so, and write nothing; an index run and a lookup go on."""
     nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = False)
     word = kept_words(nobody).get('r-team')
     rc, said = holder.run(['-c', OLDER, str(folders['r-team']), uid])
@@ -422,9 +427,9 @@ def test_the_commands_run_on_a_core_of_before_these_names_and_end_in_no_tracebac
     assert line, said[-1500:]
     facts = json.loads(line[-1][6:])
     assert not [k for k, v in facts.items() if str(v[0]).startswith('raised')], facts
-    assert facts['reindex'][0] == 0 and facts['status that opens the key'][0] == 0 and facts['load'][0] == 0, facts
-    assert facts['forget'][0] != 0 and 'was not started again' in facts['forget'][1], facts
-    assert facts['status of the folder'][0] != 0, facts
+    assert facts['reindex'][0] == 0 and facts['load'][0] == 0, facts
+    for command in ('status that opens the key', 'status of the folder', 'forget'):
+        assert facts[command][0] != 0 and 'was not started again' in facts[command][1], (command, facts)
     assert word and kept_words(nobody).get('r-team') == word
 
 
@@ -515,6 +520,406 @@ def test_a_line_subdir_in_the_descriptor_of_a_remembered_repository_locks_it(tmp
     a = U.asked(holder, 'demo.person', 'load', uid)
     assert a['rc'] == 0 and a['names'] == [U.REAL], a
     assert places(records_of(nobody, tmp_path)) == places(records)
+
+
+NO_TEXT = [('a yes', False, 'true'), ('a no', False, 'false'), ('a list', False, '[x]'), ('a dictionary', False, '{a: b}'),
+           ('an empty list', False, '[]'), ('sealed-only and a yes', True, 'true'), ('sealed-only and a no', True, 'false')]
+
+
+@pytest.mark.parametrize('strict,word', [w[1:] for w in NO_TEXT], ids = [w[0] for w in NO_TEXT])
+def test_a_word_subdir_that_is_no_text_in_the_descriptor_of_a_remembered_repository_locks_it_too(tmp_path, strict, word):
+    """The same hand, and a word that is no text: `subdir: true`. What decides whether the repository opens read it
+    as "the file names no subfolder" - the repository opened -, while the index read the content in a folder `True`,
+    found nothing there and let every record of the repository go: a folder planted elsewhere took the UID, the
+    holder was answered that folder and wrote a private value into it in clear. The word is read in ONE way: the
+    repository stays locked as with a text there, its records stand, nothing lands in clear, and no run ends in a
+    traceback."""
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = strict)
+    team, plain = folders['r-team'], folders['r-open']
+    planted = U.person(plain, 'p1', uid, U.PLANTED, U.PLANTED_TEXT, 'planted')
+    assert nobody.cx('repo', 'reindex', 'r-open', '-q')[0] == 0
+    records = records_of(nobody, tmp_path)
+    assert [uid, 'r-team/demo.person/p1'] in places(records) and records['left out'] == [[uid, 'r-open/demo.person/p1']], records
+    cmr = team / '_cmr.yaml'
+    text = cmr.read_text(encoding = 'utf-8')
+    cmr.write_text(text + 'subdir: %s\n' % word, encoding = 'utf-8')
+    rc, a, said = holder.answer('protection', 'status', str(team))
+    assert rc == 0 and a['status'].get('stays_locked') == 'subdir' and 'take the line "subdir:" out' in one_line(said), said[-900:]
+    for who, words in ((holder, ['repo', 'reindex', 'r-team', '-q']), (holder, ['--reindex', '-q']), (nobody, ['repo', 'reindex', 'r-open', '-q'])):
+        rc, said = who.cx(*words)
+        assert 'Traceback' not in said, (words, said[-1200:])
+        assert places(records_of(nobody, tmp_path)) == places(records), words
+        a = U.asked(holder, 'demo.person', 'load', uid)
+        assert a['rc'] != 0 and a['names'] == [] and not answered(a, planted), (words, a)
+    assert records_of(nobody, tmp_path)['left out'] == [[uid, 'r-open/demo.person/p1']]
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] != 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
+    w = U.asked(holder, 'demo.person', 'add', 'r-team:p9', '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] != 0 and U.in_clear(tmp_path) == [], w
+
+    # the word out again: the repository is what it was
+    cmr.write_text(text, encoding = 'utf-8')
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+    assert places(records_of(nobody, tmp_path)) == places(records)
+
+
+@pytest.mark.parametrize('word', ['true', 'false', '[]'], ids = ['a yes', 'a no', 'an empty list'])
+def test_protect_refuses_a_repository_whose_descriptor_names_its_content_by_a_word_that_is_no_text(tmp_path, word):
+    """`subdir: true` in the descriptor of a plain repository: the index reads its content in a folder `True`.
+    protect read the word as "no subfolder" and sealed the repository's own folder - a protected repository of
+    which the index read nothing. It is refused as every repository that names a subfolder is, and nothing is
+    done; with the word out, the same repository is sealed."""
+    nobody, holder, team, p1 = a_home_with_a_content_subfolder(tmp_path)
+    cmr = team / '_cmr.yaml'
+    text = cmr.read_text(encoding = 'utf-8')
+    assert text.count('subdir: content\n') == 1
+    shutil.move(str(team / 'content' / 'demo.person'), str(team / 'demo.person'))
+    (team / 'content').rmdir()
+    cmr.write_text(text.replace('subdir: content\n', 'subdir: %s\n' % word), encoding = 'utf-8')
+    before = U.files_of(team)
+    assert 'demo.person/p1/_desc.yaml' in before
+    protect = ['protection', 'protect', 'r-team', '--for=t-machine', '-q']
+    rc, said = nobody.cx(*protect)
+    assert rc != 0 and 'keeps its content in a subfolder' in one_line(said) and 'Nothing is done' in said, said[-900:]
+    assert U.files_of(team) == before and kept_words(nobody).get('r-team') is None
+
+    cmr.write_text(text.replace('subdir: content\n', ''), encoding = 'utf-8')
+    assert nobody.cx('repo', 'reindex', 'r-team', '-q')[0] == 0
+    rc, said = nobody.cx(*protect)
+    assert rc == 0, said[-900:]
+    assert U.in_clear(team) == [] and U.in_clear(team, U.REAL) == []
+    a = U.asked(holder, 'demo.person', 'load', 'r-team:p1')
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+
+
+ONE_READING = [None, '', '  ', 'x', ' x ', 'a b', 7, 0, 1.5, True, False, [], ['x'], {}, {'a': 'b'}]
+
+
+def test_every_reader_of_the_word_subdir_reads_it_in_one_way(tmp_path):
+    """The word `subdir` has three readers: the descriptor of a folder and its line of the home's list are read by
+    what decides whether a protected repository opens, and the index reads where the content of a repository is.
+    They read ONE word: no word and an empty text name no folder, a text names the folder without the spaces
+    around it, and whatever is no text names the folder that it is written as - never "none" for one reader and a
+    folder for another."""
+    import yaml
+    from cmeta import protected as pr
+    from cmeta import repos
+    for i, word in enumerate(ONE_READING):
+        folder = tmp_path / ('f%d' % i)
+        folder.mkdir()
+        meta = {'artifact': 'r-x,0123456789abcdef', 'category': 'repo'}
+        if word is not None:
+            meta['subdir'] = word
+        (folder / '_cmr.yaml').write_text(yaml.safe_dump(meta), encoding = 'utf-8')
+        expected = '' if word is None else (word.strip() if isinstance(word, str) else repr(word))
+        in_file = pr._read_cmr(str(folder))[3]
+        in_line = pr._line_subdir({'meta': dict(meta)})
+        in_index = repos._get_full_path(str(folder), dict(meta))
+        assert in_file == expected and in_line == expected and pr.subdir_word(word) == expected, (word, in_file, in_line)
+        assert in_index == (os.path.join(str(folder), expected) if expected else str(folder)), (word, in_index)
+    assert pr._line_subdir({'meta': {'subdir': None}}) == '' and pr._line_subdir({}) == '' and pr._line_subdir(None) == ''
+
+
+# ---------------------------------------------------------- the word that arrives INSIDE a command of the holder
+
+INSIDE = '''
+import json, os, runpy, sys
+from cmeta import repos as _repos
+from cmeta import protected as pr
+team, where, word, at = sys.argv[1:5]
+fired = []
+real = getattr(_repos.Repos, at)
+
+def the_hand():
+    if where == 'the descriptor':
+        with open(os.path.join(team, '_cmr.yaml'), 'a', encoding = 'utf-8', newline = '') as f:
+            f.write('subdir: ' + word + chr(10))
+        return
+    file = os.path.join(os.environ['CMETA_HOME'], 'repos.json')
+    with open(file, encoding = 'utf-8') as f:
+        listed = json.load(f)
+    mine = [p for p in listed if os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(team))]
+    assert len(mine) == 1, list(listed)
+    listed[mine[0]].setdefault('meta', {})['subdir'] = word
+    with open(file + '.by-hand', 'w', encoding = 'utf-8') as f:
+        json.dump(listed, f, indent = 2)
+    os.replace(file + '.by-hand', file)
+
+def wrapped(self, *a, **k):
+    if not fired:
+        looked = [r.get('gone') for r in pr.rows()]                 # (the look of the command, made before the hand)
+        the_hand()
+        fired.append(at)
+        print('HOOK FIRED ' + json.dumps({'at': at, 'looked': looked}), flush = True)
+    return real(self, *a, **k)
+
+setattr(_repos.Repos, at, wrapped)
+sys.argv = ['cx'] + sys.argv[5:]
+try:
+    runpy.run_module('cmeta', run_name = '__main__')
+except SystemExit as e:
+    print('EXIT %s' % e.code, flush = True)
+'''
+
+OWN_RUN, WHOLE_RUN = ['repo', 'reindex', 'r-team', '-q'], ['--reindex', '-q']
+BEFORE_THE_LOOK, AFTER_THE_LOOK = 'index', '_index'
+# (the word, where the hand writes it, where in the command it lands, the command, sealed-only)
+HANDS_INSIDE = [('content', 'the descriptor', BEFORE_THE_LOOK, OWN_RUN, False), ('content', 'the descriptor', BEFORE_THE_LOOK, WHOLE_RUN, False),
+                ('true', 'the descriptor', BEFORE_THE_LOOK, OWN_RUN, True), ('true', 'the descriptor', BEFORE_THE_LOOK, WHOLE_RUN, True),
+                ('content', 'the descriptor', AFTER_THE_LOOK, OWN_RUN, False), ('content', 'the descriptor', AFTER_THE_LOOK, WHOLE_RUN, True),
+                ('true', 'the descriptor', AFTER_THE_LOOK, OWN_RUN, True), ('true', 'the descriptor', AFTER_THE_LOOK, WHOLE_RUN, False),
+                ('content', 'the line of the home', AFTER_THE_LOOK, OWN_RUN, False), ('content', 'the line of the home', AFTER_THE_LOOK, WHOLE_RUN, True),
+                ('content', 'the line of the home', BEFORE_THE_LOOK, WHOLE_RUN, False)]
+
+
+def the_word_of_the_line(home, name = 'r-team', take_out = False):
+    """The word `subdir` of a folder's line of the home's list; take_out: the hand takes it out again."""
+    file = pathlib.Path(home.path) / 'repos.json'
+    listed = json.loads(file.read_text(encoding = 'utf-8'))
+    mine = [line for p, line in listed.items() if os.path.basename(p) == name]
+    assert len(mine) == 1, list(listed)
+    word = (mine[0].get('meta') or {}).get('subdir')
+    if take_out:
+        mine[0]['meta'].pop('subdir')
+        new = file.with_name(file.name + '.by-hand')
+        new.write_text(json.dumps(listed, indent = 2), encoding = 'utf-8')
+        os.replace(str(new), str(file))
+    return word
+
+
+@pytest.mark.parametrize('word,where,at,words,strict', HANDS_INSIDE,
+                         ids = ['%s in %s, %s, %s, %s' % (h[0], h[1], 'before the run looks again' if h[2] == BEFORE_THE_LOOK else 'between the look of the run and its reading',
+                                                       'the whole run' if h[3] == WHOLE_RUN else 'the run of the repository', 'sealed-only' if h[4] else 'protected')
+                                for h in HANDS_INSIDE])
+def test_a_line_subdir_that_arrives_inside_a_command_of_the_holder_loses_no_record(tmp_path, word, where, at, words, strict):
+    """The line `subdir:` arrives WHILE a command of the holder runs - after the command looked at its repositories
+    (they opened) and before its index run reads the descriptor: what a pull does, which brings the files and
+    indexes at once. Whether a remembered repository opens was decided from a look that a process keeps for some
+    seconds, and the index run read the descriptor anew: the lock said "opens", the run looked for the content in
+    the subfolder, found nothing there, and every record of the repository left the index - a folder planted
+    elsewhere took the UID, the holder was answered that folder and wrote a private value into it in clear.
+    The lock and the index read the word at ONE TIME: every index run looks again before it decides (the hand
+    before that look), and it asks the lock about the very text that it has just read (the hand between that look
+    and the reading; the word in the descriptor, or in the folder's line of the home's list). No record leaves, the
+    holder is answered nothing while the word is there, nothing lands in clear; with the word out again the
+    repository is what it was, with no index run between."""
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = strict)
+    team, plain = folders['r-team'], folders['r-open']
+    planted = U.person(plain, 'p1', uid, U.PLANTED, U.PLANTED_TEXT, 'planted')
+    assert nobody.cx('repo', 'reindex', 'r-open', '-q')[0] == 0
+    records = records_of(nobody, tmp_path)
+    assert [uid, 'r-team/demo.person/p1'] in places(records) and records['left out'] == [[uid, 'r-open/demo.person/p1']], records
+    cmr = team / '_cmr.yaml'
+    text = cmr.read_text(encoding = 'utf-8')
+
+    rc, said = holder.run(['-c', INSIDE, str(team), where, word, at] + words)
+    hook = [json.loads(l[len('HOOK FIRED '):]) for l in said.splitlines() if l.startswith('HOOK FIRED ')]
+    # the hand landed INSIDE the command, once, after a look of the command that said "opens"
+    assert hook == [{'at': at, 'looked': ['']}] and 'Traceback' not in said, said[-1500:]
+    if where == 'the descriptor':
+        assert cmr.read_text(encoding = 'utf-8') == text + 'subdir: %s\n' % word and the_word_of_the_line(holder) is None
+    else:
+        assert cmr.read_text(encoding = 'utf-8') == text and the_word_of_the_line(holder) == word
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], (after, said[-1500:])
+    # the run says which way it went: the look again held a run that names the repository; the text that the run
+    # read carried the repository over
+    held_by_the_look = at == BEFORE_THE_LOOK and words == OWN_RUN
+    assert ('is not indexed again' in one_line(said)) == held_by_the_look, said[-1500:]
+    assert ('is not read as its descriptor is now' in one_line(said)) == (not held_by_the_look), said[-1500:]
+    assert ('names a subfolder for its content' in one_line(said)), said[-1500:]
+
+    gone = 'subdir' if where == 'the descriptor' else 'subdir_line'
+    rc, a, said = holder.answer('protection', 'status', str(team))
+    assert rc == 0 and a['status'].get('stays_locked') == gone, said[-900:]
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] != 0 and a['names'] == [] and not answered(a, planted), a
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] != 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
+
+    # the word out again, and no index run: the repository is what it was, and what the holder writes is sealed
+    if where == 'the descriptor':
+        cmr.write_text(text, encoding = 'utf-8')
+    else:
+        assert the_word_of_the_line(holder, take_out = True) == word
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] == 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], after
+
+
+GIT = ['git', '-c', 'user.name=A made-up hand', '-c', 'user.email=hand@example.invalid', '-c', 'commit.gpgsign=false',
+       '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', '-c', 'init.defaultBranch=main']
+
+
+def git(folder, *words):
+    """git in a folder of the test's box, with a made-up name given on its command line; its output."""
+    env = dict(os.environ)
+    env['GIT_TERMINAL_PROMPT'] = '0'
+    done = subprocess.run(GIT + list(words), cwd = str(folder), stdout = subprocess.PIPE, stderr = subprocess.STDOUT, stdin = subprocess.DEVNULL,
+                          text = True, env = env, timeout = 180)
+    assert done.returncode == 0, (words, done.stdout[-800:])
+    return done.stdout
+
+
+def as_a_clone(box, home, team):
+    """The folder of the repository becomes a clone of a remote that is a folder of the box (no port, no network),
+    its line of the home's list says so as the line of a clone that `cx repo pull <url>` made does, and a second
+    clone is the folder of a hand that may push and holds no key: (that folder, the branch)."""
+    git(team, 'init', '-q')
+    for word, value in (('core.autocrlf', 'false'), ('core.safecrlf', 'false'), ('pull.rebase', 'false'), ('pull.ff', 'only'), ('commit.gpgsign', 'false')):
+        git(team, 'config', word, value)
+    git(team, 'add', '-A')
+    git(team, 'commit', '-q', '-m', 'a made-up repository')
+    remote = box / 'remote.git'
+    git(box, 'clone', '-q', '--bare', str(team), str(remote))
+    git(team, 'remote', 'add', 'origin', str(remote))
+    git(team, 'fetch', '-q', 'origin')
+    branch = git(team, 'rev-parse', '--abbrev-ref', 'HEAD').strip()
+    git(team, 'branch', '-q', '--set-upstream-to=origin/' + branch, branch)
+    hand = box / 'hand'
+    git(box, 'clone', '-q', str(remote), str(hand))
+    file = pathlib.Path(home.path) / 'repos.json'
+    listed = json.loads(file.read_text(encoding = 'utf-8'))
+    mine = [p for p in listed if pathlib.Path(p) == team]
+    assert len(mine) == 1, list(listed)
+    listed[mine[0]].setdefault('meta', {})['method'] = 'git'
+    file.write_text(json.dumps(listed, indent = 2), encoding = 'utf-8')
+    return hand, branch
+
+
+PULL_ONE, PULL_ALL = ['repo', 'pull', 'r-team', '-q'], ['repo', 'pull', '-q']
+PULLS = [('a note', '# a made-up note', PULL_ONE, False), ('a text', 'subdir: content', PULL_ONE, False), ('a yes', 'subdir: true', PULL_ONE, False),
+         ('a text', 'subdir: content', PULL_ALL, False), ('a text', 'subdir: content', PULL_ONE, True)]
+
+
+@pytest.mark.parametrize('line,words,strict', [p[1:] for p in PULLS],
+                         ids = ['%s, %s, %s' % (p[0], 'the pull of the repository' if p[2] == PULL_ONE else 'the pull of every repository', 'sealed-only' if p[3] else 'protected')
+                                for p in PULLS])
+def test_a_line_subdir_brought_by_the_holder_s_own_pull_loses_no_record(tmp_path, line, words, strict):
+    """The ordinary way by which a folder comes to say something else: somebody who may push to the remote of the
+    repository, and holds no key, pushes ONE line into its descriptor, and the holder runs `cx repo pull` - git
+    brings the line, and the index run follows at once in the same command, inside the seconds for which the
+    command keeps its look. A note changes nothing. A line `subdir:` locks the repository with that very pull: no
+    record leaves, the holder is answered nothing, nothing lands in clear - and the next pull, which brings the
+    descriptor as it was, makes the repository what it was."""
+    if shutil.which('git') is None:
+        pytest.skip('no git here')
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = strict)
+    team, plain = folders['r-team'], folders['r-open']
+    planted = U.person(plain, 'p1', uid, U.PLANTED, U.PLANTED_TEXT, 'planted')
+    assert nobody.cx('repo', 'reindex', 'r-open', '-q')[0] == 0
+    before = U.files_of(team)
+    hand, branch = as_a_clone(tmp_path, holder, team)
+    assert {k: v for k, v in U.files_of(team).items() if not k.startswith('.git/')} == before       # (git changed no file of the repository)
+    assert holder.cx('repo', 'reindex', 'r-team', '-q')[0] == 0                                     # (the index knows what the line says by now)
+    rc, said = holder.cx(*words)                                                                     # (a pull that brings nothing)
+    assert rc == 0 and 'Updating git repository' in said, said[-1500:]
+    records = records_of(nobody, tmp_path)
+    assert [uid, 'r-team/demo.person/p1'] in places(records) and records['left out'] == [[uid, 'r-open/demo.person/p1']], records
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+
+    # the hand without the key: one line into the descriptor, pushed to the remote; then the pull of the holder
+    cmr = team / '_cmr.yaml'
+    text = cmr.read_text(encoding = 'utf-8')
+    with open(hand / '_cmr.yaml', 'a', encoding = 'utf-8', newline = '') as f:
+        f.write(line + '\n')
+    git(hand, 'commit', '-q', '-a', '-m', 'a made-up change')
+    git(hand, 'push', '-q', 'origin', branch)
+    rc, said = holder.cx(*words)
+    assert cmr.read_text(encoding = 'utf-8') == text + line + '\n' and 'Traceback' not in said, said[-1500:]   # the line ARRIVED
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], (after, said[-1500:])
+    rc, a, status = holder.answer('protection', 'status', str(team))
+    locked = a['status'].get('stays_locked')
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert not answered(a, planted) and not answered(w, planted) and U.in_clear(tmp_path) == [], (a, w)
+    if not line.startswith('subdir'):
+        assert not locked and a['rc'] == 0 and a['names'] == [U.REAL] and w['rc'] == 0, (locked, a, w)
+        return
+    assert locked == 'subdir' and LOCKED in said and a['rc'] != 0 and a['names'] == [] and w['rc'] != 0, (locked, said[-1500:], a, w)
+
+    # the descriptor as it was, pushed and pulled: the repository is what it was
+    (hand / '_cmr.yaml').write_text(text, encoding = 'utf-8', newline = '')
+    git(hand, 'commit', '-q', '-a', '-m', 'the line out again')
+    git(hand, 'push', '-q', 'origin', branch)
+    rc, said = holder.cx(*words)
+    assert cmr.read_text(encoding = 'utf-8') == text and 'Traceback' not in said, said[-1500:]
+    rc, a, status = holder.answer('protection', 'status', str(team))
+    assert not a['status'].get('stays_locked'), status[-900:]
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] == 0 and a['names'] == [U.REAL], a
+    w = U.asked(holder, 'demo.person', 'update', uid, '--meta.salary=' + U.PRIVATE, '-q')
+    assert w['rc'] == 0 and not answered(w, planted) and U.in_clear(tmp_path) == [], w
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], after
+
+
+RUNS_ON_AND_INDEXES = '''
+import json, os, sys
+from cmeta import CMeta
+from cmeta import protected as pr
+team, uid, whole = sys.argv[1], sys.argv[2], sys.argv[3] == 'whole'
+cm = CMeta()
+r = cm.access({'category': 'demo.person', 'command': 'load', 'arg1': uid, 'con': False})
+out = {'start': [r.get('return'), ((r.get('artifact') or {}).get('cmeta') or r.get('cmeta') or {}).get('name')], 'looked': [x.get('gone') for x in pr.rows()]}
+with open(os.path.join(team, '_cmr.yaml'), 'a', encoding = 'utf-8', newline = '') as f:
+    f.write('subdir: content' + chr(10))
+r = cm.repos.index(clean = whole, con = False, add_repo_paths = [] if whole else [team])
+out['run'] = [r.get('return'), len(r.get('stays_locked') or [])]
+r = cm.access({'category': 'demo.person', 'command': 'load', 'arg1': uid, 'con': False})
+out['later'] = [r.get('return'), ((r.get('artifact') or {}).get('cmeta') or r.get('cmeta') or {}).get('name')]
+print('RUNS-ON ' + json.dumps(out))
+'''
+
+
+@pytest.mark.parametrize('run', ['own', 'whole'], ids = ['its run of the repository', 'its whole run'])
+def test_a_program_that_runs_on_and_indexes_at_once_after_a_hand_loses_no_record(tmp_path, run):
+    """One process that runs on - a server, a script: it looked at its repositories (they opened), a hand writes
+    `subdir:` into the descriptor, and the process runs the index at once, inside the seconds for which it keeps
+    its look. The run looks again first: the records stand, and the process is answered nothing from then on."""
+    nobody, holder, folders, uid = U.made(tmp_path, 'warn', TEAM_FIRST, strict = False)
+    team, plain = folders['r-team'], folders['r-open']
+    planted = U.person(plain, 'p1', uid, U.PLANTED, U.PLANTED_TEXT, 'planted')
+    assert nobody.cx('repo', 'reindex', 'r-open', '-q')[0] == 0
+    records = records_of(nobody, tmp_path)
+    rc, said = holder.run(['-c', RUNS_ON_AND_INDEXES, str(team), uid, run])
+    line = [l for l in said.splitlines() if l.startswith('RUNS-ON ')]
+    assert line and 'Traceback' not in said, said[-1500:]
+    facts = json.loads(line[-1][8:])
+    assert facts['start'] == [0, U.REAL] and facts['looked'] == [''], facts
+    assert facts['run'] == [0, 0 if run == 'whole' else 1] and facts['later'][0] != 0 and facts['later'][1] is None, facts
+    after = records_of(nobody, tmp_path)
+    assert places(after) == places(records) and after['left out'] == records['left out'], after
+    a = U.asked(holder, 'demo.person', 'load', uid)
+    assert a['rc'] != 0 and a['names'] == [] and not answered(a, planted) and U.in_clear(tmp_path) == [], a
+
+
+def test_what_an_index_run_asks_of_the_text_that_it_has_just_read():
+    """The question of an index run about the descriptor that it has in its hand (protected.read_elsewhere): a
+    folder whose line of the home's list keeps a protected repository, and a text that names a subfolder for the
+    content - by any word that names one, in the descriptor or in the line -, is locked for that run; a folder whose
+    line keeps nothing of one is asked nothing."""
+    from cmeta import protected as pr
+    name = 'r-x,0123456789abcdef'
+    kept = {'meta': {'registered': name, pr.KEPT: {'uid': '0123456789abcdef', 'sealed_only': False}}}
+    odd = {'meta': {'registered': name, pr.KEPT: 'yes'}}            # (a word that is not as the engine writes it: locked too)
+    plain = {'meta': {'registered': name}}
+    for word in ('content', ' x ', True, False, 0, [], {'a': 'b'}):
+        assert pr.read_elsewhere(kept, {'artifact': name, 'subdir': word}) == 'subdir', word
+        assert pr.read_elsewhere(odd, {'artifact': name, 'subdir': word}) == 'subdir', word
+        assert [pr.read_elsewhere(line, {'artifact': name, 'subdir': word}) for line in (plain, {}, None)] == ['', '', ''], word
+    for word in (None, '', '  '):
+        assert pr.read_elsewhere(kept, {'artifact': name, 'subdir': word}) == '', word
+    assert pr.read_elsewhere(kept, {'artifact': name}) == '' and pr.read_elsewhere(kept, None) == ''
+    with_line = {'meta': dict(kept['meta'], subdir = 'content')}
+    assert pr.read_elsewhere(with_line, {'artifact': name, 'subdir': 'content'}) == 'subdir_line'
+    assert pr.GONE['subdir'] != pr.GONE['subdir_line']
 
 
 # ------------------------------------------------- a second folder with the UID, inside the protected repository

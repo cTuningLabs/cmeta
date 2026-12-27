@@ -980,38 +980,48 @@ class Category(InitCategory):
         arg1: str,  # What the caller named.
         artifacts: list,  # What it met (as find returns them).
         what: str,  # What was about to be done ("updating an artifact", ...).
+        made: bool = False,  # The name met nothing, and an artifact is about to be MADE for it.
+        sealed: bool = True,  # What is about to be written is content (an update); False: a delete, a move, a copy.
     ):
         """
             The error when a name with no repository in front - a UID, an alias, a pattern - is about to be WRITTEN
-            in a category that keeps no index, while a protected repository of this home that STAYS LOCKED on this
-            machine (cmeta/protected.py: stays_locked_at - its folder no longer says what the machine remembers of
-            it, and nothing of it is read) holds a folder of the category; else None.
+            in a category that keeps no index, while a protected repository of this home that this machine
+            remembers and that DID NOT OPEN for this call (cmeta/protected.py: does_not_open_at - its folder stays
+            locked: it no longer says what the machine remembers of it; or its key file or its sealed list is in
+            its place and opens nothing; either way nothing of it is read) holds a folder of the category; else
+            None.
 
             In a category with an index the record of an artifact of such a repository STANDS, and its UID is given
-            to no other folder. A category without one keeps no record: its scan passes the locked folder over, and
+            to no other folder. A category without one keeps no record: its scan passes the folder over, and
             what the name met lies in ANOTHER repository - where somebody who writes that repository, and holds no
-            key, makes a folder under any name. What is written there is not sealed. (A `load` or a `find` by such
-            a name is answered that folder: the page says so. A protected repository that is as the machine
-            remembers it is asked nothing here: its folders are there for the scan, and one name that meets an
-            artifact inside it and one outside is not written through.)
+            key, makes a folder under any name. What is written there is not sealed; what is deleted, moved or
+            copied there (`sealed` False) may not be the artifact that was meant. With `made` the name met nothing
+            at all, and what a command would make for it (`update --create`, `set`, `get`) is made in another
+            repository too. (A `load` or a `find` by such a name is answered the other folder: the page says so. A
+            protected repository that opens for the call is asked nothing here: its folders are there for the scan,
+            and one name that meets an artifact inside it and one outside is not written through. Neither is one
+            that the call simply holds no key of - a visitor, a shell that opens nothing by itself: it is hidden
+            from such a call, as every protected repository whose key a call does not hold.)
 
             Args:
                 ctx (dict): cMeta context.
                 arg1 (str): What the caller named.
                 artifacts (list): The artifacts found.
                 what (str): What was about to be done.
+                made (bool): Nothing was found, and an artifact is about to be made for the name.
+                sealed (bool): Whether what is about to be written is content that would be sealed there.
 
             Returns:
                 dict or None: A cMeta error dictionary, or None when the write may go on.
         """
 
-        if not arg1 or not isinstance(arg1, str) or len(artifacts) == 0:
+        if not arg1 or not isinstance(arg1, str) or (len(artifacts) == 0 and not made):
             return None
 
         from . import protected as _pr
 
         # (a home with no protected repository has no row, and is asked nothing more)
-        locked = [row['root'] for row in _pr.rows() if _pr.stays_locked_at(row['root'])]
+        locked = [row['root'] for row in _pr.rows() if _pr.does_not_open_at(row['root'])]
 
         if not locked:
             return None
@@ -1048,13 +1058,142 @@ class Category(InitCategory):
         paths = ', '.join(repos.name_said(a.get('path', '')) for a in artifacts[:3]) + \
                 (' and %d more' % (len(artifacts) - 3) if len(artifacts) > 3 else '')
 
+        # (a folder that stays locked is said as before; a repository whose files are all in their place and that
+        # did not open - a key file or a sealed list that opens nothing - in words of its own)
+        stays = bool(_pr.stays_locked_at(holds[0]))
+        which = 'that stays locked on this machine' if stays else 'that this machine remembers and that did not open for this command'
+        unread = 'a folder that stays locked' if stays else 'a repository that did not open'
+        way = 'how the locked folder is put right' if stays else 'why it does not open'
+
+        if not artifacts:
+            met = ('and it met nothing elsewhere: what would be made for it now lies in another repository, where nothing '
+                   'is sealed. Nothing is made, and nothing is written')
+        elif sealed:
+            met = f'and what it met lies elsewhere ({paths}): what is written there is not sealed. Nothing is written'
+        else:
+            met = f'and what it met lies elsewhere ({paths}): it may not be the artifact that was meant. Nothing is done'
+
         return {'return':1, 'error':f'{what} refused: the category "{category_alias}" keeps no index, and a protected repository of '
-                                    f'this home that stays locked on this machine ({repos.name_said(holds[0])}) holds a folder of '
+                                    f'this home {which} ({repos.name_said(holds[0])}) holds a folder of '
                                     f'it. "{arg1}" may name an artifact of that repository - where there is no index, no record '
-                                    f'stands for one, and nothing of a folder that stays locked is read - and what it met lies '
-                                    f'elsewhere ({paths}): what is written there is not sealed. Nothing is written. A name with '
+                                    f'stands for one, and nothing of {unread} is read - {met}. A name with '
                                     f'its repository in front ("<repository>:{arg1}") names what is meant; cx protection status '
-                                    f'"{holds[0]}" says how the locked folder is put right'}
+                                    f'"{holds[0]}" says {way}'}
+
+    ###############################################################################################
+    def _made_in_the_place_of_a_hidden_artifact(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str,  # What the caller named.
+        what: str,  # What was about to be done ("updating an artifact", ...).
+    ):
+        """
+            The error when a command that writes into the artifact it finds, and MAKES one where it finds none
+            (`update --create`, `set`, `get`), found nothing under a name with no repository in front, while the
+            name may be the name of an artifact in a protected repository of this home that this machine
+            remembers and that did not open for this call (cmeta/protected.py: does_not_open_at); else None. Such
+            an artifact is hidden from the call - "not found" -, and what the command would make in its place lies
+            in another repository (the home's own), where nothing is sealed.
+
+            In a category with an index: a record of that name - the alias, or the UID; one that the index keeps,
+            or one of a folder that it left out - stands in such a repository (Repos._carries). A call whose keys
+            were handed to it (a server's call for a person) and
+            hold none under a UID of that repository is told nothing of what the repository holds: it is hidden
+            from such a call, and the call makes its own artifact as before. In a category without an index no
+            record says what the folder holds: every such name is refused while the repository holds a folder of
+            the category (_written_beside_a_locked_folder). A plain `add` makes a new artifact under the name it
+            is given, as before: it writes into no artifact that it expected to find.
+
+            Args:
+                ctx (dict): cMeta context.
+                arg1 (str): What the caller named.
+                what (str): What was about to be done.
+
+            Returns:
+                dict or None: A cMeta error dictionary, or None when the artifact may be made.
+        """
+
+        if not arg1 or not isinstance(arg1, str):
+            return None
+
+        from . import protected as _pr
+
+        # (a home with no protected repository has no row, and is asked nothing more)
+        if not _pr.rows():
+            return None
+
+        category = ctx['category_artifact']
+
+        if (category.get('cmeta') or {}).get('no_index', False):
+            return self._written_beside_a_locked_folder(ctx, arg1, [], what, made = True)
+
+        closed = [row['root'] for row in _pr.rows() if _pr.does_not_open_at(row['root'])]
+
+        if not closed:
+            return None
+
+        r = utils.names.parse_cmeta_obj(arg1, key="artifact", fail_on_error = False)
+        if r['return'] >0:
+            return None
+
+        parts = r['obj_parts']
+        alias, uid = parts.get('artifact_alias'), parts.get('artifact_uid')
+
+        if parts.get('artifact_repo_alias') or parts.get('artifact_repo_uid'):
+            return None
+
+        if not uid and (not alias or '*' in alias or '?' in alias):
+            return None
+
+        repos = self.cm.repos
+
+        r = repos.find_in_index(str((category.get('cmeta_ref_parts') or {}).get('artifact_alias') or ''), None, None, None,
+                                only_uids = True, scope = False)
+        if r['return'] >0:
+            return None
+
+        index = r.get('index') or {}
+        kept = index.get(repos.KEY_INDEX_UIDS) or {}
+        left_out = index.get(repos.KEY_INDEX_LEFT_OUT) or {}
+
+        if uid:
+            uids = [str(uid).strip().lower()]
+        else:
+            # (by its alias: the UIDs that the index knows the alias for - and the UIDs under which it holds a folder
+            # of that alias only as LEFT OUT. The aliases of the index are those of the records that it keeps: a
+            # folder left out whose twin is in the index no more - the index file of a category that a run did not
+            # know holds it so - is the hidden artifact, and its alias is in no list)
+            wanted = str(alias).lower()
+            uids = list((index.get(repos.KEY_INDEX_LOWERCASE_ALIASES) or {}).get(wanted) or [])
+            uids += [one for one, records in left_out.items() if one not in uids and
+                     any(str(((record or {}).get('cmeta_ref_parts') or {}).get('artifact_alias') or '').lower() == wanted
+                         for record in records or [])]
+
+        same = lambda a, b: os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+        for one in uids:
+            for record in [kept.get(one)] + list(left_out.get(one) or []):
+                path = (record or {}).get('path', '')
+                row = _pr.row_of(path) if path else None
+
+                if row is None or not any(same(row['root'], root) for root in closed) or not repos._carries(record, one):
+                    continue
+
+                # (a call whose keys were handed to it and hold none of this repository's: told nothing)
+                if _pr.keys_handed() and not _pr.handed_a_key_of(row['root']):
+                    continue
+
+                stays = bool(_pr.stays_locked_at(row['root']))
+                which = 'that stays locked on this machine' if stays else 'that this machine remembers and that did not open for this command'
+                way = 'how the locked folder is put right' if stays else 'why it does not open'
+
+                return {'return':1, 'error':f'{what} refused: "{arg1}" is the name of an artifact in a protected repository of this '
+                                            f'home {which} ({repos.name_said(row["root"])}). It is not found for this command, and '
+                                            f'what would be made in its place now lies in another repository, where nothing is '
+                                            f'sealed. Nothing is made, and nothing is written. cx protection status '
+                                            f'"{row["root"]}" says {way}'}
+
+        return None
 
     ###############################################################################################
     def _uid_of_a_protected_artifact(
@@ -1340,6 +1479,11 @@ class Category(InitCategory):
             if r['return']!=16 or not create: 
                 return r
 
+            # (the name met nothing - and may be the name of an artifact in a protected repository that did not
+            # open for this call: what would be made in its place lies elsewhere, in clear)
+            r = self._made_in_the_place_of_a_hidden_artifact(ctx, arg1, 'updating an artifact')
+            if r: return r
+
             r = self.create_(ctx, arg1, **create_params)
             if r['return']>0: return r
 
@@ -1367,7 +1511,8 @@ class Category(InitCategory):
         no_index = category_cmeta.get('no_index', False)
 
         # A write that names no repository, in a category that keeps no index, while a protected repository that
-        # holds a folder of the category stays locked on this machine: nothing is written
+        # holds a folder of the category did not open for this call (it stays locked on this machine, or its key
+        # file or its sealed list opens nothing): nothing is written
         if no_index:
             r = self._written_beside_a_locked_folder(ctx, arg1, artifacts, 'updating an artifact')
             if r: return r
@@ -1808,6 +1953,13 @@ class Category(InitCategory):
         category_cmeta = ctx['category_artifact']['cmeta']
         sharding_slices = category_cmeta.get('sharding_slices')
         no_index = category_cmeta.get('no_index', False)
+
+        # A name with no repository in front, in a category that keeps no index, while a protected repository that
+        # holds a folder of the category did not open for this call: what the name met lies elsewhere, and may
+        # not be the artifact that was meant - nothing is deleted
+        if no_index:
+            r = self._written_beside_a_locked_folder(ctx, arg1, artifacts, 'deleting an artifact', sealed = False)
+            if r: return r
 
         # The scope of this call: a repository it may not write into - refused before any artifact is touched
         walls = {}
@@ -3085,6 +3237,13 @@ class Category(InitCategory):
                 command2 = 'renaming'
 
 
+        # A name with no repository in front, in a category that keeps no index, while a protected repository that
+        # holds a folder of the category did not open for this call: what the name met lies elsewhere, and may
+        # not be the artifact that was meant - nothing is moved, renamed or copied
+        if (ctx['category_artifact'].get('cmeta') or {}).get('no_index', False):
+            r = self._written_beside_a_locked_folder(ctx, arg1, artifacts, command2 + ' an artifact', sealed = False)
+            if r: return r
+
         # Check if new target repo
         target_repo_path = None
         target_repo_cmeta = None
@@ -4131,6 +4290,11 @@ class Category(InitCategory):
                 return r
 
             # Artifact doesn't exist, create it
+            # (the name met nothing - and may be the name of an artifact in a protected repository that did not
+            # open for this call: what would be made in its place lies elsewhere, in clear)
+            rc = self._made_in_the_place_of_a_hidden_artifact(ctx, arg1, 'creating an artifact')
+            if rc: return rc
+
             rc = self.create_(ctx, arg1, tags=tags, meta=meta, yaml=yaml, virtual=virtual, path=path, **desc_options)
             if rc['return'] > 0:
                 return rc
@@ -4226,6 +4390,11 @@ class Category(InitCategory):
                 return r
 
             # Artifact doesn't exist, create it
+            # (the name met nothing - and may be the name of an artifact in a protected repository that did not
+            # open for this call: what would be made in its place lies elsewhere, in clear)
+            r = self._made_in_the_place_of_a_hidden_artifact(ctx, arg1, 'creating an artifact')
+            if r: return r
+
             r = self.create_(ctx, arg1, tags=tags, meta=meta, yaml=yaml, virtual=virtual, path=path)
             if r['return'] > 0:
                 return r

@@ -1567,7 +1567,8 @@ def story(tmp_path_factory):
                 rc, out = home.run(['-m', 'cmeta'] + words, timeout = 120)
             except subprocess.TimeoutExpired:
                 rc, out = None, 'NOT ENDED in two minutes'
-            s['pipe'][name] = {'rc': rc, 'out': out, 'still a pipe': not lists['r-to'].is_file() and os.path.lexists(str(lists['r-to']))}
+            # (os.path.isfile: pathlib's is_file raises before Python 3.13 when the instances of the system's pipe are busy)
+            s['pipe'][name] = {'rc': rc, 'out': out, 'still a pipe': not os.path.isfile(str(lists['r-to'])) and os.path.lexists(str(lists['r-to']))}
 
     if sys.platform != 'win32':
         os.remove(str(lists['r-to']))

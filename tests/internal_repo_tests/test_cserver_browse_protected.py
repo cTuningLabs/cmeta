@@ -7,6 +7,9 @@ _desc, which the connection index of every viewer never reads. A call that holds
 and an artifact's "connected" lists as they were before the sealing; a call without it sees nothing of the sealed
 artifacts - not from the index, and not from the browser's cache of the time the files were clear.
 
+In a repository of sealed files only the NAME of an artifact is in the sealed part of its meta: a node of the graph says
+it to a call that holds the key, as the rows of a search do, and to no other call.
+
 Throwaway keys and made-up names only. The story runs once, in a cMeta home of its own under pytest's temporary
 folder; every step is a process of its own.
 
@@ -196,3 +199,102 @@ def test_with_the_key_the_connected_lists_are_the_plain_ones(story):
 
 def test_with_the_key_a_word_of_a_sealed_desc_is_found(story):
     assert story['open']['word'] == ['deal-2']
+
+
+# the graph asked for the names that its nodes show (a name that an artifact's meta keeps: in a repository of sealed
+# files only the index holds the clear part of a meta alone, and the name is in the sealed part)
+PROBE_NAMES = '''
+import json, sys
+from cmeta import CMeta
+from cmeta import protected as pr
+cm = CMeta()
+pr.home_of(cm)
+keys = pr.machine_keys(cm) if sys.argv[1] == 'key' else {}
+URLS = {'url': 'http://127.0.0.1:8004/browse?', 'url_files': 'http://127.0.0.1:8004/browse/', 'url_server': 'http://127.0.0.1:8004/'}
+
+def web(**query):
+    q = {'category': 'cserver.browse', 'command': 'web', 'con': False, 'urls': dict(URLS), 'query': query, 'misc': {}}
+    if keys:
+        q['protection_keys'] = keys
+    r = cm.access(q)
+    assert r['return'] == 0, r
+    return r['json']
+
+web(native_action = 'reload')
+g = web(native_action = 'graph', cats = 'demo.gpu', isolated = '1', categories = '0')
+rows = web(native_action = 'search', cats = 'demo.gpu').get('rows', [])
+print('ANSWER ' + json.dumps({'arts': sorted(n['label'] for n in g.get('nodes', []) if n['kind'] == 'artifact'),
+                              'names': sorted([n['label'], n.get('name', '')] for n in g.get('nodes', []) if n['kind'] == 'artifact'),
+                              'rows': sorted([r['alias'], r.get('name', '')] for r in rows), 'error': g.get('error', '')}))
+'''
+
+
+@pytest.fixture(scope = 'module')
+def named(tmp_path_factory):
+    """A repository of sealed files only whose artifacts have a name in their meta, and a public one beside it."""
+    box = tmp_path_factory.mktemp('browse-names')
+    home = Home(box / 'home')
+    rc, out = home.cx('protection', 'check')
+    if rc != 0:
+        pytest.skip('no libsodium on this Python: ' + out[-300:])
+
+    defs, pub, only = box / 'r-defs', box / 'r-open', box / 'r-only'
+    write(defs / '_cmr.yaml', 'artifact: r-defs,0a1b2c3d4e5f6071\ncategory: %s\n' % REPO_CATEGORY)
+    write(pub / '_cmr.yaml', 'artifact: r-open,2c3d4e5f60718293\ncategory: %s\n' % REPO_CATEGORY)
+    write(only / '_cmr.yaml', 'artifact: r-only,3d4e5f6071829304\ncategory: %s\n' % REPO_CATEGORY)
+    write(defs / 'category' / 'demo.gpu' / '_cmeta.yaml',
+          "artifact: %s\ncategory: %s\nlast_api_version: 1\nbase_category_default_api_versions:\n  '1': 1\n" % (GPU, CATEGORY_CATEGORY))
+    write(defs / 'category' / 'demo.gpu' / 'api' / 'v1.py', CATEGORY_CODE)
+    for repo in (defs, pub, only):
+        assert home.cx('repo', 'plug', str(repo), '-q')[0] == 0
+    assert home.cx('--reindex', '-q')[0] == 0
+
+    for repo, folder, alias, name in (('r-open', pub, 'pub-n', 'A Public Made-Up Name'), ('r-only', only, 'deal-n', 'A Made-Up Name'),
+                                      ('r-only', only, 'deal-m', '')):
+        rc, out = home.cx('demo.gpu', 'add', '%s:%s' % (repo, alias), '--tags=demo', '-q')
+        assert rc == 0, out
+        if name:
+            meta = folder / 'demo.gpu' / alias / '_cmeta.json'
+            m = json.loads(meta.read_text(encoding = 'utf-8'))
+            m['name'] = name
+            write(meta, json.dumps(m, indent = 2))
+    assert home.cx('--reindex', '-q')[0] == 0
+    rc, out = home.cx('protection.key', 'person', 't-machine', '--no_passphrase', '--who=a made-up machine', '-q')
+    assert rc == 0, out[-300:]
+
+    def names(key):
+        rc, out = home.run(['-c', PROBE_NAMES, 'key' if key else 'none'])
+        assert rc == 0 and 'ANSWER ' in out, out[-1500:]
+        return json.loads(out.rsplit('ANSWER ', 1)[1].splitlines()[0])
+
+    s = {'plain': names(False)}
+    rc, out = home.cx('protection', 'protect', 'r-only', '--for=t-machine', '--sealed_only', '-q')
+    assert rc == 0, out[-300:]
+    s['the name is in no clear file'] = not any(b'A Made-Up Name' in p.read_bytes() for p in only.rglob('*') if p.is_file())
+    s['locked'] = names(False)
+    s['open'] = names(True)
+    s['locked again'] = names(False)
+    return s
+
+
+def test_the_plain_repository_shows_the_names_that_the_metas_keep(named):
+    p = named['plain']
+    assert p['error'] == '' and p['arts'] == ['deal-m', 'deal-n', 'pub-n'], p
+    assert p['names'] == [['deal-m', ''], ['deal-n', 'A Made-Up Name'], ['pub-n', 'A Public Made-Up Name']], p
+    assert p['rows'] == [['deal-m', ''], ['deal-n', 'A Made-Up Name'], ['pub-n', 'A Public Made-Up Name']], p
+
+
+def test_without_the_key_no_name_of_a_repository_of_sealed_files_only_is_shown(named):
+    assert named['the name is in no clear file']
+    for mode in ('locked', 'locked again'):
+        g = named[mode]
+        assert g['error'] == '' and g['arts'] == ['pub-n'], (mode, g)
+        assert g['names'] == [['pub-n', 'A Public Made-Up Name']] and g['rows'] == [['pub-n', 'A Public Made-Up Name']], (mode, g)
+
+
+def test_with_the_key_a_node_of_the_graph_says_the_name_that_a_sealed_meta_keeps(named):
+    """What search shows for a holder of the key the graph shows too: the name of an artifact is in the sealed part of
+    its meta, and a node drawn for a call that opened the repository says it - as the plain repository's node did."""
+    assert named['open']['rows'] == named['plain']['rows'], named['open']
+    assert named['open']['names'] == named['plain']['names'], named['open']
+    assert named['open']['arts'] == named['plain']['arts'] and named['open']['error'] == ''

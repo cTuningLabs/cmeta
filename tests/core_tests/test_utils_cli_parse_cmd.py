@@ -225,3 +225,10 @@ def test_a_word_below_a_word_that_holds_a_value_read_from_a_file_is_refused_by_t
     assert r['return'] == 1
     assert 'must be a dict' in r['error'] and '"token.a"' in r['error']
     assert 'A-VALUE-THAT-IS-NOT-REPEATED' not in r['error']
+
+
+def test_a_triple_dash_flag_whose_value_holds_an_equals_sign_is_named_without_any_part_of_its_value():
+    r = parse_cmd(['---token=A-VALUE=WITH-ITS-OWN-SIGN'])
+    assert r['return'] == 1
+    assert 'unknown prefix "---"' in r['error'] and '"---token"' in r['error']
+    assert 'A-VALUE' not in r['error'] and 'WITH-ITS-OWN-SIGN' not in r['error']
