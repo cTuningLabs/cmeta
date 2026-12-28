@@ -1036,6 +1036,122 @@ def test_unticked_repositories_apply_whenever_the_address_names_none(cm):
     assert page_config(web(cm))['state']['repos'] == 'local,-my-archive,-old-*'
 
 
+def test_a_hosts_list_comes_to_the_pickers(cm):
+    # a host that lets the page search some repositories (or categories) for a viewer says them in misc "allowed";
+    # the page's config carries them as "offered" - a list, or a text with commas; nothing said, or a word of another
+    # shape: nothing offered, the page as before
+    assert page_config(web(cm))['offered'] == {}
+    c = page_config(web(cm, misc={'allowed': {'repos': ['local', 'a@b', ' c ']}}, repos='local,a@b,c'))
+    assert c['offered'] == {'repos': ['local', 'a@b', 'c']} and c['state']['repos'] == 'local,a@b,c'
+    c = page_config(web(cm, misc={'allowed': {'repos': 'local, x ,', 'cats': 'log'}}))
+    assert c['offered'] == {'repos': ['local', 'x'], 'cats': ['log']}
+    for bad in (None, 'local', ['local'], {'repos': None}, {'repos': []}, {'repos': ['', ' ']}, {'repos': [1, None]},
+                {'other': ['x']}, {'repos': {'a': 1}}):
+        assert page_config(web(cm, misc={'allowed': bad}))['offered'] == {}, bad
+    # the host's list changes nothing the page itself decides: the unticked repositories, the address's own choice
+    set_config(cm, browse_untick_repos='my-archive')
+    c = page_config(web(cm, misc={'allowed': {'repos': ['local']}}))
+    assert c['untick'] == {'repos': ['my-archive']} and c['state']['repos'] == '-my-archive'
+
+
+def _browse_js():
+    import cmeta as cmeta_module
+    js = os.path.join(os.path.dirname(os.path.abspath(cmeta_module.__file__)), 'internal-repo', 'category',
+                      'cserver.browse', 'files', 'js', 'browse.js')
+    with open(js, encoding='utf-8') as f:
+        return f.read()
+
+
+def _js_function(source, name):
+    """The text of a function of a script: from "function <name>(" to its closing brace."""
+    i = source.index('function %s(' % name)
+    depth, j = 0, source.index('{', i)
+    for k in range(j, len(source)):
+        depth += {'{': 1, '}': -1}.get(source[k], 0)
+        if depth == 0:
+            return source[i:k + 1]
+    raise AssertionError('no end of ' + name)
+
+
+def _run_js(tmp_path, body, names):
+    import shutil
+    import subprocess
+    if shutil.which('node') is None:
+        pytest.skip('node is not installed')
+    source = _browse_js()
+    script = tmp_path / 'pickers.js'
+    script.write_text('\n'.join(_js_function(source, n) for n in names) + '\n' + body, encoding='utf-8')
+    p = subprocess.run(['node', str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       timeout=60)
+    assert p.returncode == 0, p.stderr.decode('utf-8', 'replace')
+    return json.loads(p.stdout.decode('utf-8'))
+
+
+PICKER_FUNCTIONS = ('escRe', 'nameIs', 'partsOf', 'tickedIn', 'offeredOf', 'pickList', 'pickNames', 'samePick',
+                    'encodePick')
+
+
+def test_the_pickers_follow_a_hosts_list(tmp_path):
+    # what the page holds: the index's repositories (more than the host lets this viewer search), the host's list of
+    # ten, and an address of before that names nine of them (the tenth came later)
+    index = ['org@r%02d' % i for i in range(1, 15)] + ['new-one']
+    ten = ['org@r%02d' % i for i in range(1, 10)] + ['new-one']
+    nine = ','.join(ten[:9])
+    body = '''
+var options = {repos: %s.map(function (n) { return [n, 1]; }), cats: [['log', 2], ['note', 3]]};
+var OFFERED = {repos: %s, cats: null};
+function on(names) { var o = {}; names.forEach(function (n) { o[n] = true; }); return o; }
+var ten = %s, nine = %s;
+var out = {
+  offered: pickList('repos').map(function (x) { return x[0]; }),
+  cats: pickList('cats').map(function (x) { return x[0]; }),
+  nine_is_all: samePick(pickNames('repos'), nine, ''),
+  ten_is_all: samePick(pickNames('repos'), ten.join(','), ''),
+  star_is_all: samePick(pickNames('repos'), '*', ''),
+  ten_with_another_is_all: samePick(pickNames('repos'), ten.join(',') + ',org@r12', ''),
+  nine_ticked: pickNames('repos').filter(function (n) { return tickedIn(nine, n); }).length,
+  enc_all: encodePick('repos', on(ten)),
+  enc_nine: encodePick('repos', on(ten.slice(0, 9))),
+  enc_one: encodePick('repos', on(['new-one'])),
+  enc_none: encodePick('repos', {}),
+  enc_cats: encodePick('cats', on(['log']))
+};
+options = null;
+out.names_before_the_index = pickNames('repos');
+out.cats_before_the_index = pickNames('cats');
+options = {repos: %s.map(function (n) { return [n, 1]; })};
+OFFERED = {repos: null, cats: null};
+out.plain_list = pickList('repos').length;
+out.plain_enc = encodePick('repos', on(%s.slice(1)));
+out.plain_same = samePick(pickNames('repos'), '-' + %s[0], '');
+console.log(JSON.stringify(out));
+''' % (json.dumps(index), json.dumps(ten), json.dumps(ten), json.dumps(nine), json.dumps(index), json.dumps(index),
+       json.dumps(index))
+    got = _run_js(tmp_path, body, PICKER_FUNCTIONS)
+    # the picker offers the host's ten alone (in the index's order), the categories as the index has them
+    assert got['offered'] == ten and got['cats'] == ['log', 'note']
+    # the whole list is the default (out of the address), by any of its forms; the nine of before are not, and are
+    # read as nine ticked - the page then says which one is not
+    assert got['ten_is_all'] and got['star_is_all'] and got['ten_with_another_is_all']
+    assert not got['nine_is_all'] and got['nine_ticked'] == 9
+    # a choice is written by the names ticked (a name left out would be read by the host as nothing asked: all)
+    assert got['enc_all'] == '' and got['enc_nine'] == nine and got['enc_one'] == 'new-one' and got['enc_none'] == '-*'
+    assert got['enc_cats'] == '-note'                                      # a picker the host says nothing of: as before
+    # before the index answers, a value is read against the host's own names
+    assert got['names_before_the_index'] == ten and got['cats_before_the_index'] == []
+    # a host that says nothing: every repository of the index, and the shortest value as before
+    assert got['plain_list'] == 15 and got['plain_enc'] == '-' + index[0] and not got['plain_same']
+
+
+def test_the_pickers_read_a_value_as_the_server_does(tmp_path):
+    cases = [['', 'a', True], ['*', 'a', True], ['-*', 'a', False], ['-a', 'a', False], ['-a', 'b', True],
+             ['a,b', 'c', False], ['a,b', 'B', True], ['x@a', 'x@a', True], ['a', 'x@a', True], ['-x*', 'x@a', False],
+             ['a,-a', 'a', False], [',,a,', 'a', True]]
+    body = 'var cases = %s;\nconsole.log(JSON.stringify(cases.map(function (c) { return tickedIn(c[0], c[1]); })));\n' % json.dumps(cases)
+    got = _run_js(tmp_path, body, ('escRe', 'nameIs', 'partsOf', 'tickedIn'))
+    assert {tuple(c[:2]): g for c, g in zip(cases, got)} == {tuple(c[:2]): c[2] for c in cases}
+
+
 def test_a_category_declares_its_order_and_the_server_may_change_it(cm):
     r = cm.access({'category': 'category', 'command': 'add', 'arg1': 'local:my.items', 'con': False,
                    'meta': {'browse_sort': 'created,updated'}})

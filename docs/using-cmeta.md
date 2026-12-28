@@ -1718,6 +1718,12 @@ until you tick them - an archive - are unticked whenever an address names none:
 cx config set cserver --meta.browse_untick_repos=my-archive
 ```
 
+A site that lets the page search only some repositories for a viewer hands the page its
+list (`allowed: {repos: [...]}` in the page's `misc`; `cats` the same way): the picker then
+offers those alone and counts them (`9 of 10`), the whole list stays out of the address -
+a reload or a link asks the site again, so a repository it adds later comes in by itself -
+and a line under the bar names the ones not ticked, with **search all**.
+
 A category lists its artifacts by name unless it declares another order: its own meta
 (`browse_sort: -alias` - the engine's `work` and `note` do: their names start with the
 date, so from the end means the latest first; `created,updated` would be by creation,

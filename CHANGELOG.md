@@ -13,6 +13,14 @@ All notable changes to cMeta are documented here, newest first.
   nothing was done`), before any word of it is read: such a request would have run without the scope and the keys that
   it names, which are taken out of a dictionary alone (before, each kind failed further down with an error of its own,
   or ran). Tests: `tests/core_tests/test_request_is_a_dictionary.py`.
+- **The knowledge browser (`cserver.browse`) follows a host's list of repositories.** A host that lets the page search
+  only some repositories (or categories) for a viewer says them in the page's `misc` (`allowed: {repos: [...], cats:
+  [...]}`, a list or a text with commas; the page's config `offered`): the picker offers those alone and says how many
+  of them are ticked (`9 of 10`), the whole list stays out of the address, a choice is written by the names ticked,
+  and a line under the bar names the repositories of the list that are not ticked, with **search all**. Before, the
+  page wrote the host's list into its address, and a reload, a bookmark or a link kept that list: a repository the
+  host added to it later (one unlocked later) was not searched there. Without that word the page is as before.
+  Tests: `tests/internal_repo_tests/test_cserver_browse.py`.
 
 ## 0.50.0
 - **`utils.sys.run`: a script for a person, and a shell instead of the commands.** `save_script` writes each variable

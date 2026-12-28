@@ -228,9 +228,10 @@
       URL_KEYS.forEach(function (k) {
         var v = st[k];
         if (DEFAULT_PICK.hasOwnProperty(k)) {
-          // a picker at the server's default stays out of the address; "all" goes in as "*" when that default
-          // leaves some out, so that a reload keeps it
-          if (v === DEFAULT_PICK[k]) v = ''; else if (!v && DEFAULT_PICK[k]) v = '*';
+          // a picker at the server's default (the same names ticked) stays out of the address; "all" goes in as
+          // "*" when that default leaves some out, so that a reload keeps it
+          if (samePick(pickNames(k), v, DEFAULT_PICK[k])) v = '';
+          else if (!v && DEFAULT_PICK[k]) v = '*';
         }
         if (v) u.searchParams.set(k, v); else u.searchParams.delete(k);
       });
@@ -321,13 +322,54 @@
   // all but my-archive; "-*": none at all), as the server reads it. The server's unticked repositories (Clear goes back
   // to them, the address leaves them out) come in CFG.untick.
   var DEFAULT_PICK = {repos: ((CFG.untick && CFG.untick.repos) || []).map(function (x) { return '-' + x; }).join(','), cats: ''};
+  // What a host lets this page search for this viewer (CFG.offered: {repos: [...], cats: [...]}, from the host's word
+  // misc "allowed"): a picker offers those alone, and an address that names none searches them all - so "all of them"
+  // is the default there, and the address keeps it out (a reload, a bookmark or a link then asks the host again, and a
+  // repository it adds to its list later comes in by itself)
+  var OFFERED = {repos: offeredWord('repos'), cats: offeredWord('cats')};
+  if (OFFERED.repos) DEFAULT_PICK.repos = '';
+  if (OFFERED.cats) DEFAULT_PICK.cats = '';
+  function offeredWord(kind) {
+    var v = CFG.offered && CFG.offered[kind];
+    return (v && v.length) ? v : null;
+  }
   function picked(kind) { return (st[kind] || '').split(',').filter(Boolean); }
-  function pickParts(kind) {
+  function partsOf(value) {
     var keep = [], drop = [];
-    picked(kind).forEach(function (x) {
+    String(value || '').split(',').filter(Boolean).forEach(function (x) {
       if (x.charAt(0) === '-') { if (x.length > 1) drop.push(x.slice(1)); } else if (x !== '*') keep.push(x);
     });
     return {keep: keep, drop: drop};
+  }
+  function pickParts(kind) { return partsOf(st[kind]); }
+  function tickedIn(value, name) {
+    var p = partsOf(value);
+    if (p.keep.length && !p.keep.some(function (w) { return nameIs(name, w); })) return false;
+    return !p.drop.some(function (w) { return nameIs(name, w); });
+  }
+  // the names a picker offers: what the index holds - those a host lets this page search, when it says them
+  function offeredOf(names, offered) {
+    if (!offered) return names;
+    return names.filter(function (n) { return offered.some(function (w) { return nameIs(n, w); }); });
+  }
+  function pickList(kind) {
+    var list = (options && options[kind]) || [];
+    if (!OFFERED[kind]) return list;
+    var keep = offeredOf(list.map(function (x) { return x[0]; }), OFFERED[kind]);
+    return list.filter(function (x) { return keep.indexOf(x[0]) >= 0; });
+  }
+  // the names a value of a picker is read against: the list offered (the host's own names while the index's are not
+  // there yet)
+  function pickNames(kind) {
+    var names = pickList(kind).map(function (x) { return x[0]; });
+    return (!names.length && OFFERED[kind]) ? OFFERED[kind].slice() : names;
+  }
+  // two values of a picker that tick the same names of the list (the same choice written two ways: '' and '*',
+  // the host's whole list by name, ...)
+  function samePick(names, a, b) {
+    if (a === b) return true;
+    if (!names.length) return false;
+    return names.every(function (n) { return tickedIn(a, n) === tickedIn(b, n); });
   }
   function nameIs(name, want) {
     // an alias, alias,UID, the part after "@", or a pattern - as the server matches them
@@ -340,17 +382,16 @@
     if (/[*?[]/.test(w)) return new RegExp('^' + escRe(w).replace(/\\\*/g, '.*').replace(/\\\?/g, '.') + '$').test(n);
     return n === w || (n.indexOf('@') >= 0 && n.split('@')[1] === w);
   }
-  function isTicked(kind, name) {
-    var p = pickParts(kind);
-    if (p.keep.length && !p.keep.some(function (w) { return nameIs(name, w); })) return false;
-    return !p.drop.some(function (w) { return nameIs(name, w); });
-  }
+  function isTicked(kind, name) { return tickedIn(st[kind], name); }
   function encodePick(kind, on) {
     // the shortest value for the names ticked: all ('') , none ('-*'), the few left out, or the few kept
-    var all = ((options && options[kind]) || []).map(function (x) { return x[0]; });
+    var all = pickList(kind).map(function (x) { return x[0]; });
     var yes = all.filter(function (n) { return on[n]; }), no = all.filter(function (n) { return !on[n]; });
     if (!no.length) return '';
     if (!yes.length) return '-*';
+    // a host that narrows the page to its own list keeps the names asked that are on it (a name left out would be
+    // read as nothing asked, so all of them): the ones ticked, by name
+    if (OFFERED[kind]) return yes.join(',');
     return no.length <= yes.length ? no.map(function (n) { return '-' + n; }).join(',') : yes.join(',');
   }
   function pickerLabel(kind) {
@@ -362,6 +403,12 @@
     var shown = none ? 'none' : p.keep.length ? (p.keep.length === 1 ? p.keep[0] : p.keep.length + ' selected') +
                                              (p.drop.length ? ' - ' + p.drop.length : '')
               : p.drop.length ? 'all but ' + (p.drop.length === 1 ? p.drop[0] : p.drop.length) : 'all';
+    if (OFFERED[kind] && options) {
+      // what a host lets this page search: how many of them are ticked ("9 of 10")
+      var offer = pickList(kind), on = offer.filter(function (x) { return isTicked(kind, x[0]); });
+      shown = on.length === offer.length ? 'all' : !on.length ? 'none' : on.length === 1 ? on[0][0] + ' (1 of ' + offer.length + ')'
+            : on.length + ' of ' + offer.length;
+    }
     btn.innerHTML = what + ': <b>' + esc(shown) + '</b> &#9662;';
     btn.classList.toggle('set', shown !== 'all');
     btn.title = none ? 'None ticked' : (p.keep.length ? p.keep.join('\n') : 'All ' + what.toLowerCase()) +
@@ -373,7 +420,7 @@
     var wrap = root.querySelector('.cbr-pick[data-kind="' + kind + '"]');
     var btn = wrap.querySelector('.cbr-pick-btn');
     var pop = wrap.querySelector('.cbr-pick-pop');
-    var list = (options && options[kind]) || [];
+    var list = pickList(kind);
     pop.innerHTML = '';
     var filter = h('input', {type: 'search', placeholder: 'filter ' + list.length + (kind === 'repos' ? ' repositories' : ' categories')});
     var allBtn = h('button', {type: 'button', class: 'cbr-link', title: 'Tick every one'}, 'all');
@@ -590,8 +637,25 @@
     if (!last) return;
     statusLine(last);
     notices(last.notices);
+    offerNote();
     if (st.view === 'search') renderList();
     else if (st.view === 'browse') renderBrowse();
+  }
+  // the repositories a host lets this page search that are not ticked (an older address, a list that grew, an unlock):
+  // said under the bar, with one click to search them all
+  function offerNote() {
+    var box = $('cbr-notices');
+    if (!box || !OFFERED.repos || !options || pickParts('repos').drop.indexOf('*') >= 0) return;
+    var offer = pickList('repos'), off = offer.filter(function (x) { return !isTicked('repos', x[0]); });
+    if (!off.length) return;
+    var b = h('button', {type: 'button', class: 'cbr-link'}, 'search all ' + offer.length);
+    b.addEventListener('click', function () {
+      st.repos = '';
+      pickerLabel('repos'); if (options) buildPicker('repos'); run();
+    });
+    box.appendChild(h('div', {class: 'cbr-offer-note'}, (off.length === 1 ? '1 repository' : off.length + ' repositories') +
+      ' of the ' + offer.length + ' this page searches ' + (off.length === 1 ? 'is' : 'are') + ' not ticked: ' +
+      off.slice(0, 5).map(function (x) { return x[0]; }).join(', ') + (off.length > 5 ? ', ...' : '') + ' - ', b));
   }
   // what the server adds to a result: a category the query names is hidden here, an empty result on a server that hides some
   function notices(list) {
@@ -801,7 +865,7 @@
         'or open the Graph tab to see how they connect. Click an artifact for its page: its text, its connections, its files.'));
       if (o.repos && o.repos.length) {
         var rp = h('div', {class: 'cbr-intro-repos'}, h('span', {class: 'cbr-muted'}, 'Repositories: '));
-        o.repos.forEach(function (x) {
+        pickList('repos').forEach(function (x) {
           var alone = picked('repos').length === 1 && picked('repos')[0] === x[0];
           var c = h('button', {type: 'button', class: 'cbr-chip' + (alone ? ' on' : (isTicked('repos', x[0]) ? '' : ' off')),
                                title: num(x[1]) + ' artifacts - click to keep this repository alone, again for the usual ones'},

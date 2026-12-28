@@ -154,6 +154,13 @@ These keys of the cserver config apply (cx config set cserver --meta.<key>=<valu
 The pickers of repositories and categories hold what is ticked: names (none = all), a name with "-" in front left
 out ("-my-archive": all but my-archive, "-*": none at all), "*" = all. A sort may be several keys, "created,updated": by
 created, then by updated; "-alias": by name from the end (dated names: the latest first).
+
+A host that lets the page search only some repositories (or categories) for a viewer - and reads an address that
+names none of them as all of them - says them in misc "allowed": {"repos": [names], "cats": [names]} (a list, or a
+text with commas). The page's config carries them as "offered": a picker then offers those alone and says how many
+of them are ticked ("9 of 10"), the whole list stays out of the address (a reload, a bookmark or a link asks the host
+again, and a repository it adds later comes in by itself), a choice is written by the names ticked, and a line under
+the bar names the repositories of the list that are not ticked, with one click to search them all.
 """
 
 import base64
@@ -621,6 +628,25 @@ def _with_meta(it, meta):
     x['hay_parts'] = [(l.split(': ', 1)[0], l.split(': ', 1)[1].lower()) for l in leaves if ': ' in l]
     x['hay'], x['hay_sig'] = '', None
     return x
+
+
+def _offered(misc):
+    """What a host lets this page search for this viewer, from its word misc["allowed"]: {"repos": [names], "cats":
+    [names]} - each a list, or a text with commas. A host that narrows the page to a list of its own (and reads an
+    address that names none of them as all of them) says it here, so that a picker offers those alone, keeps the
+    whole list out of the address and says which of them are not ticked. Nothing said: {} (the page as before)."""
+    a = (misc or {}).get('allowed')
+    out = {}
+    if isinstance(a, dict):
+        for kind in ('repos', 'cats'):
+            v = a.get(kind)
+            if isinstance(v, str):
+                v = v.split(',')
+            if isinstance(v, (list, tuple)):
+                names = [x.strip() for x in v if isinstance(x, str) and x.strip()]
+                if names:
+                    out[kind] = names
+    return out
 
 
 def _opened_items(items):
@@ -4241,6 +4267,9 @@ class Category(InitCategory):
                       'graph_url': str((misc or {}).get('graph_url') or ''),
                       # what the pickers go back to (Clear) and leave out of the address: the unticked repositories
                       'untick': {'repos': untick},
+                      # what a host lets this page search for this viewer (misc "allowed": a site that narrows a
+                      # page to a list of its own) - the pickers offer those alone
+                      'offered': _offered(misc),
                       # the file search (2026-11-12): the two switches beside the search box, the Refresh and
                       # Statistics buttons; refresh / rebuild from a browser on the server's own machine
                       'file_search': {'on': _fx.settings(cfg) is not None, 'manage': self._file_index_manage(misc, cfg)},
