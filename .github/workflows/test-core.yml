@@ -81,7 +81,9 @@ jobs:
           cx --version
 
       # The hermetic suite (own temporary CMETA_HOME, no network) on the lowest and the
-      # highest supported Python of the matrix
+      # highest supported Python of the matrix. The tests of protected repositories are left out here: they need
+      # libsodium, which only some of these machines have, and they took this run from about 35 minutes to about
+      # 2.5 hours where it is there. They run in the workflow test-protection.yml, on request, before a release.
       - name: Run the tests
         run: |
-          python -m pytest tests -q -p no:cacheprovider
+          python -m pytest tests -q -p no:cacheprovider --ignore-glob='tests/core_tests/test_protected_*'

@@ -2,6 +2,12 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## DEV VERSION (0.50.0.1)
+- **The tests of protected repositories run in a workflow of their own.** `test-core.yml` leaves out
+  `tests/core_tests/test_protected_*` (they need libsodium, and took that run from about 35 minutes to about 2.5 hours
+  where it is there); `test-protection.yml` runs them on Linux, Windows and macOS with PyNaCl (the extra `secure`,
+  Python 3.14), started on request before a release (`gh workflow run test-protection.yml`, `docs/releasing.md`).
+
 ## 0.50.0
 - **`utils.sys.run`: a script for a person, and a shell instead of the commands.** `save_script` writes each variable
   with its value quoted for its shell (`set "K=V"` with `%` doubled in a .bat, `export K='V'` in a .sh): a value with a

@@ -30,10 +30,13 @@ git switch dev && git pull --ff-only
 python -m pytest tests                                         # all pass
 gh workflow run test-core.yml --repo cTuningLabs/cmeta --ref dev
 gh run list --repo cTuningLabs/cmeta --workflow test-core.yml --limit 1   # then: gh run watch <id> --repo cTuningLabs/cmeta
+gh workflow run test-protection.yml --repo cTuningLabs/cmeta --ref dev
+gh run list --repo cTuningLabs/cmeta --workflow test-protection.yml --limit 1
 ```
 
-The CI workflow runs only on request; it covers Linux, Windows and macOS with Python 3.9, 3.14 and 3.15. The
-release tests of step 3 are skipped here: they need the bumped version.
+The CI workflows run only on request. `test-core.yml` covers Linux, Windows and macOS with Python 3.9, 3.14 and
+3.15, without the tests of protected repositories; `test-protection.yml` runs those on the three systems with
+PyNaCl (Python 3.14; it takes hours). The release tests of step 3 are skipped here: they need the bumped version.
 
 ## 2. Bump the version
 
