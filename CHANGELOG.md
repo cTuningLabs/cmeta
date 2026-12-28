@@ -7,6 +7,12 @@ All notable changes to cMeta are documented here, newest first.
   `tests/core_tests/test_protected_*` (they need libsodium, and took that run from about 35 minutes to about 2.5 hours
   where it is there); `test-protection.yml` runs them on Linux, Windows and macOS with PyNaCl (the extra `secure`,
   Python 3.14), started on request before a release (`gh workflow run test-protection.yml`, `docs/releasing.md`).
+- **A request to cMeta is a dictionary.** `access()` reads a mapping of another kind (`collections.UserDict`, a
+  `ChainMap`, a class with `keys()`) as a dictionary, as before; anything else - a list, a text, `None`, a number, an
+  object without `keys()` - is refused at once with one error (`a request to cMeta is a dictionary - this one is ...:
+  nothing was done`), before any word of it is read: such a request would have run without the scope and the keys that
+  it names, which are taken out of a dictionary alone (before, each kind failed further down with an error of its own,
+  or ran). Tests: `tests/core_tests/test_request_is_a_dictionary.py`.
 
 ## 0.50.0
 - **`utils.sys.run`: a script for a person, and a shell instead of the commands.** `save_script` writes each variable

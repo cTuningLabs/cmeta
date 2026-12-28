@@ -648,6 +648,14 @@ class CMeta:
             # keys() and cannot be read as a dictionary raises here, before anything is set - as a request that is
             # no mapping at all does further down.
             request = dict(request)
+        if not isinstance(request, dict):
+            # A request is a dictionary (or a mapping, read as one just above). Anything else - a list, a text, None,
+            # an object that has no keys() and still answers what a command asks of it - is refused here with one
+            # clear error, before any word of it is read: such a request would run without the scope and the keys
+            # that it names, which are taken out of a dictionary alone. (Before, each kind failed further down with
+            # an error of its own, or ran.)
+            return {'return': 1, 'error': 'a request to cMeta is a dictionary - this one is %s: nothing was done'
+                                          % ('None' if request is None else 'of the type %s, with no keys()' % type(request).__name__)}
         if isinstance(request, dict):
             # The date word of the outermost call is READ first - a word of a request is one of its keys - and its
             # place among the words is worked out: what can raise here (a word whose comparison or text raises, a
