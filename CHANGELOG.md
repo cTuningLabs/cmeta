@@ -3,6 +3,13 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.50.0.1)
+- **A clear Python file in an artifact of a sealed-only repository is not run.** Such a repository counts no clear file of
+  an artifact, but the two loaders of code (`utils.sys.load_module`, and `select_artifact` with `load_api`) looked at the
+  disk alone: a file `api_v1.py` that somebody with the right to write the folder put there was run by a holder of the
+  key whose program loads the code of that artifact. Both ask now what the repository counts
+  (`protected.may_run`): the file is not there, alone or beside a sealed one, also for a process that loaded the code
+  before the repository was protected. Everywhere else code runs as before. Tests:
+  `tests/core_tests/test_protected_artifact_code.py`.
 - **The tests of protected repositories run in a workflow of their own.** `test-core.yml` leaves out
   `tests/core_tests/test_protected_*` (they need libsodium, and took that run from about 35 minutes to about 2.5 hours
   where it is there); `test-protection.yml` runs them on Linux, Windows and macOS with PyNaCl (the extra `secure`,

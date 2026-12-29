@@ -222,7 +222,9 @@ cx protection protect people --for=my-key --sealed_only           # said the fir
 For a repository that is the ground truth of something - who has which clearance, for example - reading is half of
 the matter. In a sealed-only repository:
 
-- no clear file of an artifact is read;
+- no clear file of an artifact is read, and none is run: a Python file that lies in clear in an artifact's folder
+  (`api_v1.py`, or one that a program loads with `utils.sys.load_module`) is not there for the engine, whoever put it
+  there. (A script or a source file that a tool of the system opens by its path is not the engine's to refuse.);
 - a sealed file counts only when the repository's **sealed list** (`_cmr.sealed.fpk`, sealed with the repository
   key, so that only a holder of the key writes it) names its place with the hash of its sealed bytes. An older
   sealed file put back in the place of a newer one, or a sealed file that the list does not name, is not read;

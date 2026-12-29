@@ -1142,11 +1142,15 @@ def select_artifact_(
             artifact_api_path = os.path.join(artifact_path, f'api_v{xver}.py')
             result['api_path'] = artifact_api_path
 
-            if (load_api_ver is not None or xver != '1') and not os.path.isfile(artifact_api_path):
+            # (a clear file that its sealed-only repository does not count is not there - cmeta/protected.py: may_run)
+            from cmeta import protected
+            is_there = os.path.isfile(artifact_api_path) and protected.may_run(artifact_api_path)
+
+            if (load_api_ver is not None or xver != '1') and not is_there:
                 return self.cm.error(f'customization module not found in "{artifact_api_path}"')
 
             artifact_api_code = None
-            if os.path.isfile(artifact_api_path):
+            if is_there:
                 r = self.cm.utils.sys.load_module(artifact_api_path, 
                                                   self.cm.module_cache, 
                                                   fail_on_error = self.fail_on_error, 

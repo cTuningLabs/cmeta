@@ -272,6 +272,15 @@ def load_module(
         return _error(f'Module file not found: {module_path}', 16, None, fail_on_error)
 
     module_path = os.path.abspath(module_path)
+
+    # A clear file of an artifact in a sealed-only repository counts for nobody (cmeta/protected.py), so it is not run
+    # either: whoever may write the folder could put code there that then ran with the rights of a holder of the key.
+    # Asked before the cache of modules: the repository may have become one since the module was loaded
+    from .. import protected as _pr
+    if not _pr.may_run(module_path):
+        return _error(f'Module file not found: {module_path} - a clear file lies there, which its sealed-only repository '
+                      f'does not count', 16, None, fail_on_error)
+
     module_dir = os.path.dirname(module_path)
     module_name = os.path.splitext(os.path.basename(module_path))[0]
 

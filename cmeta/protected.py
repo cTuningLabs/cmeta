@@ -2750,6 +2750,14 @@ def isfile(path):
     return _view(r, k, path) is not None
 
 
+def may_run(path):
+    """Whether a loader of code may run the file on the disk at `path` (it runs that file itself, never through the
+    reader). Always, but in a sealed-only repository and in a folder that stays locked: there a clear file of an
+    artifact counts for nobody, whoever put it there - alone or beside a sealed one."""
+    r = row_of(path)
+    return r is None or not (strict(r) or r.get('gone')) or _readable(r, path)
+
+
 def exists(path):
     r, k = _sealed_path(path)
     if r is None:
