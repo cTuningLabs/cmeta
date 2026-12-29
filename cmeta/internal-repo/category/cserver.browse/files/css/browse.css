@@ -145,6 +145,21 @@
 .cbr-r-snip { color: var(--cbr-fg); font-size: 12.5px; margin-top: 3px; opacity: .85; overflow-wrap: anywhere; }
 /* the file search (2026-11-12): the row of switches under the pickers, the files a row matched, the dialogs */
 .cbr-files-row { margin-top: 2px; }
+/* as at a day: the slider over the days of the dated records, the day beside it */
+.cbr-asat-row { margin-top: 2px; }
+.cbr-asat-label { color: var(--cbr-muted); }
+.cbr-asat-row input[type=range] { flex: 1 1 180px; max-width: 420px; min-width: 120px; accent-color: var(--cbr-accent); }
+.cbr-asat-row input[type=date] { font-size: 13px; padding: 3px 6px; border: 1px solid var(--cbr-line); border-radius: 6px;
+  background: var(--cbr-surface); color: var(--cbr-fg); }
+#cbr-asat-play { white-space: nowrap; min-width: 52px; text-align: left; }
+.cbr-asat-row.on .cbr-asat-label, .cbr-asat-row.on #cbr-asat-note { color: var(--cbr-accent); font-weight: 600; }
+.cbr-dated { display: inline-block; margin-left: 6px; font-size: 11px; padding: 0 6px; border-radius: 8px; white-space: nowrap;
+  border: 1px solid var(--cbr-line); color: var(--cbr-muted); }
+.nm + .cbr-dated { margin-left: 0; }
+.cbr-d-dated ul { margin: 2px 0 6px; padding-left: 18px; font-size: 13px; }
+.cbr-d-entries { font-size: 12px; color: var(--cbr-muted); overflow-wrap: anywhere; margin: 2px 0 8px; }
+.cbr-d-asat { font-size: 13px; color: var(--cbr-accent); margin: 8px 0 2px; }
+.cbr-links li.later a { opacity: .55; }
 .cbr-files-label { color: var(--cbr-muted); }
 .cbr-switch { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--cbr-fg); }
 .cbr-switch input { margin: 0; }
@@ -266,7 +281,11 @@
 .cbr-gbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 13px; color: var(--cbr-muted);
   margin-bottom: 6px; }
 .cbr-gbar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.cbr-g-rare { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.cbr-g-rare[hidden] { display: none; }
 .cbr-gbar label:has(input:disabled) { opacity: .45; cursor: default; }
+.cbr-gbar select { font-size: 13px; padding: 2px 4px; border: 1px solid var(--cbr-line); border-radius: 6px;
+  background: var(--cbr-surface); color: var(--cbr-fg); }
 .cbr-gbar input[type=number] { width: 74px; font-size: 13px; padding: 2px 4px; border: 1px solid var(--cbr-line); border-radius: 6px;
   background: var(--cbr-card); color: var(--cbr-fg); }
 .cbr-focus { display: inline-flex; align-items: center; gap: 8px; padding: 3px 10px; border-radius: 14px;
@@ -284,12 +303,57 @@
 #cbr-svg.over { cursor: pointer; }
 #cbr-svg.dragging, #cbr-svg.panning { cursor: grabbing; }
 
+/* the full window (full=1): the graph with its switches and the slider alone, over everything; Esc or Back leaves it */
+#cbr.full { position: fixed; inset: 0; z-index: 2000; max-width: none; margin: 0; padding: 8px 12px; background: var(--cbr-bg);
+  display: flex; flex-direction: column; overflow: hidden; }
+#cbr.full .cbr-head, #cbr.full .cbr-tabs, #cbr.full .cbr-row1, #cbr.full .cbr-row2:not(.cbr-asat-row), #cbr.full .cbr-foot, #cbr.full .cbr-gfoot,
+#cbr.full .cbr-help, #cbr.full .cbr-files-dialog { display: none; }
+#cbr.full #cbr-view-graph { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#cbr.full .cbr-gwrap { flex: 1 1 auto; min-height: 0; }
+#cbr.full #cbr-svg { height: 100%; min-height: 0; }
+#cbr.full .cbr-bar { flex: none; margin: 0; }
+#cbr.full > .cbr-view { flex: 1 1 auto; min-height: 0; overflow: auto; }
+#cbr .cbr-in-full { display: none; } #cbr.full:not(.present) .cbr-in-full { display: inline; }
+/* the slides: the view and its words, nothing else */
+#cbr.present .cbr-bar, #cbr.present .cbr-gbar, #cbr.present .cbr-status, #cbr.present .cbr-notices, #cbr.present #cbr-g-full { display: none; }
+.cbr-present { flex: none; display: flex; align-items: center; gap: 12px 24px; padding: 12px 4px 4px; max-height: 42vh; }
+.cbr-p-words { flex: 1 1 auto; min-width: 0; overflow: auto; max-height: 38vh; }
+.cbr-p-words h2 { margin: 0; font-size: 24px; } .cbr-p-words p { margin: 4px 0 0; font-size: 16px; line-height: 1.45; white-space: pre-line; max-width: 90ch; }
+.cbr-p-nav { flex: none; display: flex; align-items: center; gap: 10px; }
+@media (max-width: 860px) { .cbr-present { flex-direction: column; align-items: stretch; } .cbr-p-nav { justify-content: space-between; }
+  .cbr-p-words h2 { font-size: 19px; } .cbr-p-words p { font-size: 14.5px; } }
+.cbr-g-what { color: var(--cbr-fg); font-weight: 600; overflow-wrap: anywhere; }
+.cbr-focusgraph { white-space: nowrap; }
+.cbr-list-acts { margin: 0 0 6px; font-size: 13px; }
+
+/* thousands of nodes: two canvases over the SVG, which keeps its place (graph_large.js) */
+.cbr-gwrap .cbr-canvas { position: absolute; top: 0; left: 0; display: block; touch-action: none; user-select: none;
+  -webkit-user-select: none; }
+.cbr-gwrap .cbr-canvas.base, .cbr-gwrap .cbr-canvas.flow { pointer-events: none; }
+.cbr-gwrap .cbr-canvas.over { cursor: grab; }
+.cbr-gwrap .cbr-canvas.over.over-node { cursor: pointer; }
+.cbr-gwrap .cbr-canvas.dragging, .cbr-gwrap .cbr-canvas.panning { cursor: grabbing; }
+
 /* Dots and names take no pointer events: hover, click and drag are worked out from the pointer position */
 #cbr-svg .node, #cbr-svg .lbl { pointer-events: none; }
 /* strokes never scale; --cbr-ts (set by graph.js) keeps names readable when zoomed out */
 #cbr-svg .node { stroke: var(--cbr-surface); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 #cbr-svg .node.category { stroke-width: 2.5; }
+/* a group: one node for every result of a category, a repository or a tag; an opened one is a ring around its artifacts */
+#cbr-svg .node.group { stroke-width: 3; }
+#cbr-svg .node.group.open { fill-opacity: .22; stroke: var(--cbr-fg); stroke-dasharray: 5 3; }
+#cbr-svg .node.group.rest { fill: var(--cbr-muted); }
+#cbr-svg .node.later, #cbr-svg .lbl.later { fill-opacity: .12; stroke-opacity: .12; }
+/* the words lit in the whole graph: what does not match is pale, what matches wears a ring */
+#cbr-svg .node.pale { fill-opacity: .16; stroke-opacity: .16; }
+#cbr-svg .lbl.pale { fill-opacity: .4; }
+#cbr-svg .node.lit { stroke: var(--cbr-accent); stroke-width: 2; }
+/* while the view grows (Play): what is not yet known is not there */
+#cbr-svg .node.unborn, #cbr-svg .edge.unborn, #cbr-svg .edge.ghost.on.unborn { display: none; }
 #cbr-svg .node.core { fill: var(--cbr-fg); stroke-width: 3; }
+/* a way in: a square on the ring around the artifacts */
+#cbr-svg .node.way { fill: var(--cbr-surface); stroke: var(--cbr-fg); stroke-width: 2; }
+#cbr-svg .lbl.way { font-size: calc(12px * var(--cbr-ts, 1)); font-weight: 600; }
 #cbr-svg .node.focus, #cbr-svg .node.pinned { stroke: var(--cbr-accent); stroke-width: 3; }
 #cbr-svg .node.added { stroke: var(--cbr-muted); stroke-dasharray: 2 2; }
 /* fading is fill- and stroke-opacity, never opacity: on hundreds of SVG elements, opacity makes the software
@@ -298,6 +362,7 @@
 #cbr-svg .lbl { font-size: calc(10.5px * var(--cbr-ts, 1)); fill: var(--cbr-fg); paint-order: stroke;
   stroke: var(--cbr-surface, #fcfcfb); stroke-width: calc(3px * var(--cbr-ts, 1)); stroke-linejoin: round; stroke-opacity: .9; }
 #cbr-svg .lbl.category { font-size: calc(12px * var(--cbr-ts, 1)); font-weight: 600; }
+#cbr-svg .lbl.group { font-size: calc(12px * var(--cbr-ts, 1)); font-weight: 600; }
 #cbr-svg .lbl.core { font-size: calc(14px * var(--cbr-ts, 1)); font-weight: 700; }
 #cbr-svg .lbl.focus { font-weight: 700; }
 #cbr-svg text.lbl-hide { display: none; }
@@ -306,12 +371,15 @@
 #cbr-svg .edge { stroke: var(--cbr-edge); stroke-width: 1; vector-effect: non-scaling-stroke; }
 #cbr-svg .edge.link { stroke-width: 1.2; }
 #cbr-svg .edge.member { stroke-opacity: .5; }
+#cbr-svg .edge.glink { stroke: var(--cbr-edge-hi); stroke-opacity: .35; }
 #cbr-svg .edge.core { stroke-width: 1.6; stroke-dasharray: 5 4; stroke-opacity: .8; }
 #cbr-svg .edge.uses { stroke: var(--cbr-uses); stroke-width: 1.3; stroke-opacity: .75; }
 #cbr-svg .edge.ai { stroke: var(--cbr-uses); stroke-width: 1.3; stroke-opacity: .75; stroke-dasharray: 7 3; }
+#cbr-svg .edge.reads { stroke: var(--cbr-muted); stroke-opacity: .7; stroke-dasharray: 2 4; }
 #cbr-svg .edge.hi { stroke: var(--cbr-edge-hi); stroke-width: 2; stroke-opacity: 1; }
 #cbr-svg .edge.uses.hi { stroke: var(--cbr-uses); stroke-width: 2.2; }
 #cbr-svg .edge.ai.hi { stroke: var(--cbr-uses); stroke-width: 2.2; }
+#cbr-svg .edge.pale { stroke-opacity: .16; }
 #cbr-svg .edge.dim { stroke-opacity: .08; }
 /* a connection is an annotation, not a spring: hidden until its node is hovered or selected (or all are shown);
    these rules beat .edge.dim, so a revealed connection stays legible over the dimmed graph */
@@ -330,6 +398,11 @@
 .cbr-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .cbr-legend .n { color: var(--cbr-muted); margin-left: auto; padding-left: 6px; font-variant-numeric: tabular-nums; }
 .cbr-legend > div { padding: 2px 2px 0; font-size: 11.5px; }
+.cbr-way { position: absolute; left: 8px; bottom: 8px; max-width: min(420px, calc(100% - 16px)); background: var(--cbr-card);
+  border: 1px solid var(--cbr-line); border-radius: 8px; padding: 10px 12px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.14); }
+.cbr-way h3 { margin: 0 0 4px; font-size: 15px; } .cbr-way p { margin: 4px 0; overflow-wrap: anywhere; }
+.cbr-way .cbr-link { padding-left: 0; }
+.cbr-legend .cbr-l-ways i { border-radius: 2px; background: none; border: 2px solid var(--cbr-fg); }
 .cbr-gtools { position: absolute; top: 8px; right: 8px; display: flex; align-items: center; gap: 4px; background: var(--cbr-card);
   border: 1px solid var(--cbr-line); border-radius: 8px; padding: 3px; font-size: 12px; }
 .cbr-gtools button { border: 1px solid transparent; background: none; color: var(--cbr-fg); border-radius: 6px; padding: 3px 8px;

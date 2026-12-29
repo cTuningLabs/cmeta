@@ -136,6 +136,23 @@ configs:
           alias,UID from the page's first read
         type: list
         example: note,journal,work
+      browse_group_keys:
+        desc: keys of the artifacts' own meta by which the Graph also groups (dotted keys), each with the name the page shows -
+          a list of {key, name}, or a text "source, generator.method:made by"; unset = category, repository and tag alone
+        type: list
+        secret: false                 # names of keys of the meta, not keys
+        example: source,generator.method:made by
+      browse_group_sensitivity:
+        desc: yes = the Graph also groups by sensitivity label - what the engine weighs a clearance against; an artifact of a
+          repository that declares none stands under "public (no label)"
+        type: yes/no
+        default: false
+      browse_ways_in:
+        desc: more ways in for the Graph's switch "ways in" - a list of {name, kind (page, cli, python, api or ai), url, text,
+          reads (the categories it reads, or "*"), through (the names of other ways it works through)}; one with the name
+          of a way the page knows takes its place; unset = the pages of this server, the command line, Python, the JSON
+          of the page and an AI agent that uses them
+        type: list
       browse_category_sort:
         desc: the order of a category's artifacts when nothing else is asked - "work,note:-alias;report:created,updated"
           ("-" turns a key around, "dated" lists the names without a date first, then the newest); goes before a

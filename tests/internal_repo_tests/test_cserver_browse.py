@@ -329,8 +329,9 @@ def test_a_focus_says_what_the_pickers_leave_out_and_the_page_of_an_artifact_fol
     g = graph(cm, focus=node)
     assert arts(g) == ['focus-a', 'focus-b'] and not any('Left out' in n for n in g['notices'])
     html = cref_page(cm, 'log::focus-a,' + a)
-    assert 'browse?view=graph&amp;repos=%2A&amp;focus=' + node + '"' in html and '"focus_url": "' in html
-    assert 'view=graph&repos=*&focus=' + node in html.split('"focus_url": "', 1)[1].split('"', 1)[0]
+    assert 'browse?view=graph&amp;full=1&amp;repos=%2A&amp;focus=' + node + '"' in html and '"focus_url": "' in html
+    assert 'view=graph&full=1&repos=*&focus=' + node in html.split('"focus_url": "', 1)[1].split('"', 1)[0]
+    assert html.count('>Focus graph</a>') == 2                      # the same action beside the name and in the side column
 
 
 def test_graph_draws_uses_as_directed_edges(cm):

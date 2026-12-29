@@ -10,6 +10,41 @@ All notable changes to cMeta are documented here, newest first.
   (`protected.may_run`): the file is not there, alone or beside a sealed one, also for a process that loaded the code
   before the repository was protected. Everywhere else code runs as before. Tests:
   `tests/core_tests/test_protected_artifact_code.py`.
+- **The knowledge browser reads a view as at a day.** Where artifacts in view keep dated records
+  (`ck/<YYYYMMDD>[-<tag>]/`), `/browse` has a slider over the days of those records and a date field (`as_at=` in the
+  address, `--as_at` of `cx cserver.browse query`): Browse, Search and Graph show what was known on that day - an
+  artifact from the first day of its dated records, or from the day it was created -, the detail and the page of an
+  artifact (`cserver.cref`) its records up to it, with the copy of each file in force then. A home without dated
+  records sees nothing new. **play** beside the slider lets the view grow from its first day to today - the Graph from
+  one answer of the server, Browse and Search day by day. Tests:
+  `tests/internal_repo_tests/test_cserver_browse_as_at.py`.
+- **The Graph of the knowledge browser groups.** `group by` category, repository or tag (`group=` in the address) draws
+  each group as one node with its count, a line between two groups with how many pairs of their artifacts connect; a
+  click opens a group (`open=`): its artifacts are drawn. Also by the keys of the artifacts' own meta that
+  `browse_group_keys` (or a host's call) names: `source, generator.method: made by` - and by sensitivity label, as the
+  engine weighs it, where `browse_group_sensitivity` (or a host's call) switches it on; an artifact of a repository
+  that declares none stands under `public (no label)`. The rarer switches of the Graph (cMeta, isolated, all names)
+  stand behind **more**.
+- **The Graph of the knowledge browser draws thousands of artifacts.** `all` beside `nodes` (`max_nodes=all`) draws
+  every artifact that matches, up to 20,000 (before: 1,000 at most); 300 stays the number for who does not ask. More
+  than a thousand are drawn on a canvas (`graph_large.js`, no library): each category a disc of its artifacts, the best
+  connected in the middle, or - without categories - the connections as springs over a quadtree. Up to a thousand the
+  graph is drawn as before. Tests: `tests/internal_repo_tests/test_cserver_browse_graph.py`.
+- **Ways in: how people and programs reach the knowledge, around the Graph.** The switch `ways in` (`ways=1`) draws the
+  pages of this server, the command line, Python, the JSON of the page and an AI agent that uses them on a ring around
+  the artifacts, each joined to the categories it reads where that is known (`uses_categories`, or what
+  `browse_ways_in` or a host's call names); where it is not, its card says so. A click tells what one is and opens it.
+  `flow` (`flow=1`) lets small dots move from the artifacts to their categories and to the ways in, and along the
+  connections with a direction - not where the system asks for less motion, nor while the tab is hidden.
+- **Slides: views of the knowledge browser, one after the other.** An artifact may hold a list in its `_desc`
+  (`slides: [{title, text, view: "<the words of an address of /browse>"}]`); its page offers to present them in the full
+  window (`slides=<cRef>&slide=<n>`): the arrow keys and Page Up / Page Down turn them, Esc leaves. `This view as a
+  slide: copy` gives the entry of the view on the screen.
+- **Focus graph: one action wherever artifacts are listed or shown.** Above a list of `/browse`, in the detail and on the
+  page of an artifact, **Focus graph** draws exactly those artifacts in the full window (`full=1`; Esc or Back returns);
+  it takes the place of the links "graph" and "Focus the graph here". There - and on the Graph tab, in the place of
+  "+ connected" - **show** chooses what stands around them (`around=`): only these, with what connects to them (of any
+  category), or within the whole cloud, these lit and the rest pale. An address with `neighbors=1` still opens.
 - **The tests of protected repositories run in a workflow of their own.** `test-core.yml` leaves out
   `tests/core_tests/test_protected_*` (they need libsodium, and took that run from about 35 minutes to about 2.5 hours
   where it is there); `test-protection.yml` runs them on Linux, Windows and macOS with PyNaCl (the extra `secure`,

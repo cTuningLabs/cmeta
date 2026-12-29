@@ -1622,7 +1622,7 @@ and created-after / created-before dates. A click on an artifact opens its detai
 - its cRef, its meta and its `_desc`;
 - what it connects to, what it uses (a task: the tasks it runs), and what connects to it,
   each a link;
-- **Focus the graph here**, with a depth;
+- **Focus graph**, with a depth: this artifact with what connects to it, drawn (below);
 - its files, when the browser runs on the server's machine (below): `_cmeta` and `_desc`
   first, a click shows one (text inline, images and PDFs as they are);
 - **Open folder**, **Shell** and **Far**, when the browser runs on the server's machine:
@@ -1645,19 +1645,38 @@ categories). The switches:
 |---|---|
 | categories | off: artifacts only, laid out by their connections; isolated ones hidden unless **isolated** |
 | cMeta | the cMeta node in the middle, joined to every category |
-| + connected | adds what the results connect to, and what connects to them (one hop) |
+| show | **only these** artifacts; **with what connects to them** (what they connect to, and what connects to them, of any category; `around=linked`); **within the whole cloud**: everything in the repositories of the page, these lit and the rest pale, on the same map whatever is lit (`around=all`) |
 | nodes | at most this many artifacts (300); over it, a sample spread across categories, the best connected first |
+| all | every artifact that matches, no sample (up to 20,000): more than a thousand are drawn on a canvas, each category a disc of its artifacts - `max_nodes=all` in the address |
 | all names | every artifact's name, even where names overlap |
+| more | the rarer switches: **cMeta**, **isolated** and **all names**; **less** puts them away and off |
+| group by | every result in one node per category, repository or tag, with its count; a line between two groups says how many pairs of their artifacts connect, a click opens a group: its artifacts are drawn |
 
-Focus (the button in the detail, or double-click a node) shows everything within N
+**Focus graph** is one action wherever artifacts are listed or shown - above a list, in the
+detail, on the page of an artifact: the graph of exactly those artifacts in the full window
+(`full=1`), where **show** chooses what stands around them; Esc or **Back** returns to where
+you were. **Full window** above the drawing does the same for the graph you see.
+
+A focus (**Focus graph** of one artifact, or double-click a node) shows everything within N
 connections of one artifact; the pickers still apply, the query words do not, and a new
 query leaves the focus. Double-click a category node for the graph of that category.
 Wheel to zoom, drag to pan or to move a node, **Fit** / **1:1** / **Re-layout** above
 the drawing. A line under it times every stage: on the server (catalog, connections,
 selection, graph), the transfer, the drawing and the layout.
 
-The query lives in the URL, so a view can be shared or bookmarked. The footer shows the
-same query as a command.
+**As at a day.** An artifact may keep dated records - folders `ck/<YYYYMMDD>[-<tag>]/` of
+its own. When some of the artifacts in view do, a line under the pickers holds a slider
+that stops at the days of those records and a field that takes any day: Browse, Search
+and Graph then show what was known on that day - an artifact from the first day of its
+dated records, or from the day it was created when that is earlier or it has none (one
+that says neither stays) - and the page of an artifact lists its records up to that day,
+with the copy of each file in force then. Connections carry no date: one is drawn when
+both its ends are known. **today** shows everything again; **play** lets the view grow from
+its first day to today, and another click stops it at the day it reached. Without dated
+records the line does not show.
+
+The query lives in the URL, so a view can be shared or bookmarked (`as_at=2026-06-30`,
+`group=category&open=<keys>` too). The footer shows the same query as a command.
 
 The meta comes from the index (every artifact's `_cmeta` with its repository and
 category), so a search over ten thousand artifacts takes milliseconds. The `_desc` files -
@@ -1692,12 +1711,13 @@ takes about 0.1 s on the server. A spinner shows during every wait.
 cx cserver.browse query "tag:report after:2026-09-01"          # the same search in a terminal
 cx cserver.browse query "" --repos=myorg@my-repo --cats=task    # the pickers as flags
 cx cserver.browse query "sla" --sort=updated --limit=50 --as_json
+cx cserver.browse query "sla" --as_at=2026-06-30                 # what was known on that day
 ```
 
 (`search` is a global alias of `find`, so the terminal command is `query`.)
 `?native_action=search|options|artifact|graph|index|files|file|open` answer with JSON; the
-graph takes `focus`, `depth`, `max_nodes`, `categories`, `core`, `isolated` and `neighbors`
-next to the query; `open` takes `uid`, `what` (`folder`, `shell`, `far`) and `dry=1` (say
+graph takes `focus`, `depth`, `max_nodes`, `categories`, `core`, `isolated`, `neighbors`,
+`group`, `open` and `around` next to the query, and `search`, `graph` and `artifact` take `as_at`; `open` takes `uid`, `what` (`folder`, `shell`, `far`) and `dry=1` (say
 what would run, run nothing).
 
 A company's own view: a bare `/browse` (a URL without a query) opens with what the
@@ -1723,6 +1743,70 @@ list (`allowed: {repos: [...]}` in the page's `misc`; `cats` the same way): the 
 offers those alone and counts them (`9 of 10`), the whole list stays out of the address -
 a reload or a link asks the site again, so a repository it adds later comes in by itself -
 and a line under the bar names the ones not ticked, with **search all**.
+
+The Graph also groups by keys of your own artifacts' meta - a source, a status, an owner - that
+the configuration names (dotted keys; each value a node with its count):
+
+```bash
+cx config set cserver --meta.browse_group_keys="source, generator.method: made by"
+```
+
+A site names them for its own page in the call it makes (`group_keys` of the command `web`, or
+`group_keys` in the page's `misc`: `[{key: source, name: source}]`); an address never does.
+
+Groups by sensitivity label ([sensitivity.md](sensitivity.md)) are off until you switch them on, since a site may
+not want to show its readers how it labels:
+
+```bash
+cx config set cserver --meta.browse_group_sensitivity=yes
+```
+
+(a site for its own page: `group_sensitivity: true` in `misc`). The label is the one the engine weighs a clearance
+against; where neither the artifact nor its repository declares one, it says so: `public (no label)`.
+
+**ways in**, a switch of the Graph (`ways=1`), draws how people and programs reach the knowledge,
+on a ring around the artifacts: on this server its pages, the command line, Python, the JSON of
+the page and an AI agent that uses them. Each is joined to the categories it reads where that is
+known - a page by the `uses_categories` of its category; the command line reaches every one, and
+shows its lines under the pointer. Where nothing says it, the card a click opens does, and no
+line is drawn. Name more, or say what one reads, in the config - `cx config set cserver @ways.yaml`
+with this file:
+
+```yaml
+meta:
+  browse_ways_in:
+  - {name: Weekly report, kind: python, text: writes the weekly report, reads: [benchmark, report]}
+  - {name: MCP door, kind: api, url: https://example.org/mcp, reads: [report]}
+  - {name: Assistant, kind: ai, through: [MCP door]}
+```
+
+`kind` is `page`, `cli`, `python`, `api` or `ai`; `reads` a list of categories or `"*"`; an entry
+with the name of a way the page knows takes its place. A site that hosts the page shows the page
+alone and what it names itself - the ways its reader may use - in the call (`ways_in` of the
+command `web`, or `ways_in` in the page's `misc`).
+
+**flow**, beside it (`flow=1`), lets small dots move along what is drawn: from the artifacts to
+their category, from there to the ways in that read it, and along the connections that have a
+direction (`uses`, `ai_uses`; a connection has none). It is off unless switched on, stops while
+the tab is hidden, and is not shown where the system asks for less motion.
+
+**Slides.** A slide is a view of this page - the words of its address - with a title and a few
+words. Any artifact may hold a list of them in its `_desc.yaml`:
+
+```yaml
+slides:
+- title: What was known in June
+  text: The view as at the end of June, one node per category.
+  view: "view=graph&group=category&as_at=2026-06-30"
+- title: The list behind it
+  view: "view=browse&cats=report"
+```
+
+**Present its slides** on the page of that artifact (or `/browse?slides=<cRef>`, `&slide=3` for
+the third) shows them in the full window, one after the other: the arrow keys and Page Up /
+Page Down turn them, Esc leaves. **This view as a slide: copy**, at the foot of the page and in
+the full window, gives the entry of the view you see. A slide shows its reader what that reader
+may see, as any address of the page does.
 
 A category lists its artifacts by name unless it declares another order: its own meta
 (`browse_sort: -alias` - the engine's `work` and `note` do: their names start with the

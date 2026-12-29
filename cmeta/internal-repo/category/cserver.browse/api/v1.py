@@ -58,7 +58,16 @@ repository and category pickers still are, as a scope):
     core=1                the cMeta node in the middle, joined to every category
     isolated=1            with categories off, also draw the artifacts that connect to nothing drawn
     neighbors=1           add what the results connect to, and what connects to them (one hop, in the scope)
-    max_nodes=300         a cap; over it, a sample spread evenly across categories, best connected first
+    max_nodes=300         a cap; over it, a sample spread evenly across categories, best connected first; "all" =
+                          every one of them (GRAPH_MAX at most: the page draws more than a thousand on a canvas)
+    around=linked | all   what stands around the results (or around the artifact in focus). linked: what they connect
+                          to and what connects to them, of any category (a focus: within its depth, as without the
+                          word); all: the whole cloud - everything in the repositories of this page, the words, the
+                          categories and the dates aside -, each result marked (m): the page lights those up and
+                          shows the rest pale; without a number of nodes all of it is drawn. only: a focus without
+                          anything around it (the results of a query stand alone without the word)
+"Focus graph" - the one action beside a list, in the detail and on the page of an artifact - opens this tab on exactly
+those artifacts in the full window (full=1; Esc or the button goes back), where that choice is one click away.
 Connections come from each _desc's `connections` (both ways), `uses` (one way: a task and the tasks it runs) and
 `ai_uses` (one way: whose memory an artifact's AI sessions read). A background thread reads every _desc into a
 connection index as the page opens (about a second on ten thousand artifacts, a fraction of it from the cache
@@ -119,6 +128,50 @@ out of the index - never a permanent artifact - and ?native_action=undelete_arti
 puts it back and indexes it again. The dialogs are files/js/move.js's (cmetaRename, cmetaDelete: a red question,
 "Yes, I am sure", first); Undo is the name it had, or the deletion undone.
 
+As at (the date control under the search bar; as_at=YYYY-MM-DD in the address, --as_at in a terminal): the three
+views and the detail of an artifact as they were known on that day. Any artifact may keep dated records -
+ck/<YYYYMMDD>[-<tag>|.<source>]/ folders of its own, read by the engine as of a date (cx <category> ck <artifact>
+--as_at=...). The connection index lists the days of each artifact's dated records beside its links; an answer of
+search and of graph carries, as "as_at", the days of the artifacts in view (the slider's stops, AS_AT_STOPS at most),
+and the control shows only when there are some - a home without dated records sees nothing new. With a day set, an
+artifact is in view when it was known then: from the first day of its dated records, or from the day it was created
+when that is earlier or it has none; an artifact that says neither stays. A row says how many days of an artifact
+hold dated records; the detail lists the entries up to the day (their files, and which entry holds the copy of each
+file in force then, where the file browser is allowed) and how many came later. Connections carry no date: one is
+drawn when both its ends are known, and the lists of the detail - what is declared today - mark what they name that
+was not yet known then. The page of an artifact (cserver.cref) reads the same as_at.
+
+Ways in (ways=1, a switch of the Graph): how people and programs reach the knowledge, around the artifacts - on the
+engine's own server its pages (the cards of cserver.projects: what this request may see), the command line, Python, the
+JSON of this page and an AI agent that uses them; on a site that hosts this page this page alone, and in both the ways
+browse_ways_in or the host's call names (below). A way is joined to the categories it reads where that is known: what
+its category declares in uses_categories, or what the configuration says; one that reads every category shows its
+lines under the pointer; where nothing says it, the card of the way does, and no line is drawn - nothing is guessed.
+
+Flow (flow=1, a switch of the Graph): small dots move from the artifacts to their category, from there to the ways in
+that read it, and along the connections that have a direction (uses, ai_uses; a connection has none). Drawn by the page
+alone (files/js/flow.js), never while the tab is hidden, never for a reader who asked the system for less motion.
+
+Slides: a slide is a view of this page - the words of its address - with a title and a few words. An artifact holds a
+list of them in its _desc: slides: [{title, text, view: "view=graph&group=category"}]. slides=<cRef> shows them in the
+full window (slide=<n>: the n-th; the arrow keys and Page Up / Page Down go on and back, Esc leaves); the page of such
+an artifact and its detail offer it. "Copy this view as a slide" gives the entry of the view on the screen. A view
+shows what its reader may see, as any address does (?native_action=slides&cref=... answers the list, checked).
+
+Play (the button beside the slider) grows the view from its first day to today: the Graph of today says for each node
+the day it is known from (d) - and with timeline=1 for a group and for a line between groups how many artifacts or
+pairs are known from each day on (ds, ws) -, so the page draws every step from the one answer it has. Browse and Search
+are asked day by day, less often where the answers are slow.
+
+Groups on the Graph (group=category | repo | tag | sensitivity | key:<key> in the address): every result in one node per
+category, repository or tag (by tag: the tag of its own that most of the results carry), per value of a key of its meta -
+the keys are those browse_group_keys names (below), never one of the request's choosing -, or, where browse_group_sensitivity
+switches it on, per sensitivity label (its repository's, or its own where that is higher: what the engine weighs a
+clearance against; "(no label)" behind it where neither says one), with its count; a line between two groups says
+how many pairs of their artifacts connect. open=<keys> names the groups whose artifacts are drawn (a click on a group
+opens or closes it): an artifact drawn has a line of its own to every other group it connects into. GROUPS_MAX groups
+are drawn at most, the smallest beyond fold into one node.
+
 These keys of the cserver config apply (cx config set cserver --meta.<key>=<value>):
     hide_repos                repositories left out (aliases or fnmatch patterns) - the same key as /projects
     browse_hide_categories    categories left out; by default anything matching *crypt*, *secret* or
@@ -144,6 +197,16 @@ These keys of the cserver config apply (cx config set cserver --meta.<key>=<valu
     browse_default_view
     browse_untick_repos       repositories unticked in the picker whenever an address names none (comma-separated
                               aliases or patterns, "my-archive"): an archive left out of every view until ticked
+    browse_group_keys         keys of the artifacts' own meta the Graph also groups by, each with the name the page shows:
+                              [{key: source, name: source}, {key: generator.method, name: made by}] (dotted keys), or
+                              the text "source, generator.method: made by"; none by default. A host names them for its
+                              page alone in the call (the parameter group_keys of web, or misc "group_keys")
+    browse_group_sensitivity  yes = the Graph also groups by sensitivity label; default: no - not every host shows its
+                              readers how it labels. A host says it for its page alone (misc "group_sensitivity")
+    browse_ways_in            more ways in for the Graph: [{name, kind: page | cli | python | api | ai, url, text, reads:
+                              [<category>, ...] or "*", through: [<name of another way>, ...]}] - one with the name of a
+                              way the page knows takes its place. A host names its own in the call (the parameter
+                              ways_in of web, or misc "ways_in"): those its reader may use
     browse_category_sort      the order of a category's artifacts when nothing else is asked: "work,note:-alias;
                               report:created,updated" (categories, a colon, the sort keys - "-" turns a key
                               around; ";" between such pairs) or a dict; it goes before the category's own meta
@@ -184,6 +247,7 @@ import time
 import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import parse_qsl
 
 import yaml
 
@@ -213,14 +277,38 @@ CATEGORY_UID = 'dd9ea50e7f76467f'
 SECRET_CATEGORIES = ['*crypt*', '*secret*', '*credential*']
 PAGE_DEFAULT = 50
 LIMIT_MAX = 1000
-GRAPH_DEFAULT = 300
-GRAPH_MAX = 1000
+GRAPH_DEFAULT = 300              # the artifacts a graph draws when nobody asks for a number
+GRAPH_MAX = 20000                # ... and at most, also with max_nodes=all
 DEPTH_MAX = 12
 DESC_MAX_BYTES = 400000          # a larger _desc is summarised, not sent
 
+# Dated records - ck/<YYYYMMDD>[-<tag>|.<source>]/ inside any artifact - and "as at": the day a view is read as of
+DATED_FOLDER = 'ck'
+DAY_RE = re.compile(r'^(\d{4})(\d{2})(\d{2})(?:[-.].+)?$')
+AS_AT_STOPS = 240                # the days the page's slider is sent at most (beyond: spread evenly, both ends kept)
+DAYS_WAIT = 1.5                  # seconds a page's search without a day waits for the first index to say the days
+DATED_ENTRIES_MAX = 400          # the entries the detail of one artifact lists (the newest)
+DATED_FILES_MAX = 50             # ... and the file names of each
+
+# The Graph's groups: every result in one node per category, repository or tag - or per value of a key of the meta that
+# the configuration names (key:<key>), or per sensitivity label where it switches that on
+GROUP_BY = (('category', 'category'), ('repo', 'repository'), ('tag', 'tag'))
+GROUP_LABELS = ('sensitivity', 'sensitivity')
+NO_LABEL = ' (no label)'         # behind the label that counts for an artifact of a repository that declares none
+GROUP_KEYS_MAX = 12
+WAY_KINDS = ('page', 'cli', 'python', 'api', 'ai')      # the ways in around the Graph
+WAYS_MAX = 60
+GROUP_LABEL_MAX = 80             # a longer value of a key is cut on its node
+GROUPS_MAX = 60                  # group nodes drawn at most: the smallest beyond fold into one
+GROUP_REST = '~rest'
+
 # What the URL of the page keeps: the query, the view, the open artifact and the graph controls
 STATE_KEYS = ('q', 'repos', 'cats', 'after', 'before', 'view', 'sort', 'dir', 'uid', 'file', 'names', 'texts',
-              'focus','depth', 'max_nodes', 'categories', 'core', 'isolated', 'neighbors', 'labels', 'links')
+              'focus','depth', 'max_nodes', 'categories', 'core', 'isolated', 'neighbors', 'labels', 'links',
+              'as_at', 'group', 'open', 'around', 'full', 'ways', 'flow', 'slides', 'slide')
+VIEWS = ('browse', 'search', 'graph')
+SLIDES_MAX = 200                 # the slides of one list, and how long their texts are
+SLIDE_WORDS = tuple(k for k in STATE_KEYS if k not in ('uid', 'file', 'neighbors', 'full', 'slides', 'slide'))
 
 # the file search: the result artifact that keeps the index (files_index.py), in the local repository
 FILES_RESULT_CATEGORY = 'result,6567e4df4d04488a'
@@ -350,7 +438,7 @@ _desc_words_cache = {}           # uid -> (skip signature, the _desc text it was
 _conn_lock = threading.Lock()
 _conn = {'stamp': None, 'want': 0, 'ready': False, 'building': False, 'thread': None, 'done': 0, 'total': 0,
          'ms': 0, 'built': '', 'error': '', 'out': {}, 'uses': {}, 'inn': {}, 'adj': {}, 'links': 0, 'uses_n': 0,
-         'text': {}, 'reread': 0, 'desc_of': {}, 'all': False, 'trusted': 0}
+         'text': {}, 'reread': 0, 'desc_of': {}, 'all': False, 'trusted': 0, 'days': {}}
 _links_cache = {}                # path of _desc -> ((mtime, size), connections, uses, ai_uses, text)
 _disk = {'key': None, 'dir': '', 'loaded': '', 'files': frozenset(), 'load_ms': 0, 'saved': '', 'error': ''}
 _look_alikes_said = set()        # the folders of artifacts named like this page's own, in other repositories: said once
@@ -569,6 +657,182 @@ def _stamp(ts):
     if not ts or not isinstance(ts, str) or len(ts) < 10:
         return ''
     return ts[:16].replace('T', ' ')
+
+
+def _day_ok(y, m, d):
+    try:
+        datetime.date(int(y), int(m), int(d))
+        return True
+    except ValueError:
+        return False
+
+
+def _iso(day):
+    """'20270301' -> '2027-03-01' ('' stays '')."""
+    return '%s-%s-%s' % (day[:4], day[4:6], day[6:8]) if day else ''
+
+
+def _as_at(value):
+    """The day a view is read as of, 'YYYYMMDD' - '' when none is asked ('today' too: everything known). A date as
+    people write it and the engine reads it: 2027-03-01, 20270301, 2027-03 or 2027 (the end of that month or year).
+    ValueError: not a date."""
+    s = str(value or '').strip().lower()
+    if not s or s in ('today', 'now'):
+        return ''
+    try:
+        from cmeta import protected as _pr
+        norm = _pr.norm_date
+    except (ImportError, AttributeError):          # an engine core from before dated records
+        norm = None
+    if norm is not None:
+        return norm(s) or ''
+    d = re.sub(r'[^0-9]', '', s)
+    if len(d) == 8 and _day_ok(d[:4], d[4:6], d[6:]):
+        return d
+    raise ValueError('not a date: %r (YYYY-MM-DD)' % (value,))
+
+
+def _days_of(path, wall=None):
+    """The days of an artifact's dated records - its ck/<YYYYMMDD>[-<tag>|.<source>]/ folders - ascending, each
+    once: a tuple of 'YYYYMMDD', () for an artifact that has none. A `ck` that is a link leaving the artifact's
+    repository (wall) is another place's folder: it is not listed."""
+    base = os.path.join(path, DATED_FOLDER)
+    if not os.path.isdir(base) or not _stays(wall, base):
+        return ()
+    days = set()
+    with os.scandir(base) as found:
+        for e in found:
+            m = DAY_RE.match(e.name)
+            if m and _day_ok(*m.groups()) and e.is_dir():
+                days.add(m.group(1) + m.group(2) + m.group(3))
+    return tuple(sorted(days))
+
+
+def _known_from(it, days):
+    """The day from which an artifact is known, 'YYYYMMDD': the first day of its dated records, or the day it was
+    created when that is earlier or it has no dated record - '' for an artifact that says neither (known on any
+    day). days: {UID: its days, ascending}."""
+    c = (it.get('created') or '').replace('-', '')
+    if len(c) != 8 or not c.isdigit():
+        c = ''
+    d = days.get(it['uid']) if days else None
+    first = d[0] if d else ''
+    return min(c, first) if c and first else (c or first)
+
+
+def _known(it, days, as_at):
+    kf = _known_from(it, days)
+    return not kf or kf <= as_at
+
+
+def _dated_line(d, as_at=''):
+    """What a row says of an artifact's dated records: how many of its days hold some (as at a day: those up to
+    it, `of` all of them), the first and the last of them."""
+    upto = [x for x in d if x <= as_at] if as_at else list(d)
+    out = {'n': len(upto), 'first': _iso(upto[0]) if upto else '', 'last': _iso(upto[-1]) if upto else ''}
+    if len(upto) != len(d):
+        out['of'] = len(d)
+    return out
+
+
+def _stops(days):
+    """The days the page's slider stops at, ISO, ascending: every one of them, or AS_AT_STOPS spread evenly with
+    the first and the last."""
+    all_ = sorted(days)
+    if len(all_) > AS_AT_STOPS:
+        step = (len(all_) - 1) / float(AS_AT_STOPS - 1)
+        all_ = sorted(set(all_[int(round(i * step))] for i in range(AS_AT_STOPS)))
+    return [_iso(d) for d in all_]
+
+
+def _upto(per_day):
+    """How many there are up to each day, ascending: {'20270101': 2, '20270301': 1} -> [['20270101', 2], ['20270301', 3]]."""
+    out, n = [], 0
+    for day in sorted(per_day):
+        n += per_day[day]
+        out.append([day, n])
+    return out
+
+
+def _group_keys(value):
+    """The keys of the meta the Graph groups by, from the configuration: [{key, name}], or a text "key: name, key" -
+    [(key, name)], each key once, GROUP_KEYS_MAX at most. What is no key is left out."""
+    rows = []
+    for x in value if isinstance(value, (list, tuple)) else re.split(r'[,;\n]', value) if isinstance(value, str) else [value]:
+        if isinstance(x, str):
+            x = dict(zip(('key', 'name'), (y.strip() for y in x.split(':', 1))))
+        if not isinstance(x, dict) or not isinstance(x.get('key'), str) or not KEY_RE.match(x['key'].strip()):
+            continue
+        key = x['key'].strip()
+        name = x.get('name') if isinstance(x.get('name'), str) and x['name'].strip() else key
+        if key not in [r[0] for r in rows]:
+            rows.append((key, name.strip()[:40]))
+    return rows[:GROUP_KEYS_MAX]
+
+
+def _ways_given(value):
+    """The ways in a configuration names, checked: [{name, kind, url, text, reads: '*' | [categories] | None (not said),
+    through: [names]}]. An address is a web address or a path of this server; what has no name is left out."""
+    rows = []
+    for x in value if isinstance(value, (list, tuple)) else [value]:
+        if not isinstance(x, dict) or not str(x.get('name') or '').strip():
+            continue
+        url = str(x.get('url') or '').strip()
+        reads = x.get('reads')
+        if reads is not None:
+            reads = '*' if reads == '*' or (isinstance(reads, (list, tuple)) and '*' in reads) else _ref_list(reads)
+        rows.append({'name': ' '.join(str(x['name']).split())[:60],
+                     'kind': x.get('kind') if x.get('kind') in WAY_KINDS else 'page',
+                     'url': url if re.match(r'^(https?://|/(?!/))', url, re.I) else '',
+                     'text': ' '.join(str(x.get('text') or '').split())[:500], 'reads': reads,
+                     'through': [y.strip() for y in (x.get('through') if isinstance(x.get('through'), (list, tuple)) else
+                                                     str(x.get('through') or '').split(',')) if isinstance(y, str) and y.strip()]})
+    return rows[:WAYS_MAX]
+
+
+def _slides_of(desc):
+    """The slides a _desc holds: [{title, text, view: {word of the address: value}}] - what is no slide is left out. The
+    view may be a whole address of this page: what is before the ? is dropped, and so is any word but SLIDE_WORDS."""
+    out = []
+    rows = desc.get('slides') if isinstance(desc, dict) else None
+    for x in rows if isinstance(rows, list) else ():
+        if not isinstance(x, dict) or not (x.get('view') or x.get('title') or x.get('text')):
+            continue
+        words = re.sub(r'^(https?://[^?]*|/[^?]*)?\?', '', str(x.get('view') or '').strip())
+        words = {k: v[:2000] for k, v in parse_qsl(words) if k in SLIDE_WORDS}
+        if words.get('view') not in VIEWS:
+            words['view'] = 'graph'
+        out.append({'title': str(x.get('title') or '')[:200], 'text': str(x.get('text') or '').strip()[:4000], 'view': words})
+    return out[:SLIDES_MAX]
+
+
+def _group_id(kind, text):
+    """The key of a group in the address: open= names several with commas between them."""
+    return kind + ':' + text.lower().replace('%', '%25').replace(',', '%2c')
+
+
+def _groups_of(it, by, label_of=None):
+    """The groups an artifact may stand in on the Graph, [(key, label)]: its category, its repository, its sensitivity
+    label (label_of: what the engine says of it) - one each -, its tags, or the values of a key of its meta (by =
+    key:<key>: a text, a number, a yes or no, or a list of them); [] for an artifact that has none."""
+    if by == 'category':
+        return [(it['cat_uid'].lower(), it['cat'])]
+    if by == 'repo':
+        return [(str(it['repo_uid'] or '').lower() or (('r:' + it['repo'].lower()) if it['repo'] else '-'),
+                 it['repo'] or '(registry)')]
+    if by == 'sensitivity':
+        s = label_of(it)
+        return [(_group_id('s', s), s)]
+    if by == 'tag':
+        return [(_group_id('t', t), t) for t in it['tags_l']]
+    v = _dotted(it['meta'], by[4:])
+    out = []
+    for x in v if isinstance(v, (list, tuple)) else [v]:
+        if isinstance(x, (str, int, float)) and str(x).strip():         # (a yes or no is a number too)
+            s = ' '.join(str(x).split())
+            s = s.lower() if isinstance(x, bool) else s
+            out.append((_group_id('v', s), s if len(s) <= GROUP_LABEL_MAX else s[:GROUP_LABEL_MAX - 3] + '...'))
+    return out
 
 
 def _dotted(meta, key):
@@ -1572,6 +1836,8 @@ def _conn_compute(items, by_uid, by_key, trusted=None):
     counter = itertools.count(1)
     fresh = []
     known = _conn['desc_of'] if trusted else {}
+    known_days = (_conn.get('days') or {}) if trusted else {}
+    days = {}                                    # UID -> the days of its dated records (ck/<YYYYMMDD>...), ascending
     kept = [0]
 
     def read(it):
@@ -1581,7 +1847,15 @@ def _conn_compute(items, by_uid, by_key, trusted=None):
             if f == '' or hit is not None:
                 kept[0] += 1
                 _conn['done'] = next(counter)
+                if known_days.get(it['uid']):
+                    days[it['uid']] = known_days[it['uid']]
                 return (f, hit[1], hit[2], hit[3], hit[4]) if hit is not None else ('', [], [], [], None)
+        try:
+            d = _days_of(it['path'], it.get('wall')) if it.get('path') else ()
+        except Exception:
+            d = ()
+        if d:
+            days[it['uid']] = d
         try:
             r = _links_raw(it['path'], fresh, it.get('wall'))
         except Exception:
@@ -1629,7 +1903,7 @@ def _conn_compute(items, by_uid, by_key, trusted=None):
             adj.setdefault(src, set()).add(t)
     return {'out': out, 'uses': uses, 'ai': ai, 'inn': inn, 'adj': adj, 'links': n_links, 'uses_n': n_uses,
             'ai_n': n_ai, 'text': texts, 'files': files, 'desc_of': desc_of, 'reread': len(fresh),
-            'trusted': kept[0]}
+            'trusted': kept[0], 'days': days}
 
 
 def _conn_run():
@@ -1705,7 +1979,7 @@ def _conn_status():
     return {'ready': _conn['ready'], 'building': _conn['building'], 'done': _conn['done'], 'total': _conn['total'],
             'ms': _conn['ms'], 'built': _conn['built'], 'error': _conn['error'], 'links': _conn['links'],
             'uses': _conn['uses_n'], 'ai_uses': _conn.get('ai_n', 0), 'descs': len(_conn['text']),
-            'reread': _conn['reread'], 'trusted': _conn.get('trusted', 0),
+            'reread': _conn['reread'], 'trusted': _conn.get('trusted', 0), 'dated': len(_conn.get('days') or {}),
             'stale': bool(_conn['ready'] and _conn['stamp'] != _catalog['stamp']),
             'cache': {'artifact': 'cache::' + CACHE_ALIAS if _disk['dir'] else '', 'load_ms': _disk['load_ms'],
                       'saved': _disk['saved'], 'error': _disk['error']}}
@@ -2217,6 +2491,86 @@ class Category(InitCategory):
             th.join(INDEX_WAIT)
         return _conn['text'] if _conn['ready'] else None
 
+    def _days(self, wait):
+        """The days of every artifact's dated records by UID, from the connection index - None while it is not
+        built. wait: the seconds to wait for a build the answer depends on (the first one, one after an index
+        change or a reload); a routine refresh is not waited for, the last days serve meanwhile."""
+        th = self._conn_start()
+        if th is not None and _conn_behind():
+            th.join(wait)
+        return (_conn.get('days') or {}) if _conn['ready'] else None
+
+    def _as_at_info(self, before, as_at, kept):
+        """What the page's date control needs of an answer: ready (whether the days are read yet), date (the day
+        asked, ISO; '' = today), and of the artifacts in view before the day cut them (before) - days (the days of
+        their dated records: the slider's stops), n of them, min and max, dated (how many artifacts have some) -
+        and, as at a day, hidden: how many artifacts of the view were not yet known then (kept: how many were)."""
+        days = self._days(0 if as_at else DAYS_WAIT)
+        if days is None:
+            return {'ready': False, 'date': _iso(as_at)}
+        seen, dated = set(), 0
+        for it in before:
+            d = days.get(it['uid'])
+            if d:
+                dated += 1
+                seen.update(d)
+        info = {'ready': True, 'date': _iso(as_at), 'n': len(seen), 'dated': dated, 'days': _stops(seen)}
+        if seen:
+            info['min'], info['max'] = _iso(min(seen)), _iso(max(seen))
+        if as_at:
+            info['hidden'] = max(0, len(before) - kept)
+        return info
+
+    def _dated_of(self, it, as_at='', files_on=False):
+        """The dated records of one artifact, for its detail: its entries (ck/<YYYYMMDD>[-<tag>|.<source>]/), oldest
+        first - as at a day those not later than it, and how many came later. Where the file browser is allowed
+        (files_on) each entry names its files, and in_force says for each file name the entry that holds its newest
+        copy: the one in force on that day. Names alone - what a file holds is read through the file browser, under
+        its rules. None for an artifact without dated records. The engine's own reader lists them (sealed files
+        under their plain names, for a call that holds the key)."""
+        base = os.path.join(it['path'], DATED_FOLDER) if it.get('path') else ''
+        if not base or SECRET_DIR_RE.search(it['cat']) or not os.path.isdir(base) or not _stays(it.get('wall'), base):
+            return None
+        rows = None
+        if files_on:
+            try:
+                from cmeta import protected as _pr
+                rows = _pr.entries(it['path'])
+            except (ImportError, AttributeError):      # an engine core from before dated records: the folders alone
+                rows = None
+        if rows is None:                               # the entries by their folders: no file of them is looked at
+            rows = []
+            for name in sorted(os.listdir(base)):
+                m = DAY_RE.match(name)
+                if m and os.path.isdir(os.path.join(base, name)):
+                    rows.append({'name': name, 'day': ''.join(m.groups()), 'tag': name[9:], 'path': os.path.join(base, name)})
+            rows.sort(key=lambda e: (e['day'], e['name']))
+        ents = []
+        for e in rows:
+            if not DAY_RE.match(e['name']) or not _day_ok(e['day'][:4], e['day'][4:6], e['day'][6:8]):
+                continue
+            if not _stays(it.get('wall'), e['path'], below=base):       # an entry that is a link out of the repository
+                continue
+            ent = {'name': e['name'], 'day': _iso(e['day']), 'tag': e.get('tag') or ''}
+            if 'files' in e:
+                files = [f for f in e['files'] if not f.rsplit('/', 1)[-1].startswith('.')
+                         and not SECRET_FILE_RE.search(f.rsplit('/', 1)[-1])]
+                ent['n_files'], ent['files'] = len(files), files[:DATED_FILES_MAX]
+            ents.append(ent)
+        if not ents:
+            return None
+        shown = [e for e in ents if not as_at or e['day'].replace('-', '') <= as_at]
+        out = {'as_at': _iso(as_at), 'total': len(ents), 'shown': len(shown), 'later': len(ents) - len(shown),
+               'first': ents[0]['day'], 'last': ents[-1]['day'], 'entries': shown[-DATED_ENTRIES_MAX:]}
+        if any('files' in e for e in shown):
+            in_force = {}
+            for e in shown:                              # oldest first: the newest copy of a name wins
+                for f in e.get('files') or ():
+                    if '/' not in f:
+                        in_force[f] = e['name']
+            out['in_force'] = sorted(in_force.items())
+        return out
+
     # ------------------------------------------------------------ actions
     def _category_sort(self, items, cats):
         """The order the categories asked for declare (2026-11-03): the server's browse_category_sort, else the
@@ -2266,6 +2620,12 @@ class Category(InitCategory):
         ui_cats = _list(params.get('cats'))
         after = str(params.get('after') or pq['after'] or '').strip()
         before = str(params.get('before') or pq['before'] or '').strip()
+        # as at a day (the page's date control, --as_at): what was known then - an artifact from the first day of
+        # its dated records, or from the day it was created when that is earlier or it has none; one that says
+        # neither stays. The days come from the connection index: this answer waits for it, as one with words does
+        as_at = _as_at(params.get('as_at'))
+        days = self._days(INDEX_WAIT) if as_at else None
+        unread = bool(as_at) and days is None
         # the file search (2026-11-12): with the switches, the plain words also look into the files' names and
         # texts; file: and text: always do - what the index found for each word, once per search
         fx, fsearch = self._file_search(pq, params, cfg)
@@ -2275,6 +2635,11 @@ class Category(InitCategory):
         found = [it for it in (wide if wide is not None else items)
                  if _item_matches(it, pq, [], ui_cats, '', '', texts, skip, fx)] if ui_cats else \
             [it for it in items if _item_matches(it, pq, ui_repos, ui_cats, after, before, texts, skip, fx)]
+        whole = found                                  # the view before the day cuts it: its days are the slider's stops
+        if as_at:
+            found = [it for it in found if _known(it, days, as_at)]
+            if wide is not None:
+                wide = [it for it in wide if _known(it, days, as_at)]
         # a bare query lists by name (a reader browsing a category expects its artifacts in order), words by
         # relevance; a category may declare its own order (work items: the newest first) - the server's
         # browse_category_sort, else the category's meta (browse_sort)
@@ -2315,6 +2680,12 @@ class Category(InitCategory):
                 dw = _desc_words(it['uid'], t, skip[0], skip[1]) if skip is not None and t else None
                 held = {w for w in pq['words'] if w in it['hay'] or (w in dw if dw is not None else tl.find(w, 0, cut) >= 0)}
             rows.append(_row(it, pq['words'], texts, fx, pq, held))
+        # the dated records of each row, when the index that lists them is there (never waited for here)
+        row_days = days if days is not None else ((_conn.get('days') or None) if _conn['ready'] else None)
+        if row_days:
+            for row, it in zip(rows, page):
+                if row_days.get(it['uid']):
+                    row['dated'] = _dated_line(row_days[it['uid']], as_at)
         out = {'total': len(found), 'offset': offset, 'limit': limit, 'sort': first, 'sort_keys': _sort_keys(sort),
                'dir': 'desc' if desc else 'asc', 'rows': rows,
                'of': len(items), 'ms': int((time.monotonic() - t0) * 1000), 'catalog': self._catalog_info(),
@@ -2325,9 +2696,14 @@ class Category(InitCategory):
             toc = Counter(it['cat'] for it in (wide if wide is not None else found))
             out['toc'] = sorted(toc.items(), key=lambda x: x[0].lower())
         notices = self._hidden_notices(pq, found, cfg) + list(fsearch.get('notices') or [])
+        if unread:
+            notices.append('The dated records are still being read: as at %s counts the day each artifact was '
+                           'created alone - search again in a moment.' % _iso(as_at))
         if notices:
             out['notices'] = notices
         out['_found'] = found
+        out['_whole'] = whole
+        out['_as_at'] = as_at
         return out
 
     # ------------------------------------------------------------ the file search (2026-11-12)
@@ -2626,7 +3002,7 @@ class Category(InitCategory):
                 return hits[0], rel, ''
         return '', rel, 'cref %s: no such artifact on this server (or it is hidden here)' % s
 
-    def _artifact(self, uid, local, files_on, misc=None):
+    def _artifact(self, uid, local, files_on, misc=None, as_at=''):
         """One artifact: its meta, its _desc, what it connects to and what it uses (resolved to the catalog), what
         connects to it (from the connection index), its commands, and where it lives elsewhere (its origin)."""
         cat = self._catalog()
@@ -2723,9 +3099,45 @@ class Category(InitCategory):
                             'cx %s read %s' % (cmd_cat, shell_ref),
                             'cx %s tags %s --add=<tag> --remove=<tag>' % (cmd_cat, shell_ref),
                             'cx %s update %s --meta.<key>=<value>' % (cmd_cat, shell_ref)]}
+        # its dated records (as at the day the page reads: the entries up to it)
+        dated = self._dated_of(it, as_at, out['files'])
+        if dated:
+            out['dated'] = dated
+        # as at a day: the day, the day from which this artifact is known, and - its lists say what is declared
+        # today - a mark on what they name that was not yet known then
+        if as_at:
+            days = (_conn.get('days') or {}) if _conn['ready'] else {}
+            out['as_at'], out['known_from'], out['later'] = _iso(as_at), _iso(_known_from(it, days)), 0
+            for entry in links + uses + ai_uses + incoming:
+                t = by_uid.get(entry['uid']) if entry.get('uid') and entry.get('found', True) else None
+                if t is not None and not _known(t, days, as_at):
+                    entry['later'] = True
+                    out['later'] += 1
+        n_slides = len(_slides_of(desc))
+        if n_slides:                                   # it holds slides of this page: its page and its detail offer them
+            out['slides'] = n_slides
         if local:
             out['path'] = it['path']
         return out
+
+    def _slides(self, ref, misc):
+        """The slides of the artifact a cRef names: {cref, title, slides} - or the error a reader sees."""
+        uid, _rel, notice = self._resolve_cref(ref)
+        it = self._item(uid) if uid else None
+        if it is None or (_is_registry(it) and not self._registry_open(misc, self._cserver_config())):
+            return {'error': notice or 'slides: no such artifact on this server (or it is hidden here): %s' % str(ref or '').strip()}
+        slides = _slides_of(_read_desc(it['path'], it.get('wall'))[0])
+        if not slides:
+            return {'error': '%s::%s holds no slides: its _desc has no list "slides" of {title, text, view}' % (it['cat'], it['alias'])}
+        return {'cref': '%s::%s' % (it['cat_uid'].lower(), it['uid']), 'title': it['name'] or it['alias'], 'slides': slides}
+
+    def _whole_cloud(self, params, repos, vis, these):
+        """Everything in these repositories in the order of a graph without words (so that the page draws the same map
+        whatever is lit on it), and `these` in any case: (the UIDs, the items before the day cut them)."""
+        r = self._search(dict(params, q='', cats='', after='', before='', repos=','.join(repos), limit=1, offset=0, facets='0'), items=vis)
+        found = [it['uid'] for it in r['_found']]
+        have = set(found)
+        return found + [u for u in these if u not in have], r['_whole']
 
     @staticmethod
     def _find_one(ref, scope):
@@ -2741,7 +3153,102 @@ class Category(InitCategory):
                 return u
         return ''
 
-    def _graph(self, params):
+    def _group_by(self, cfg, misc=None, group_keys=None):
+        """What the Graph groups by here, [(word of the address, name)]: the category, the repository, the tag, the
+        sensitivity label where the host's misc (group_sensitivity), else browse_group_sensitivity of the cserver
+        config, switches it on (and the engine has labels), and the keys of the meta that the host's call names
+        (group_keys), else its misc, else browse_group_keys of the config. Never what a request names."""
+        labels = _flag((misc or {}).get('group_sensitivity'), _flag((cfg or {}).get('browse_group_sensitivity'), False))
+        given = next((x for x in (group_keys, (misc or {}).get('group_keys'), (cfg or {}).get('browse_group_keys')) if x), None)
+        by = list(GROUP_BY) + ([GROUP_LABELS] if labels and hasattr(self.cm.repos, 'effective_rank') else [])
+        return by + [('key:' + k, name) for k, name in _group_keys(given)]
+
+    def _ways(self, urls, misc, cfg, given=None):
+        """The ways in this page draws for this viewer: [{id, name, kind, url, text, reads: '*' | [[alias, UID], ...] |
+        None (nothing says it), through: [ids]}] - see "Ways in" above."""
+        misc = misc or {}
+        vis = self._visible(cfg)
+        by_uid = {it['uid']: it for it in vis if it['cat_uid'].lower() == CATEGORY_UID}
+        by_alias = {it['alias_l']: it for it in by_uid.values()}
+        url_server = urls.get('url_server') or '/'
+        page = str(urls.get('url') or '').rstrip('?&')
+        own = not (misc.get('hosted') or misc.get('ctuning_server'))      # the engine's own server: what it offers is known
+        me = {'name': 'browse' if own else str(cfg.get('browse_title') or '').strip() or PAGE_TITLE, 'kind': 'page', 'url': page, 'reads': '*',
+              'text': 'This page: search, browse and graph every artifact its reader may see.', 'through': []}
+        ways = [me]
+        if own:
+            r = self.cm.access({'category': 'cserver.projects', 'command': 'web', 'con': False, 'urls': dict(urls), 'misc': dict(misc),
+                                'query': {'native_action': 'projects'}})
+            for p in ((r.get('json') or {}).get('pages') or []) if r.get('return', 1) == 0 else []:
+                it = by_uid.get(str(p.get('uid') or '').lower())
+                if it is None or it['alias'] == 'cserver.browse':
+                    continue
+                uses = it['meta'].get('uses_categories')
+                ways.append({'name': p['page'], 'kind': 'page', 'url': url_server + p['page'], 'through': [],
+                             'text': str(p.get('name') or p.get('desc') or '')[:500],
+                             'reads': list(uses.values()) if isinstance(uses, dict) and uses else None})
+            ways += [{'name': 'Command line', 'kind': 'cli', 'url': '', 'reads': '*', 'through': [],
+                      'text': 'cx <category> <command> ... in a terminal of this machine: any category, its artifacts and their files.'},
+                     {'name': 'AI agent', 'kind': 'ai', 'url': '', 'reads': None, 'through': ['Command line', 'Python'],
+                      'text': 'An AI agent on this machine works through the command line and Python: what they reach, it reaches.'},
+                     {'name': 'Python', 'kind': 'python', 'url': '', 'reads': '*', 'through': [],
+                      'text': 'CMeta().access({"category": ..., "command": ...}): the same commands from a program.'},
+                     {'name': 'HTTP (JSON)', 'kind': 'api', 'url': page + '?native_action=options', 'reads': '*', 'through': [],
+                      'text': 'What this page shows, as JSON: ?native_action=search, artifact or graph with the words of its address.'}]
+        for w in _ways_given(next((x for x in (given, misc.get('ways_in'), cfg.get('browse_ways_in')) if x), None)):
+            same = [i for i, x in enumerate(ways) if x['name'].lower() == w['name'].lower()]
+            if same:
+                ways[same[0]] = w
+            else:
+                ways.append(w)
+        ids, out = {}, []
+        for w in ways[:WAYS_MAX]:
+            ids[w['name'].lower()] = '__way__' + w['name'].lower()
+        for w in ways[:WAYS_MAX]:
+            reads = w['reads']
+            if isinstance(reads, list):                    # the categories by their UIDs, else names - those this viewer sees
+                found = []
+                for ref in reads:
+                    alias, uid = split_cmeta_name(str(ref))
+                    it = by_uid.get(str(uid or '').lower()) or by_alias.get(str(alias or '').lower())
+                    if it is not None and [it['alias'], it['uid']] not in found:
+                        found.append([it['alias'], it['uid']])
+                reads = found
+            out.append(dict(w, id=ids[w['name'].lower()], reads=reads,
+                            through=[ids[t.lower()] for t in w['through'] if t.lower() in ids and t.lower() != w['name'].lower()]))
+        return out
+
+    def _labels(self):
+        """What says the sensitivity label of an artifact, as the engine weighs it: its repository's, or its own where
+        that is higher (the record of a repository: that repository's). Where neither declares one, the default counts -
+        and the label says that nobody chose it: "public (no label)"."""
+        from cmeta.repos import sensitivity_label, sensitivity_rank
+        repos = self.cm.repos
+        silent = {str(x['uid'] or '').lower() for x in repos.scope_table() if x['from'] == 'default'}
+
+        def label_of(it):
+            parts = {'repo_alias': it['repo'], 'repo_uid': it['repo_uid']}
+            if _is_registry(it):
+                parts = {'repo_alias': it['alias'], 'repo_uid': it['uid']}
+            rank = repos.effective_rank(parts, it['meta'])
+            said = sensitivity_rank(it['meta'].get('sensitivity'))
+            chosen = str(parts['repo_uid'] or '').lower() not in silent or (said is not None and said >= rank)
+            return sensitivity_label(rank) + ('' if chosen else NO_LABEL)
+
+        return label_of
+
+    def _cloud(self, asked, offered, cfg):
+        """The repositories (values of a picker) of what may stand around the results of a graph: those the host lets the
+        page search, else those asked for when they are "all but some", else all but the ones unticked here by default
+        that the address does not name."""
+        if offered:
+            return list(offered)
+        if all(x.startswith('-') or x == '*' for x in asked):
+            return list(asked)
+        named = {x.lower() for x in asked}
+        return ['-' + x for x in _list(cfg.get('browse_untick_repos')) if x.lower() not in named]
+
+    def _graph(self, params, group_by=None, offered=None, ways=None):
         """The graph of the query, or of everything within depth hops of a focus: the artifacts (a fair sample
         when there are more than max_nodes), their categories, the cMeta node, and the connections and uses
         between what is drawn - with the notices and the timings of every stage."""
@@ -2770,22 +3277,58 @@ class Category(InitCategory):
         scope = {it['uid']: it for it in vis
                  if (not ui_repos or _picked(it['repo'], it['repo_uid'], ui_repos))
                  and (not ui_cats or _picked(it['cat'], it['cat_uid'], ui_cats))}
+        # as at a day: the scope is what was known then - a focus follows the connections through those alone
+        as_at = _as_at(params.get('as_at'))
+        days = _conn.get('days') or {}
+        whole_scope = scope
+        if as_at:
+            scope = {u: it for u, it in scope.items() if _known(it, days, as_at)}
         show_cats = _flag(params.get('categories'), True)
         show_core = show_cats and _flag(params.get('core'), False)
         show_iso = _flag(params.get('isolated'), False)
+        # groups: every result in one node per category, repository or tag - the artifacts of the opened ones drawn
+        group = str(params.get('group') or '').strip()
+        group = group if group.startswith('key:') else group.lower()
+        group_name = dict(group_by or GROUP_BY).get(group, '')
+        group = group if group_name else ''
+        if group:
+            show_cats = show_core = False
+            show_iso = True                              # a group holds what connects to nothing too
         grow = _flag(params.get('neighbors'), False)
-        max_nodes = _int(params.get('max_nodes'), GRAPH_DEFAULT, 10, GRAPH_MAX)
+        # what stands around the results: nothing, what connects to them, or the whole cloud with the results marked
+        around = str(params.get('around') or '').strip().lower()
+        around = around if around in ('only', 'linked', 'all') else ''
+        lit, hits, cloud = around == 'all', set(), scope
+        cloud_repos = self._cloud(ui_repos, _list((offered or {}).get('repos')), self._cserver_config()) if around else []
+        if around in ('linked', 'all'):
+            cloud = {it['uid']: it for it in vis if (not cloud_repos or _picked(it['repo'], it['repo_uid'], cloud_repos))
+                     and (not as_at or _known(it, days, as_at))}
+        everything = str(params.get('max_nodes') or '').strip().lower() == 'all'
+        max_nodes = GRAPH_MAX if everything else _int(params.get('max_nodes'), GRAPH_MAX if lit else GRAPH_DEFAULT, 10, GRAPH_MAX)
         depth = _int(params.get('depth'), 2, 1, DEPTH_MAX)
         focus = str(params.get('focus') or '').strip()
 
         layer, rank, notices = {}, {}, []
         start, focus_next, grown, left_out = '', 0, 0, ''
+        view = None                                    # the view before the day cut it: the items whose days the slider stops at
         if focus:
             start = self._find_one(focus, scope)
+            if as_at:                                  # what the focus reaches on any day
+                first = start or self._find_one(focus, whole_scope)
+                reach, front = ({first} if first else set()), ([first] if first else [])
+                for d in range(depth):
+                    nxt = []
+                    for u in front:
+                        for v in adj.get(u, ()):
+                            if v in whole_scope and v not in reach:
+                                reach.add(v)
+                                nxt.append(v)
+                    front = nxt
+                view = [whole_scope[u] for u in reach]
             if start:
                 layer[start] = 0
                 frontier = [start]
-                for d in range(1, depth + 1):
+                for d in range(1, (0 if around in ('only', 'all') else depth) + 1):
                     nxt = []
                     for u in frontier:
                         for v in adj.get(u, ()):
@@ -2799,7 +3342,8 @@ class Category(InitCategory):
                 # what the pickers leave out within reach (2026-11-09: an archive unticked by default hid an artifact's
                 # own connection, and the graph said nothing of it)
                 shown = set(it['uid'] for it in vis)
-                left = {v for u in layer if layer[u] < depth for v in adj.get(u, ()) if v not in scope and v in shown}
+                left = {v for u in layer if layer[u] < depth for v in adj.get(u, ()) if v not in scope and v in shown} \
+                    if around in ('', 'linked') else ()
                 if left:
                     why = Counter(('the repository ' + by_uid[v]['repo']) if ui_repos and not _picked(by_uid[v]['repo'], by_uid[v]['repo_uid'], ui_repos)
                                   else ('the category ' + by_uid[v]['cat']) for v in left)
@@ -2808,20 +3352,56 @@ class Category(InitCategory):
                                    ', '.join('%s: %d' % kv for kv in why.most_common()), 'it' if len(why) == 1 else 'them',
                                    'it' if len(left) == 1 else 'them'))
             cand = sorted(layer, key=lambda u: layer[u])
+            if lit and start:                              # the artifact in the whole cloud
+                hits, (cand, view) = {start}, self._whole_cloud(params, cloud_repos, vis, [start])
+                scope = dict(cloud, **scope)
+            if view is None:
+                view = [scope[u] for u in cand]
         else:
             r = self._search(dict(params, limit=1, offset=0, facets='0'), items=vis)
             cand = [it['uid'] for it in r['_found']]
+            view = r['_whole']
+            scope = dict(cloud, **scope) if around else scope
+            if lit:
+                hits, (cand, view) = set(cand), self._whole_cloud(params, cloud_repos, vis, cand)
+                lit = len(hits) < len(cand)                # (everything matches: nothing to light up)
             rank = {u: i for i, u in enumerate(cand)}
-            if grow and len(cand) < len(scope):
+            if around == 'linked' or (grow and not around and len(cand) < len(scope)):
                 chosen = set(cand)
                 for u in list(cand):
                     for v in adj.get(u, ()):
-                        if v in scope and v not in chosen:
+                        if v in cloud and v not in chosen:
                             chosen.add(v)
                             layer[v] = 1                   # sampled after the results themselves
                             cand.append(v)
                             grown += 1
         matched = len(cand) - grown
+        # the groups of the results; the artifacts drawn are those of the opened ones
+        gof, glabel, gsize, gorder, gopen, cand_all = {}, {}, Counter(), [], [], cand
+        if group:
+            label_of = self._labels() if group == 'sensitivity' else None
+            may = {u: _groups_of(scope[u], group, label_of) for u in cand}
+            carried = Counter(k for u in cand for k in {x[0] for x in may[u]})
+            for u in cand:                               # of several tags or values: the one most of the results carry
+                gof[u], label = min(may[u], key=lambda x: (-carried[x[0]], x[0])) if may[u] else ('-', '(no %s)' % group_name)
+                glabel.setdefault(gof[u], label)
+            gsize = Counter(gof.values())
+            gorder = sorted(gsize, key=lambda k: (-gsize[k], glabel[k].lower(), k))
+            if len(gorder) > GROUPS_MAX:                 # the smallest groups fold into one node
+                rest = set(gorder[GROUPS_MAX - 1:])
+                for u in cand:
+                    if gof[u] in rest:
+                        gof[u] = GROUP_REST
+                glabel[GROUP_REST] = '%d smaller groups' % len(rest)
+                gsize = Counter(gof.values())
+                gorder = gorder[:GROUPS_MAX - 1] + [GROUP_REST]
+            if group == 'sensitivity':                   # the labels in their own order, the most open first
+                from cmeta.repos import SENSITIVITY_LEVELS
+                level = {x + end: (i, end) for i, x in enumerate(SENSITIVITY_LEVELS) for end in ('', NO_LABEL)}
+                gorder.sort(key=lambda k: level.get(glabel[k], (99, '')))
+            asked = [str(x).lower() for x in _list(params.get('open'))]
+            gopen = [k for k in dict.fromkeys(asked) if k in gsize and k != GROUP_REST]
+            cand = [u for u in cand if gof[u] in gopen]
         T['select'] = int((time.monotonic() - t2) * 1000)
 
         t3 = time.monotonic()
@@ -2834,7 +3414,8 @@ class Category(InitCategory):
         capped = 0
         if len(cand) > max_nodes:
             gdeg = {u: len(adj.get(u, ())) for u in cand}
-            picked = _fair_sample(cand, by_uid, layer, deg, gdeg, rank, max_nodes)
+            tier = {u: 0 if u in hits else 1 for u in cand} if lit else layer      # lit: the results first
+            picked = _fair_sample(cand, by_uid, tier, deg, gdeg, rank, max_nodes)
             capped = len(cand) - len(picked)
         else:
             picked = cand
@@ -2880,6 +3461,8 @@ class Category(InitCategory):
                 nodes.append({'id': '__cat__' + cuid, 'kind': 'category', 'label': cat_alias[cuid],
                               'cat': cat_alias[cuid], 'uid': cuid if cuid in shown else '',
                               'n': n, 'total': in_scope[cuid]})
+                if lit:                                    # how many of its artifacts drawn are results
+                    nodes[-1]['m'] = sum(1 for u in picked if u in hits and by_uid[u]['cat_uid'].lower() == cuid)
                 if show_core:
                     links.append({'s': '__cmeta__', 't': '__cat__' + cuid, 'k': 'core'})
         seen = {it['uid']: it for it in vis}         # (with the whole meta of what this call opened: a node's name)
@@ -2889,34 +3472,125 @@ class Category(InitCategory):
                  'repo': it['repo'], 'deg': ddeg[u]}
             if it['name'] and it['name'] != it['alias']:
                 n['name'] = it['name']
-            if focus and u in layer:
+            if u in hits:
+                n['m'] = 1
+            if focus and u in layer and not (lit and u != start):
                 n['hop'] = layer[u]
             elif u in layer:
                 n['added'] = 1
             nodes.append(n)
             if show_cats:
                 links.append({'s': '__cat__' + it['cat_uid'].lower(), 't': u, 'k': 'member'})
+        n_glinks = 0
+        if group:
+            # a group node for every group, the opened ones joined to their artifacts. A line between two groups
+            # says how many pairs of their artifacts connect (each pair once), whether a group is opened or not; an
+            # artifact drawn has a line of its own to each other group it connects into (what it connects to there
+            # is not drawn) - between two artifacts drawn, their own line is there already
+            inner, between, own, met = Counter(), Counter(), Counter(), set()
+            timeline = _flag(params.get('timeline'), False)       # for Play: what is known from each day on
+            from_day = {u: _known_from(scope[u], days) or '00000000' for u in cand_all} if timeline else {}
+            since = {}                                            # a line -> how many pairs are known from each day on
+            for u in cand_all:
+                for table in (uses, ai, out):
+                    for v in table.get(u, ()):
+                        if v == u or v not in gof:
+                            continue
+                        pair = (u, v) if u < v else (v, u)
+                        if pair in met:
+                            continue
+                        met.add(pair)
+                        a, b = '__grp__' + gof[u], '__grp__' + gof[v]
+                        if a == b:
+                            inner[a] += 1                # inside one group
+                            continue
+                        pair_of = [(a, b) if a < b else (b, a)]
+                        between[pair_of[0]] += 1
+                        if (u in drawn) != (v in drawn):
+                            pair_of.append((u, b) if u in drawn else (v, a))
+                            own[pair_of[1]] += 1
+                        for p in pair_of if timeline else ():
+                            since.setdefault(p, Counter())[max(from_day[u], from_day[v])] += 1
+            for (a, b), w in sorted(between.items()) + sorted(own.items()):
+                links.append(dict({'s': a, 't': b, 'k': 'glink', 'w': w}, **({'ws': _upto(since[(a, b)])} if timeline else {})))
+            n_glinks = len(between)
+            gnodes = []
+            ghits = Counter(gof[u] for u in hits if u in gof)
+            gdays = {}
+            for u in cand_all if timeline else ():
+                gdays.setdefault(gof[u], Counter())[from_day[u]] += 1
+            for key in gorder:
+                gid = '__grp__' + key
+                gn = {'id': gid, 'kind': 'group', 'label': glabel[key], 'cat': glabel[key], 'n': gsize[key],
+                      'key': key, 'by': group}
+                if lit:
+                    gn['m'] = ghits[key]
+                if timeline:
+                    gn['ds'] = _upto(gdays[key])
+                if key in gopen:
+                    gn['open'] = 1
+                if inner[gid]:
+                    gn['inner'] = inner[gid]
+                if key == GROUP_REST:
+                    gn['rest'] = 1
+                gnodes.append(gn)
+            nodes[0:0] = gnodes
+            for u in picked:
+                links.append({'s': '__grp__' + gof[u], 't': u, 'k': 'member'})
+        # the ways in, after everything else: each joined to the categories it reads among those drawn (grouped by
+        # category: to their groups), and to the ways it works through
+        if ways:
+            at = {'__cat__' + c: '__cat__' + c for c in per_cat} if show_cats else \
+                {'__cat__' + k: '__grp__' + k for k in gorder if k != GROUP_REST} if group == 'category' else {}
+            for w in ways:
+                nodes.append({'id': w['id'], 'kind': 'way', 'label': w['name'], 'cat': 'ways in', 'way': w['kind'], 'url': w['url'],
+                              'text': w['text'], 'reads': w['reads']})
+                every = w['reads'] == '*'
+                for c in list(at) if every else ['__cat__' + x[1] for x in w['reads'] or []]:
+                    if c in at:
+                        links.append(dict({'s': w['id'], 't': at[c], 'k': 'reads'}, **({'all': 1} if every else {})))
+                links += [{'s': w['id'], 't': t, 'k': 'reads'} for t in w['through']]
+        # the days of the view (the slider's stops), and - where there are some, or a day is set - the day from
+        # which each node drawn is known and how many days of dated records it has up to the day
+        info = self._as_at_info(view or [], as_at, matched)
+        if info.get('n') or as_at:
+            for n in nodes:
+                if n['kind'] != 'artifact':
+                    continue
+                kf = _known_from(scope[n['id']], days)
+                if kf:
+                    n['d'] = kf
+                if days.get(n['id']):
+                    n['dn'] = len([x for x in days[n['id']] if x <= as_at]) if as_at else len(days[n['id']])
         T['graph'] = int((time.monotonic() - t3) * 1000)
 
         n_drawn = len(picked)
-        if focus and not start:
+        if focus and not start and as_at and self._find_one(focus, whole_scope):
+            notices.append('Nothing to focus on as at %s: "%s" was not yet known that day.' % (_iso(as_at), focus))
+        elif focus and not start:
             notices.append('Nothing to focus on: "%s" is not an artifact this page shows (hidden, outside the '
                            'pickers, or not in the index).' % focus)
         elif start:
-            notices.append('Focused on %s: %d artifact%s within %d hop%s. %s The query words are not applied '
-                           'while focused; the pickers are.' %
-                           (by_uid[start]['alias'], len(layer), '' if len(layer) == 1 else 's', depth,
-                            '' if depth == 1 else 's',
-                            ('One more hop would add %d.' % focus_next) if focus_next else
-                            'Nothing further is reachable.'))
+            if around in ('only', 'all'):
+                notices.append('%s%s: %d artifact%s connect%s to it.' % (
+                    by_uid[start]['alias'], ' in the whole cloud' if lit else ' alone', focus_next, '' if focus_next == 1 else 's',
+                    's' if focus_next == 1 else ''))
+            else:
+                notices.append('Focused on %s: %d artifact%s within %d hop%s. %s The query words are not applied '
+                               'while focused; the pickers are.' %
+                               (by_uid[start]['alias'], len(layer), '' if len(layer) == 1 else 's', depth,
+                                '' if depth == 1 else 's',
+                                ('One more hop would add %d.' % focus_next) if focus_next else
+                                'Nothing further is reachable.'))
             if left_out:
                 notices.append(left_out)
-        elif not matched:
+        elif not matched or (lit and not hits):
             notices.append('Nothing matches the query.')
         if capped:
             notices.append('Showing %d of %d artifacts: "nodes" is %d. The sample is spread evenly across '
-                           'categories, the best connected first - raise "nodes", or narrow the query.'
-                           % (n_drawn, n_drawn + capped, max_nodes))
+                           'categories, the best connected first%s - %s narrow the query.'
+                           % (n_drawn, n_drawn + capped, max_nodes, ' (what matches before the rest)' if lit else '',
+                              'this page draws no more:' if max_nodes >= GRAPH_MAX else 'raise "nodes", tick "all", or'))
         if iso_hidden and not n_drawn:
             notices.append('Nothing to draw: categories are off and none of the %d artifacts connects to '
                            'another one here. Tick "categories" to group them, or "isolated" to show them as '
@@ -2934,14 +3608,21 @@ class Category(InitCategory):
         T['server'] = int((time.monotonic() - t0) * 1000)
         return {'nodes': nodes, 'links': links,
                 'cats': [[cat_alias[c], n, c] for c, n in per_cat.most_common()],
-                'stats': {'matched': matched, 'drawn': n_drawn, 'capped': capped, 'grown': grown,
-                          'isolated_hidden': iso_hidden, 'links': n_links, 'uses': n_uses, 'ai_uses': n_ai,
-                          'categories': len(per_cat), 'scope': len(scope)},
+                'stats': dict({'matched': matched, 'drawn': n_drawn, 'capped': capped, 'grown': grown,
+                               'isolated_hidden': iso_hidden, 'links': n_links, 'uses': n_uses, 'ai_uses': n_ai,
+                               'categories': len(per_cat), 'scope': len(scope)},
+                              **dict({'groups': len(gorder), 'opened': len(gopen), 'glinks': n_glinks} if group else {},
+                                     **dict({'hits': len(hits)} if lit else {}, **({'ways': len(ways)} if ways else {})))),
+                'lit': lit,
+                'groups': [[glabel[k], gsize[k], k, 1 if k in gopen else 0] for k in gorder],
+                'as_at': info,
                 'focus': ({'uid': start, 'alias': by_uid[start]['alias'], 'cat': by_uid[start]['cat'],
                            'depth': depth, 'next': focus_next} if start else None),
                 'notices': notices, 'timing': T, 'index': status,
-                'options': {'categories': show_cats, 'core': show_core, 'isolated': show_iso,
-                            'neighbors': grow, 'max_nodes': max_nodes, 'depth': depth}}
+                'options': dict({'categories': show_cats, 'core': show_core, 'isolated': show_iso,
+                                 'neighbors': grow, 'max_nodes': max_nodes, 'depth': depth},
+                                **dict({'group': group, 'group_name': group_name, 'open': gopen} if group else {},
+                                       **({'around': around} if around else {})))}
 
     # ------------------------------------------------------------ the file browser
     def _files(self, uid, limit):
@@ -4087,11 +4768,18 @@ class Category(InitCategory):
         return out
 
     # ------------------------------------------------------------ web
-    def web_(self, ctx, urls, query={}, misc={}):
-        """Render the page (command web) or answer ?native_action=... with JSON."""
+    def web_(self, ctx, urls, query={}, misc={}, group_keys=None, ways_in=None):
+        """Render the page (command web) or answer ?native_action=... with JSON. group_keys: the keys of the meta the
+        Graph of this page also groups by, in the words of browse_group_keys; ways_in: the ways in it draws, in those of
+        browse_ways_in (a host says them for its page, the ways its reader may use alone)."""
         query = query or {}
         local = self._client_local(misc)
         na = query.get('native_action', '')
+        if na and str(query.get('as_at') or '').strip():
+            try:                                       # a day that is no date: said, nothing searched
+                _as_at(query.get('as_at'))
+            except ValueError as e:
+                return {'return': 0, 'json': {'error': 'as at: %s' % e}}
         if na:
             try:
                 # a registry record named by its UID where the registry is not served: as if it were not there
@@ -4102,6 +4790,11 @@ class Category(InitCategory):
                 if na == 'search':
                     out = self._search(query)
                     out.pop('_found', None)
+                    # what the date control shows: the days of the dated records in view - for a page that asks for
+                    # them (dated=1: this page) or names a day; any other caller's answer is as it was
+                    whole, day = out.pop('_whole', []), out.pop('_as_at', '')
+                    if day or _flag(query.get('dated'), False):
+                        out['as_at'] = self._as_at_info(whole, day, out['total'])
                 elif na == 'options':
                     out = self._options()
                     # the favourite categories found by their UIDs, kept as alias,UID from this first read on (2026-12-14)
@@ -4158,11 +4851,14 @@ class Category(InitCategory):
                     th = self._conn_start()
                     if th is not None and not _conn['ready']:
                         th.join(ARTIFACT_WAIT)         # a fresh worker process: what connects to it comes soon
-                    out = self._artifact(query.get('uid'), local, self._files_on(misc, self._cserver_config()), misc)
+                    out = self._artifact(query.get('uid'), local, self._files_on(misc, self._cserver_config()), misc,
+                                         as_at=_as_at(query.get('as_at')))
                     # the texts of the artifact (README.md, _info.md, the file its view names) as the artifact page
                     # renders them, for the detail panel (2026-11-10); texts=0: without (the artifact page itself asks so)
                     if 'error' not in out and _flag(query.get('texts'), True):
                         out['texts'] = self._texts_of(query.get('uid'), urls, misc)
+                elif na == 'slides':               # the views an artifact holds as slides
+                    out = self._slides(query.get('cref'), misc)
                 elif na == 'tags':                 # the tags of an artifact set (2026-11-10: the panel and the artifact page)
                     out = self._set_tags(query.get('uid'), query.get('tags'), misc, self._cserver_config())
                 elif na == 'favourite':            # a category starred or not (2026-11-12): the Favourites picker
@@ -4170,7 +4866,9 @@ class Category(InitCategory):
                 elif na == 'hot_tags':             # the hot tags written (2026-11-12): the row above the Tags
                     out = self._hot_tags(query.get('tags'), misc, self._cserver_config())
                 elif na == 'graph':
-                    out = self._graph(query)
+                    cfg = self._cserver_config()
+                    out = self._graph(query, self._group_by(cfg, misc, group_keys), _offered(misc),
+                                      ways=self._ways(urls, misc, cfg, ways_in) if _flag(query.get('ways'), False) else None)
                 elif na in ('files', 'file'):
                     cfg = self._cserver_config()
                     if not self._files_on(misc, cfg):
@@ -4225,10 +4923,18 @@ class Category(InitCategory):
             version = getattr(self.cm, '__version__', '')
             state = {k: str(query.get(k) or '') for k in STATE_KEYS}
             notice = ''
+            try:                                       # the day of the address as the page writes it; one that is no date is said
+                state['as_at'] = _iso(_as_at(state['as_at']))
+            except ValueError as e:
+                state['as_at'], notice = '', 'as at: %s' % e
+            group_by = self._group_by(cfg, misc, group_keys)
+            if state['group'] not in dict(group_by):
+                state['group'] = ''
             # the open artifact (and a file of it) named by its cRef - from outside, or the page's own address
             # (?cref=<category UID>::<artifact UID>&file=<path>); ?uid= alone is what older links say
             if str(query.get('cref') or '').strip():
-                uid, rel, notice = self._resolve_cref(query.get('cref'))
+                uid, rel, said = self._resolve_cref(query.get('cref'))
+                notice = said or notice
                 if uid:
                     state['uid'], state['file'] = uid, rel or state['file']
             if not any(state.values()):                # a bare /browse: what this server opens with
@@ -4261,6 +4967,7 @@ class Category(InitCategory):
                       'star': self._edit_on(misc, cfg) is True,
                       'open': _open_buttons(cfg) if open_on else {},
                       'graph': {'max_nodes': GRAPH_DEFAULT, 'max': GRAPH_MAX, 'depth_max': DEPTH_MAX},
+                      'group_by': [list(x) for x in group_by],     # [word of the address, name]
                       # where the page of one artifact is served (a host's /cref/, else this server's), and the
                       # knowledge-graph page a host offers besides this page's own Graph tab
                       'cref_url': str((misc or {}).get('cref_url') or ((urls.get('url_server') or '/') + 'cref/')),
@@ -4282,6 +4989,8 @@ class Category(InitCategory):
                 '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +   # phones: no 980px page
                 '<link rel="stylesheet" href="%s">\n' % _asset(path_to_files, url_files, 'css/browse.css') +
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/graph.js') +
+                '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/graph_large.js') +   # thousands of nodes
+                '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/flow.js') +          # the dots of "flow"
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/hl.js') +      # the file viewer's colouring
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/picker.js') +  # the picker of the lists
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/move.js') +    # the dialog of Move to
@@ -4362,7 +5071,7 @@ class Category(InitCategory):
         return {'return': 0, 'status': st}
 
     def query_(self, ctx, arg1='', q='', repos='', cats='', after='', before='', sort='', dir='', limit=20,
-               as_json=False, names=False, texts=False):
+               as_json=False, names=False, texts=False, as_at=''):
         """Search the artifacts of every plugged repository, as the /browse page does ("search" itself is
         a global alias of find, so this command is called query).
 
@@ -4380,11 +5089,21 @@ class Category(InitCategory):
             as_json: print the JSON the page reads instead of a table
             names: the plain words also search the names of the files inside the artifacts (the file index)
             texts: ... and their texts (file:<name or glob> and text:<words> do without the switches)
+            as_at: what was known on that day (YYYY-MM-DD, YYYY-MM, YYYY): an artifact from the first day of its
+                dated records (ck/<YYYYMMDD>...), or from the day it was created when that is earlier or it has none
         """
+        try:
+            day = _as_at(as_at)
+        except ValueError as e:
+            return {'return': 1, 'error': 'as at: %s' % e}
         r = self._search({'q': q or arg1 or '', 'repos': repos, 'cats': cats, 'after': after, 'before': before,
                           'sort': sort, 'dir': dir, 'limit': limit, 'facets': '1' if as_json else '0',
-                          'names': '1' if names else '', 'texts': '1' if texts else ''})
+                          'names': '1' if names else '', 'texts': '1' if texts else '', 'as_at': day})
         r.pop('_found', None)
+        whole = r.pop('_whole', [])
+        r.pop('_as_at', None)
+        if day:
+            r['as_at'] = {'date': _iso(day), 'hidden': max(0, len(whole) - r['total'])}
         if as_json:
             print(json.dumps(r, indent=2, ensure_ascii=False))
             return {'return': 0, 'result': r}
@@ -4399,6 +5118,8 @@ class Category(InitCategory):
                     print('%*s  in %s%s' % (w_alias, '', f['rel'], (': ' + f['snip'][:120]) if f.get('snip') else ''))
         print('\n%d of %d artifacts match (%d ms); %d shown, sorted by %s' %
               (r['total'], r['of'], r['ms'], len(rows), r['sort']))
+        if day:
+            print('as at %s: %d more not yet known that day' % (_iso(day), r['as_at']['hidden']))
         for n in r.get('notices') or []:
             print('note: ' + n)
         return {'return': 0, 'total': r['total'], 'rows': rows}
