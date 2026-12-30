@@ -287,16 +287,17 @@ a header. Nothing else in cMeta is affected.
 ## A protected repository
 
 `cx protection protect <repository> --for=<key>` seals the files of every artifact of a repository with a key of
-the repository's own, `unprotect` writes them back in clear, `status` counts what is there, and `readers` says and
-changes who may open it; the engine reads such a repository as any other for a call that holds its key. The
+the repository's own, `unprotect` writes them back in clear, `status` counts what is there, `readers` says and
+changes who may open it, and `rekey` gives it a new key when a reader leaves (`rekey_all`: every repository that a
+key reads; `take_key`: another machine takes that new key); the engine reads such a repository as any other for a call that holds its key. The
 workflow, sealed-only repositories and what a machine keeps by itself are on the page
 [protected-repositories.md](../../../../docs/protected-repositories.md); `--help` of each command lists its flags.
 
 ## Not there yet
 
 An artifact whose files are sealed with one key of the artifact (its lock in its own `_cmeta.yaml`), a large file
-with its readers in a file beside it, one more reader added to a sealed file without writing it again, a new key
-for a team or a repository with its files sealed again, the unlock on a page.
+with its readers in a file beside it, one more reader added to a sealed file without writing it again, the
+unlock on a page.
 
 Open: whether a file sealed for keys keeps the form of `lock-file` (as built) or gets a form byte of its own in
 the `PF2` header.

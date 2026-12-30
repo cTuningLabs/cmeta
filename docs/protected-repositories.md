@@ -66,7 +66,9 @@ cx protection status people                         # what is there: counts only
   repository's sees the names of its artifacts and the clear part of each meta, and opens nothing that is sealed
   (a file read and the `update` of a sealed artifact are refused: "does not open with the key of its
   repository") - but an `add` there writes a NEW artifact sealed with the handed key, which the repository's own
-  key does not open (`cx protection status` counts it: `not_opening`), and a `delete` removes an artifact that it
+  key does not open (`cx protection status` counts it: `not_opening`; not in a repository that was given a NEW
+  repository key, section 6: its key file says which key is in force, and a writer with another one is refused),
+  and a `delete` removes an artifact that it
   names, as whoever writes the folder can (a `move` is refused: the sealed files do not open). A SEALED-ONLY
   repository refuses its `add`: its sealed list does not open with that key. Its lookups (`find`, `load`) also
   answer nothing of the repository and nothing opens, as for a call with no key - so it names nothing there to
@@ -424,7 +426,7 @@ home's own repository (never into the protected repository), keep them from chan
 
 | What | Written when | What it is for |
 |---|---|---|
-| a **pin**: the fingerprint of the repository key, under the repository's UID | this machine first opens the repository | a key file replaced by one of another key is refused and said; the repository stays locked |
+| a **pin**: the fingerprint of the repository key, under the repository's UID | this machine first opens the repository; `rekey` on this machine replaces it, on its holder's word (and keeps the pin of the key that it is making in a line of its own, `new-key-<UID>`, until its work has ended) | a key file replaced by one of another key is refused and said; the repository stays locked (after a `rekey` on another machine too: section 6) |
 | a **note** of an unprotect, under the repository's folder | `unprotect` | the first `protect` of that folder on this machine after it, the same day, asks nothing (section 3); it serves once, however that `protect` ends - but for a `protect` that could not read the sealed list at that moment: it decides nothing and puts the note back (where the machine cannot keep it, the command says so). The folder is left as it was - but for the block of `_cmr.yaml` where the command had put it back otherwise than by its note - on the holder's own word (`--take_clear`), or beside a sealed list that vouches for the folder: that stays, and the error says so |
 | the **memory** of a sealed-only repository: its key, and its folder with the repository's UID | this machine seals it sealed-only or writes it back, on what a key vouched for or on your own word (`--sealed_only`) | for that key and in that folder `protect` ends sealed-only or does nothing - whatever `_cmr.yaml` says by then |
 | the **number** of the sealed list, under the repository's UID (`sealed-list-number-<UID>`) | at the end of a command that wrote the list, or that saw a higher number of it than the machine kept (a command that saw nothing new writes nothing) | an older state of a sealed-only repository put back whole reads as locked here, also after a restart (section 4); a list that a holder makes anew on this machine goes on from the number. After `cx protection forget <repository> --list_number` the line holds the number, raised by one, a colon, and the fingerprint of the one list that was taken (the SHA-256 of its file: it opens nothing). Lost: the machine takes the number of the list that it sees next. Two commands that end at the same moment leave the higher of their two numbers: each reads the line again and writes it under a lock of its own (a lock file beside the data file of the artifact, there only while one of them writes); a command that cannot take that lock within the engine's waiting time for a lock writes nothing, and the next command that opens the repository keeps the number. A memory that cannot be read at that moment is not written over: a later command keeps the number. A line that is no number is not guessed: no list of that repository counts until the same command empties it (the machine then takes the number of the list that it sees next) |
@@ -550,8 +552,106 @@ cx protection readers people --remove=my-key                 # one reader less
   what is sealed for the team with their own key.
 - A machine that must open by itself (`--unattended`: a server, a job at night) does not go through a team: its
   own key, kept without a passphrase, must be a reader itself.
-- A reader that was taken off may have kept the repository key: only a new repository key shuts them out for good
-  (not there yet).
+- A reader that was taken off may have kept the repository key: only a new repository key shuts them out for good -
+  the next part of this section.
+
+### When a reader leaves: a new repository key
+
+```bash
+cx protection readers people --remove=colleague-key          # they are no reader any more
+cx protection rekey people                                   # a NEW repository key, for the readers of today
+cx protection rekey people --remove=colleague-key            # or both in one
+```
+
+Both steps are needed. `readers --remove` seals the small key file again without the reader; the repository key stays
+the same, and whoever kept it still opens every file that lies in the folder. `rekey` opens every sealed file with the
+key in force and seals it again under a new one: the key of before then opens nothing that lies there. The clear bytes
+of every file stay what they were, at the same place and under the same name (the dates of dated records too); what is
+in clear stays as it is. A sealed-only repository keeps its list - the same artifacts and places, its number one more.
+
+- **For whom.** The readers of today; `--remove` and `--add` change them with the new key, `--for=<key>` (one more with
+  each `--for+=<key>`) names every one of them. Whoever runs the command holds the new key and stays a reader:
+  readers without a key that opens the repository here are refused.
+- **Every repository that a key reads**, in one command:
+
+  ```bash
+  cx protection rekey_all colleague-key                       # a person leaves: each repository is named and asked about
+  cx protection.key team team-key-2 --holders=my-key --team="The team as it is now" --out=team-key-2.key
+  cx protection rekey_all example-team-key --instead=team-key-2       # a team lost a member
+  ```
+
+  A member of a team may have kept the team's key itself, so taking their copy away (`cx protection.key take`) is not
+  enough where that matters: the team gets a new key, and each repository that the key of before reads gets a new
+  repository key, sealed for the new one in its place. The command asks about one repository after the other (`--yes`
+  asks nothing); one that refuses is said and the next is asked about; the same command again names what is left. It
+  knows the repositories of this cMeta home alone.
+
+**How it runs.** At every moment - also after the command was killed between any two files - every file opens for a
+reader who takes the key from the key file that lies in place:
+
+| Step | What lies in the repository's folder | The key in force |
+|---|---|---|
+| 1. the new key is made | a folder `.cmr-rekey` appears, with the new key file in it and a copy of the one of before. From here on nobody else writes into the repository: every other command is refused, and says why | the key of before |
+| 2. every file is sealed again | the new sealed files, each at its place INSIDE that folder; nothing in place is touched. All of it is looked at again, and read back from the drive. Then the sealed list (a sealed-only repository) and the plan: which file was sealed again as what | the key of before |
+| 3. the new key comes into force | the new key file takes the place of the one of before - ONE replace | the new key, from here on |
+| 4. every file goes into its place | one replace each, the list first. A file that is not in its place yet is read where it waits | the new key |
+| 5. the end | every sealed file is looked at in its place. Only when each of them opens with the new key, the copy of the key file of before and the folder go | the new key |
+
+No clear byte is written to the drive, and no sealed file of before goes before the new one was read back and opened.
+The drive needs room for the sealed files a second time until step 4; the command asks for that first.
+
+- **A run that was cut.** `cx protection status people` says which of the two keys is in force and how many files wait.
+  `cx protection rekey people` goes on: before step 3 on the machine that began it (it noted the key that it made, and
+  puts no other one in force), after step 3 on any machine of a reader. `cx protection rekey people --undo` takes all
+  of it back before step 3 - the folder is byte for byte what it was -; after step 3 there is no way back. A command
+  that fails before step 3 (a full drive, a file that does not open) takes back what it began by itself.
+- **A file that another program has open** (Windows) is waited for for a moment, then named. The rest goes on, the
+  file is read where it waits, and the same command again puts it in place.
+- **What another program does meanwhile.** Let no sync, `git pull` or restore write the folder while it runs. Where one
+  does, a file that came or changed before step 3 is sealed again as it is then; after step 3 a file
+  sealed with the key of before is sealed again (a repository that is not sealed-only), one that was taken away is put
+  back; and what the command cannot settle is named and left, with the copy of the key file that it may need. Do not
+  commit in the middle: finish first.
+- **Never remove the folder `.cmr-rekey` by hand** (`git clean` does) while `status` says that the new key is in force:
+  what waits there are the only files that open with it. Before step 3, `--undo` takes it away.
+- **A repository that is not what it should be gets no new key**, and nothing is changed: a sealed file that does not
+  open, a sealed-only repository whose list does not name what lies there, one whose word `sealed_only` was taken out
+  of `_cmr.yaml`, a write that was cut and is not settled. `status --open` counts each kind.
+
+**What a new key does not reach.**
+
+- **Copies.** A backup, a clone, a synced folder and a disk snapshot of before hold the files sealed under the key of
+  before, with the key file that sealed it for the readers of then - and so may the free space of the drive, where the
+  replaced files were. Whoever kept that key reads them there.
+- **The history of a git repository.** Its commits hold those files and those key files for good. A new key protects
+  what is written from now on; a repository whose history must not be read any more is given a new history (one commit
+  of what is there now, pushed over the old one, or a new repository), and every clone is made anew - no hosting
+  service forgets at once what was pushed.
+- **What a reader has read.** They keep it. A secret in the repository - a password, a token - is changed where it is
+  used; sealing it again does not make it new.
+- **A program that was unlocked.** A server that holds the key of before in its memory reads less and less from step 3
+  on, and nothing at the end. It writes nothing either: a writer compares its key with the one that the key file says
+  is in force (a fingerprint, in clear) before it writes and is refused - lock and unlock the repository there.
+
+**Another machine of a reader** that opened the repository before kept the pin of the key of before (section 5). When the
+new files reach it, the repository stays locked there and the command line says so. The folder alone does not tell a new
+key of its holder from the key of somebody else who writes there; the holder does:
+
+1. The machine that took the new key says the line for the others: at the end of `rekey`, and whenever it is asked - `cx
+   protection status people --open`.
+2. Its holder gives that line to the owner of the other machine - by a way that is not the repository itself -, who runs it
+   there:
+
+   ```bash
+   cx protection take_key people --pin=<the whole fingerprint of the new key, 64 characters>
+   ```
+
+   Where the key in the folder has that fingerprint, the machine keeps it from now on - a machine that sealed a sealed-only
+   repository itself too -, and the repository opens there again. Where it has another one, nothing is changed: not
+   every file arrived yet, or somebody else put a key file there - ask.
+
+The whole fingerprint is asked because a few letters are not enough: a key whose fingerprint begins with the same twelve
+letters can be made.
 
 ## 7. What `status` says
 
@@ -565,6 +665,9 @@ the code of a sealed-only repository (section 4 - sealed or not: `code_sealed` c
 never run) it says how many files the list vouches for (`code_vouched`) and
 which of them were changed (`code_changed`), are not named (`code_not_named`) or are gone (`code_gone`) - or, where
 category definitions lie there and the list names none, how many wait for a holder's word (`code_not_vouched`). It
+says which repository key is in force - the first, or its number and since when, as the key file says it in clear;
+with the key also the first letters of its pin - and, while a new key is being taken or after a `rekey` that was cut,
+which key is in force and how many files wait (`rekey`, `rekey waiting`: section 6). It
 counts; it never prints a file's content or a key.
 
 ## 8. Dated records
@@ -813,7 +916,8 @@ The date of a run also says which code of a category runs. Two ways, which a cat
 - An older key file of the same repository, put back by somebody who writes the folder, is the repository's key
   file again - the same key, the same UID. Its readers are those of that day: a reader that was taken off since is
   a reader again, and stays one at the next change of the readers; a reader that was added since is none. No
-  command says so. Only a new repository key ends it (not there yet).
+  command says so. Only a new repository key ends it (section 6): an older key file that is put back after it opens
+  nothing that lies there, and a machine that took the new key refuses it.
 - Somebody who writes a folder can seal a key file of their own FOR the readers of its repository (to seal for a
   key needs its public half alone), with a key that they made up and the folder's own UID inside. A machine that
   has opened the repository before refuses it (the key is not the one it kept); a machine that sees the repository
@@ -835,10 +939,10 @@ The date of a run also says which code of a category runs. Two ways, which a cat
   a holder adds to such a category there is answered to nobody afterwards, the holder included - the `add` ends
   without a word, and `status --open` counts nothing for it. Keep a sharded category in a repository that is
   protected and not sealed-only (a holder is answered there), until the list vouches for a sharded folder.
-- Not there yet: a new repository key with everything sealed again in one command; writing into a protected
-  repository through a server's API.
+- Not there yet: writing into a protected repository through a server's API.
 
 ---
 
 The commands are those of the category [`protection`](../cmeta/internal-repo/category/protection/README.md);
-`cx protection protect --help`, `unprotect --help`, `status --help` and `readers --help` list every flag.
+`cx protection protect --help`, `unprotect --help`, `status --help`, `readers --help`, `rekey --help`,
+`rekey_all --help` and `take_key --help` list every flag.

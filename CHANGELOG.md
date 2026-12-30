@@ -78,6 +78,27 @@ All notable changes to cMeta are documented here, newest first.
   written to a disk in clear. `--clear` (and `unprotect`) write it back; `cx category code_add` makes a sealed entry
   of a sealed one. The code of an artifact (`api_v<N>.py`) that is sealed is not run, as before. Tests:
   `tests/core_tests/test_protected_code_sealed.py`.
+
+- **A new repository key: `cx protection rekey <repository>`.** `readers --remove` takes a reader off, but a reader who
+  kept the repository key still opened what lies in the folder. `rekey` seals every file again under a NEW repository
+  key, for the readers of today (`--remove`, `--add`) or those that `--for` names; the clear bytes of every file stay the
+  same, and the key of before opens nothing that lies there afterwards. The files are sealed again beside those of before
+  (the folder `.cmr-rekey`), the new key comes into force by one replace of the key file, and the files then go into
+  their places: at every moment, and after a kill between any two files, every file opens for the readers. A second run
+  goes on where the first was cut and says so, `--undo` takes back what is not in force yet, `status` says which key is in
+  force (its number, since when, the first letters of its pin) and how many files wait. Every other writer of the engine is refused while a new
+  key is being taken, and so is one that still holds the key of before after it (the key file says a fingerprint of the
+  key in force, in clear; a key file without it - every one written before this - is asked nothing). The machine that
+  took the key replaces its pin; another machine stays locked until its owner takes the new key there, by the
+  line that `rekey` and `status --open` say: `cx protection take_key <repository> --pin=<its whole fingerprint>`.
+  What a new key does not reach - copies, backups, a git history - is said by the command and in
+  `docs/protected-repositories.md` (section 6). **`cx protection rekey_all <key> [--instead=<key>]`** does it for every
+  protected repository of the home that a key reads, each asked: a person who leaves, a team that lost a member.
+  Also: `readers --add / --remove` writes the key file only over the very file that it opened, inside the writers' turn;
+  a sealing and a writing back of a protected repository that is not sealed-only take the writers' turn too; a key file
+  that cannot be put in place leaves no temporary file. A repository that is not protected, and a home without one, are
+  asked nothing more. Tests: `tests/core_tests/test_protected_rekey.py`, `test_protected_rekey_core.py`,
+  `test_protected_rekey_cut.py`, `test_protected_rekey_all.py`.
 - **The tests of protected repositories run in a workflow of their own.** `test-core.yml` leaves out
   `tests/core_tests/test_protected_*` (they need libsodium, and took that run from about 35 minutes to about 2.5 hours
   where it is there); `test-protection.yml` runs them on Linux, Windows and macOS with PyNaCl (the extra `secure`,

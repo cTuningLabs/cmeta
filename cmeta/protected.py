@@ -1364,12 +1364,47 @@ def _place_cmp(place):
 
 def _opened(row, plain_path, key):
     """The content of plain_path + .fpk, opened with the repository key: bytes. Kept in this process's memory by
-    the sealed file's identity and the key's fingerprint; served again only to a call that holds that key."""
+    the sealed file's identity and the key's fingerprint; served again only to a call that holds that key. While a
+    NEW repository key is in force and a file is not in its place yet (rekey_state: 'in force'), the file as the
+    new key seals it lies in the folder of that work, at the same place: it is read there - asked only where the
+    file in place does not open for the call, so that nothing more is asked of any other read."""
+    seen = []
+    try:
+        return _opened_at(row, plain_path, key, plain_path + SUFFIX, seen)
+    except PermissionError:
+        twin = _rekey_twin(row, plain_path)
+        if twin is None:
+            # (no file waits for this place - now: where the one in place is not the one that was looked at, it
+            # was put there a moment ago, and it is read. A sealed-only repository was looked at LOOKS times already)
+            if strict(row) or not seen or _file_stamp(plain_path + SUFFIX) in (None, seen[-1]):
+                raise
+            return _opened_at(row, plain_path, key, plain_path + SUFFIX)
+    try:
+        return _opened_at(row, plain_path, key, twin)
+    except FileNotFoundError:
+        # (put in its place a moment ago: read there)
+        return _opened_at(row, plain_path, key, plain_path + SUFFIX)
+
+
+def _file_stamp(path):
+    """What tells one file under a name from another that was put there since: (its time, its size, its number on the
+    drive) - None where nothing is there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _opened_at(row, plain_path, key, sealed, seen = None):
+    """_opened() for ONE sealed file of plain_path: the one in place, or the one that waits for its place. `seen`: a
+    list that is given what each look found under the name (_file_stamp)."""
     global _cache_bytes
-    sealed = plain_path + SUFFIX
     look = None
     for n in range(LOOKS):
         st = os.stat(sealed)
+        if seen is not None:
+            seen.append((st.st_mtime_ns, st.st_size, st.st_ino))
         ck = (_norm(sealed), st.st_mtime_ns, st.st_size, fingerprint(key))
         hit = _cache.get(ck)
         if hit is not None:
@@ -1592,12 +1627,13 @@ def turn(root):
 
 def _one_writer(fn):
     """fn(root, ..., row) - a whole repository sealed, written back or listed anew - is one writer among the others.
-    The ONE look at the folder's _cmr.yaml is taken here and handed to fn (`row`): where it says a sealed-only
-    repository, fn runs inside ONE turn (turn), to its last write of the list."""
+    The ONE look at the folder's _cmr.yaml is taken here and handed to fn (`row`): where it says a protected
+    repository, fn runs inside ONE turn (turn) - a sealed-only one: to its last write of the list; any: no new
+    repository key is taken (rekey_begin) in the middle of it."""
     @functools.wraps(fn)
     def held(root, *args, **kwargs):
         row = _row_at(root)
-        if row is None or not strict(row):
+        if row is None or not row.get('block'):
             return fn(root, *args, row = row, **kwargs)
         with turn(root):
             return fn(root, *args, row = row, **kwargs)
@@ -1665,12 +1701,34 @@ def _unread_now(name, look):
 
 def _look_at_list(row, key, look):
     """list_look(): the one place that looks at the list's file to OPEN it (list_mark reads the same file, through
-    the same _read, for its hash alone)."""
+    the same _read, for its hash alone). While a NEW repository key is in force and its list is not in its place
+    yet (rekey_state: 'in force'), the list as the new key seals it lies in the folder of that work: it is looked
+    at there - asked only where the list in place is not there or does not open for the call."""
+    p = os.path.join(row['root'], LIST_FILE)
+    seen = []
+    L, why = _look_at_list_at(row, key, look, p, seen)
+    if L is None and key and why in ('closed', 'gone'):
+        staged = _rekey_list(row)
+        if staged is not None:
+            waits = _look_at_list_at(row, key, look, staged)
+            if waits[0] is not None:
+                return waits
+        if _file_stamp(p) not in (None, seen[-1] if seen else None):
+            # (another list lies in place than the one that was looked at: the one that waited was put there a moment
+            # ago)
+            return _look_at_list_at(row, key, look, p)
+    return L, why
+
+
+def _look_at_list_at(row, key, look, p, seen = None):
+    """_look_at_list() for ONE file of the list: the one in place, or the one that waits for its place. `seen`: a list
+    that is given what this look found under the name (_file_stamp)."""
     if not key:
         return None, 'key'
-    p = os.path.join(row['root'], LIST_FILE)
     try:
         st = os.stat(p)
+        if seen is not None:
+            seen.append((st.st_mtime_ns, st.st_size, st.st_ino))
     except (FileNotFoundError, NotADirectoryError):
         return None, 'gone'
     except OSError as e:
@@ -1991,6 +2049,7 @@ def write_sealed_list(root, key, asked = None, row = None):
     _as_asked(row, asked)
     if row is None or not strict(row):
         raise Refused('%s: not a sealed-only protected repository (protected: {sealed_only: yes} in _cmr.yaml)' % root)
+    _no_rekey(root, key)
     return _list_of_now(root, row, key)
 
 
@@ -2010,7 +2069,7 @@ def _list_of_now(root, row, key, own = None, serial = None):
     S = sodium()
     files, arts = {}, {}
     for r, dirs, fs in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d != '.git')
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
         for f in sorted(fs):
             if not f.endswith(SUFFIX) or f in HIDDEN_FILES:
                 continue
@@ -2078,6 +2137,7 @@ def write_sealed(row, key, path, data):
     holder's call writes its meta (write_meta), with the bytes that the call wrote."""
     if not key:
         raise PermissionError('%s: a protected repository is written sealed by a holder of its key alone' % path)
+    _no_rekey(row['root'], key)                         # (a new repository key is being taken: nothing else is written meanwhile - nor with the key of before after it)
     place = place_of(row, path)
     S = sodium()
     blob = P().seal(data, key, place = place, sodium = S)
@@ -2093,13 +2153,19 @@ def write_sealed(row, key, path, data):
     try:
         with builtins.open(tmp, 'xb') as h:
             h.write(blob)
+        _no_rekey(row['root'], key)                     # (asked again at the last moment: this writer takes no turn)
         _put(tmp, path + SUFFIX)
     except BaseException:
         _drop(tmp)
         raise
+    said = key_of_before_said(row['root'], key)
+    if said:
+        # (a new key was put in force in that very moment, and its work may have looked at this place already: the
+        # caller, who still has the bytes, is told that this write does not count)
+        raise Refused('%s was sealed with the key of before while a new one was put in force: write it again - %s' % (place, said))
 
 
-def _put_listed(row, key, path, blob, clear = None):
+def _put_listed(row, key, path, blob, clear = None, rekey = False):
     """Inside the writer's turn, a sealed-only repository: the sealed bytes `blob` put at path + .fpk, THE LIST FIRST.
     (1) The list is written: it names the new bytes at the file's place and keeps what it named there until now
     (`was`). (2) The file is put in place by one replace. (3) The list is written without `was`. A reader meets the
@@ -2119,8 +2185,11 @@ def _put_listed(row, key, path, blob, clear = None):
     (_left_in_folder): the lines of files that do not lie there as the list names them. They are forgotten with
     the first write of the list, also where this write is cut: they named bytes that do not lie there, and a cut
     write brings nothing of them back. A place whose earlier write was cut and could not be settled yet (what lies there cannot be
-    read) is not written over: this write is refused, and asked again."""
+    read) is not written over: this write is refused, and asked again. `rekey`: a step of the work of a new key itself
+    (_rekey_late) - every other writer is refused while there is one."""
     place = place_of(row, path)
+    if not rekey:
+        _no_rekey(row['root'], key)                     # (inside the turn: a new key whose work was cut holds no turn, and nothing is written beside it)
     _still(row)
     L = _list_to_write(row, key)
     if L is None:
@@ -2161,6 +2230,9 @@ def _put_listed(row, key, path, blob, clear = None):
                                     else 'a meta of this folder'), under_way[0]))
     was = {'files': dict(kept[0]), 'artifacts': dict(kept[1])}
     was['files'][place] = L['files'].get(place)
+    if rekey and isinstance(L.get(CODE_LIST), dict) and L['files'].get(place) and L[CODE_LIST].get(place + SUFFIX) == L['files'][place]:
+        # (a sealed file of the code that a holder gave their word for: the word goes on for the same content)
+        L[CODE_LIST] = dict(L[CODE_LIST], **{place + SUFFIX: hashlib.sha256(blob).hexdigest()})
     L['files'][place] = hashlib.sha256(blob).hexdigest()
     for p in stale:
         del L['files'][p]                               # (forgotten for good: no line of before - a cut write brings nothing of it back)
@@ -2279,6 +2351,11 @@ def delete_turn(folder):
     the turn is asked first - the delete can be refused for it; then None is yielded, and no list is written, where
     no list opens with the key and where the list holds no line under the folder."""
     row = row_of(folder)
+    if row is not None and _norm(folder) + os.sep != row['cmp'] and rekey_state(row['root']):
+        # (a new repository key is being taken: no artifact leaves the repository meanwhile - sealed-only or not,
+        # with the key or without)
+        yield rekey_said(row['root'])
+        return
     key = _key(keys() or {}, row) if row is not None and strict(row) else None
     if not key or _norm(folder) + os.sep == row['cmp']:
         yield None
@@ -2623,6 +2700,7 @@ def write_meta(row, key, path, data):
     the one it was), neither file is changed."""
     if not key:
         raise PermissionError('%s: the meta of an artifact of a protected repository is written by a holder of its key alone' % path)
+    _no_rekey(row['root'], key)
     name = os.path.basename(path)
     try:
         meta = _parse_meta(name, data)
@@ -3261,6 +3339,7 @@ def vouch_code(root, key, withdraw = False, sealed = None, said = None, row = No
     if L.get('open'):
         raise Refused('the sealed list of this sealed-only repository says that a holder wrote it back in clear '
                       '(unprotect): nothing is vouched for in it - cx protection protect seals it again first')
+    _no_rekey(root, key)                                # (a new repository key is being taken: the word for the code goes on with it, as it is)
     files = code_files(root)
     there = set(place for _p, place in files)
     clear = [(p, place) for p, place in files if place.endswith('.py')]
@@ -3413,6 +3492,18 @@ class VouchedCode:
             again = sealed_list(self.row, key_of(self.row), 'again')
             named = (again or {}).get(CODE_LIST) if again else named
             named = named if isinstance(named, dict) else {}
+        if named.get(place) != digest and place.endswith(SUFFIX):
+            # (while a new repository key is in force and this file is not in its place yet, the list names the one that
+            # waits for it: _opened - read there, or in its place where it was put a moment ago)
+            twin = _rekey_twin(self.row, path[:-len(SUFFIX)])
+            for lies in (twin, path) if twin is not None else ():
+                try:
+                    waits = _read(lies)
+                except OSError:
+                    continue
+                if hashlib.sha256(waits).hexdigest() == named.get(place):
+                    data, digest = waits, named[place]
+                    break
         if named.get(place) == digest:
             if path == plain:
                 return data
@@ -3461,10 +3552,12 @@ def vouched_code_report(root, row, key):
     named = L.get(CODE_LIST) if L else None
     if not isinstance(named, dict):
         return None
+    # (while a new repository key is in force: a file that waits for its place is looked at where it waits)
+    waits = {place + SUFFIX: p for p, place in _rekey_twins(root)} if rekey_state(root) == 'in force' else {}
     there = {}
     for p, place in code_files(root):
         try:
-            there[place] = _hash_file(p)
+            there[place] = _hash_file(waits.get(place, p))
         except OSError:
             there[place] = None
     return {'vouched': len(named),
@@ -3546,7 +3639,9 @@ def status(root, key = None, row = False):
             waiting.append(place)
     found = {}
     for r, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d != '.git')    # (the names of not_opening: in one order on every system)
+        # (the names of not_opening: in one order on every system; what a new key seals again and keeps in the
+        # folder of its work until it is in place is counted apart - below)
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
         for f in sorted(files):
             if f.endswith(SUFFIX) and f not in HIDDEN_FILES:
                 sealed += 1
@@ -3565,11 +3660,25 @@ def status(root, key = None, row = False):
     out = {'sealed': sealed, 'waiting': waiting, 'clear_beside_sealed': both, 'not_opening': broken, 'code_sealed': code,
            'meta_sealed': sum(1 for p in metas if os.path.isfile(_meta_sealed(p) + SUFFIX)),
            'meta_waiting': [os.path.relpath(p, root).replace(os.sep, '/') for p in metas if _meta_waiting(p)]}
+    # A NEW repository key that is being taken (nothing is said of it at rest: one look at one name): which key is
+    # in force - 'staging': the key of before, 'in force': the new one -, and how many files lie sealed again in the
+    # folder of that work. While the new key is in force, a file that waits there for its place is read there: it
+    # is not counted as one that does not open.
+    rekey = rekey_state(root)
+    twins = set(place for _, place in _rekey_twins(root)) if rekey in ('staging', 'in force') else set()
+    if rekey:
+        out['rekey'], out['rekey_waiting'] = rekey, len(twins)
+        if rekey == 'in force':
+            out['not_opening'] = [p for p in broken if p not in twins]
+    if rekey_leftovers(root):
+        out['rekey_left_behind'] = rekey_leftovers(root)
     if row is not None and strict(row):
         out['sealed_only'] = True
         if key:
             L, why = _look_at_list(row, key, None)
             out.update(_list_report(row, L, found))
+            if rekey == 'in force' and out.get('other_bytes'):
+                out['other_bytes'] = [p for p in out['other_bytes'] if p not in twins]
             if why == 'unread':
                 out['list_unread'] = True               # (the list cannot be read at this moment: that is not "no list")
             older = _older.get(row['uid']) if L is None and why == 'closed' else None
@@ -3651,6 +3760,7 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
     wait, or say that they did nothing. `row`: the one look at the folder's _cmr.yaml (_one_writer)."""
     S = sodium()
     done = 0
+    _no_rekey(root, key)                                # (a new repository key is being taken: no file is sealed with the key of before meanwhile - nor after it)
     items = plan(root)
     _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
@@ -3823,6 +3933,7 @@ def unseal_repository(root, key, asked = None, row = None):
     key, no clear file stands in its place. A sealed-only repository is written back inside ONE turn of a writer, to
     the list that says "written back". `row`: the one look at the folder's _cmr.yaml (_one_writer)."""
     S = sodium()
+    _no_rekey(root, key)                                # (a new repository key is being taken: nothing is written back meanwhile)
     _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
     first = None
@@ -3845,7 +3956,7 @@ def unseal_repository(root, key, asked = None, row = None):
     for r, dirs, files in os.walk(root):
         # (in the order of the names, on every system: how far a writing back that stops has come - what it wrote
         # back, the file that it was at - does not depend on the order in which a system lists a folder)
-        dirs[:] = sorted(d for d in dirs if d != '.git')
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
         for f in sorted(files):
             if not f.endswith(SUFFIX) or f in HIDDEN_FILES:
                 continue
@@ -3943,6 +4054,9 @@ def move_refused(src, dst):
     - dst in a repository that is not protected: refused - the files would be written in clear there, which is a
       holder's own decision (unprotect), never the side effect of a move."""
     row = row_of(src)
+    for r in (row, row_of(dst)):
+        if r is not None and rekey_state(r['root']):
+            return rekey_said(r['root'])                # (a new repository key is being taken there: nothing moves in or out meanwhile)
     if row is None:
         return None
     sealed = _sealed_under(src)
@@ -3962,6 +4076,9 @@ def move_refused(src, dst):
         # (a folder that is not as the home registered it, or as this machine remembers it: no call holds its key - _key)
         return ('"%s" goes into the protected repository %s, and this call does not hold its key'
                 % (os.path.basename(src), to['alias']))
+    for r, held in ((row, key), (to, _key(k, to))):
+        if held and key_of_before_said(r['root'], held):
+            return key_of_before_said(r['root'], held)  # (a new repository key was taken since this call's key was opened)
     L = None
     if strict(row):
         L, why = _look_at_list(row, key, None)
@@ -4092,6 +4209,8 @@ def _moved(src, dst, copy, row, to):
     same = to['uid'] == row['uid']
     # the lists first - read from their files, inside the turn, before a file is sealed again
     try:
+        _no_rekey(row['root'], key)                     # (asked again: a repository that is not sealed-only gives a move no turn)
+        _no_rekey(to['root'], key_to)
         L_to, L_from = _lists_of_move(dst, row, to, key, key_to)
     except (ValueError, OSError) as e:
         e.nothing_sealed_again = True                   # (for the caller: the folder can go back where it was)
@@ -4255,10 +4374,11 @@ def readers_differ(described, sealed):
     return [n[1] for n in said if n not in inside], [n[1] for n in inside if n not in said]
 
 
-def write_key_file(root, readers, key, uid):
+def write_key_file(root, readers, key, uid, said = None):
     """The repository key sealed FOR readers into _cmr.protected.fpk (a file sealed for keys, CMLOCK1) - and with
     it, inside what is sealed, the UID of the repository whose key it is and the readers that it is sealed for
-    (key_in_file)."""
+    (key_in_file). `said`: what the description of the file says of the key in clear (KEY_SAID: which key of the
+    repository it is, since when, its pin - key_said reads it; a change of the readers hands it on as it was)."""
     if not (len(str(key or '')) == 43 and GENERATED.match(str(key))) or not UID.match(str(uid or '')):
         raise Refused('a key file is written for a repository key and for the UID of its repository')
     lines, seen = [], set()
@@ -4274,13 +4394,19 @@ def write_key_file(root, readers, key, uid):
     if lines and key_in_file(content, uid) != key:          # (never a key file that this code would not read)
         raise Refused('the key file was not written: what it would seal does not read back')
     out = io.BytesIO()
-    P().seal_for_stream(io.BytesIO(content).read, out.write, readers,
-                        {'name': KEY_FILE, 'kind': 'repository key'}, sodium())
+    head = {'name': KEY_FILE, 'kind': 'repository key'}
+    head.update({w: said[w] for w in KEY_SAID if (said or {}).get(w) not in (None, '')})
+    P().seal_for_stream(io.BytesIO(content).read, out.write, readers, head, sodium())
     path = os.path.join(root, KEY_FILE)
     tmp = path + '.tmp-' + os.urandom(4).hex()
-    with builtins.open(tmp, 'xb') as h:
-        h.write(out.getvalue())
-    os.replace(tmp, path)
+    try:
+        with builtins.open(tmp, 'xb') as h:
+            h.write(out.getvalue())
+            _onto_the_disk(h)                           # (the one file that every other one opens by: on the disk before it takes its name)
+        _put(tmp, path)
+    except BaseException:
+        _drop(tmp)
+        raise
 
 
 def key_file_readers(root):
@@ -4309,6 +4435,781 @@ def open_key_file_with_team(root, team_key, uid = None, readers = None):
             P().open_stream(stream.read, out.write, fkey, None, S)
             return key_in_file(out.getvalue(), uid if uid is not None else (_row_at(root) or {}).get('uid'), readers)
     return None
+
+
+###########################################################################################################
+# a NEW repository key: every sealed file sealed again under it, beside the files of before until it is in force
+
+REKEY_FOLDER = '.cmr-rekey'                             # in the repository's own folder, while a new key is taken: what is sealed with the new key - each file at its place -, the key file that seals the new key until it is in force
+REKEY_LEFT = re.compile('^' + re.escape(REKEY_FOLDER) + r'\.(tmp|undo)-[0-9a-f]{8}\Z')     # the names of what a cut begin or undo leaves beside it
+REKEY_PLAN = '_cmr.rekey'                               # + SUFFIX, in that folder: what was sealed again ({place: the hash of before, the hash under the new key}), sealed with the NEW key
+REKEY_BEFORE = '_cmr.before'                            # + SUFFIX, in that folder: the key file of before as it lay in the repository's folder, kept until every file is in its place
+REKEY_FORMAT = 'cmeta-rekey-1'
+REKEY_LOOKS = 4                                         # how often the sealed files are looked at before "they change while they are sealed again" counts
+REKEY_PATIENCE = 10.0                                   # seconds, for one run: how long a file that another program has open (Windows) is waited for before it is named and left for the next run
+REKEY_OWN = frozenset([KEY_FILE[:-len(SUFFIX)], LIST_PLACE, REKEY_PLAN, REKEY_BEFORE])    # the places of that folder's own files
+NEW_KEY = 'new-key-'                                    # + the repository's UID, in the artifact of the pins: the pin of the key that a command of THIS machine made for the repository, until that key is in force and every file is in its place
+KEY_SAID = ('key_number', 'key_since', 'key_pin')       # what the description of a key file says of the key in clear: which key of the repository it is (the first: no word), since when, and what an opener keeps of it to know it again (pin_of: a hash)
+
+
+def _plain_folder(path):
+    """Whether a plain folder lies under a name - itself: no link, and on Windows no junction either (what such a
+    name leads to is not this folder's)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    tags = (getattr(_stat, 'IO_REPARSE_TAG_SYMLINK', None), getattr(_stat, 'IO_REPARSE_TAG_MOUNT_POINT', None))
+    return _stat.S_ISDIR(st.st_mode) and getattr(st, 'st_reparse_tag', 0) not in [t for t in tags if t is not None]
+
+
+def _lies(path):
+    """The bytes of a file - None where nothing lies under the name, NOT_READ where something does and it cannot be
+    read at this moment."""
+    try:
+        return _read(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return NOT_READ
+
+
+def _lies_hash(path):
+    """The sha256 of the bytes of a file - None, NOT_READ: as _lies says it."""
+    data = _lies(path)
+    return hashlib.sha256(data).hexdigest() if isinstance(data, bytes) else data
+
+
+def rekey_state(root):
+    """How far a NEW repository key is for the repository in the folder `root`, read from the folder alone (no key):
+    '' - none is being taken (every repository at rest: ONE look at one name); 'staging' - a command seals the
+    files again under a new key, or was cut while it did: THE KEY OF BEFORE IS IN FORCE, every file in place is as
+    it was, and what was sealed again lies in the folder REKEY_FOLDER beside the key file of the new key; 'in
+    force' - the key file of the new key was put in the place of the one of before (one replace): THE NEW KEY IS IN
+    FORCE, and what is still in that folder waits for its place - a reader reads it there meanwhile (_opened,
+    _look_at_list); 'odd' - something lies under the name of that folder that is no plain folder (a file, a link:
+    somebody put it there), or the name cannot be looked at: nothing is written into the repository until it is
+    gone. The folder appears with the new key file inside it (one rename) and loses it by the replace that puts
+    the key in force: no moment reads as the wrong one. WHICH KEY FILE LIES IN PLACE decides, not a name alone: a
+    program that brings the new key file back into that folder (a sync) after it was put in force does not make the
+    key of before the one in force, and one that takes it away before does not make the new key it."""
+    d = os.path.join(root, REKEY_FOLDER)
+    try:
+        os.lstat(d)
+    except (FileNotFoundError, NotADirectoryError):
+        return ''
+    except OSError:
+        return 'odd'
+    if not _plain_folder(d):
+        return 'odd'
+    staged = _lies(os.path.join(d, KEY_FILE))           # (looked at BEFORE the one in place: the replace goes that way)
+    placed = _lies(os.path.join(root, KEY_FILE))
+    if staged is not None:
+        return 'in force' if staged is not NOT_READ and staged == placed else 'staging'
+    before = _lies(os.path.join(d, REKEY_BEFORE + SUFFIX))
+    return 'staging' if isinstance(before, bytes) and before == placed else 'in force'
+
+
+def rekey_said(root):
+    """Why nothing is written into the repository in `root` at this moment - a new repository key is being taken
+    for it (rekey_state) -, as the words of a refusal; '' while none is."""
+    state = rekey_state(root)
+    if not state:
+        return ''
+    if state == 'odd':
+        return ("'%s' is no plain folder (a file, or a link - somebody put it there): it is the name of the folder in "
+                "which a new repository key is prepared, and nothing is written into this repository while it lies "
+                "there: remove it" % os.path.join(root, REKEY_FOLDER))
+    return ('a new repository key is being taken for the repository at \'%s\' (%s): nothing else is written into it '
+            'until that has ended - cx protection rekey "%s" goes on with it%s; cx protection status says how far it is'
+            % (root, 'the key of before is still in force' if state == 'staging' else
+               'the new key is in force, and files wait for their place', root,
+               ', and with --undo takes it back' if state == 'staging' else ''))
+
+
+def key_of_before_said(root, key):
+    """Why a writer that holds `key` writes nothing into the repository in `root`: the description of its key file says
+    the pin of ANOTHER key (KEY_SAID) - a new repository key was taken since this key was opened, and what is sealed
+    with the key of before would open for nobody. '' where the description says this key, or no pin: the first key of
+    a repository, and a key file that an engine of before this wrote, say none. The description is in clear: whoever
+    writes the folder can make a writer refuse by it, and never make one write."""
+    said = key_said(root).get('key_pin')
+    if not said or said == pin_of(key):
+        return ''
+    return ('the key that is held here for the protected repository at \'%s\' is not the one in force any more - a new '
+            'repository key was taken since it was opened (cx protection status says which key it is, and since when), '
+            'and what is sealed with the key of before opens for nobody: nothing is written. Open the repository again '
+            '(a program that was unlocked: lock it and unlock it), then write again' % root)
+
+
+def _no_rekey(root, key = None):
+    """A writer's question before it writes: refused while a new repository key is being taken (rekey_said) and -
+    with the `key` that it seals with - where another key is in force by now (key_of_before_said)."""
+    said = rekey_said(root) or (key_of_before_said(root, key) if key else '')
+    if said:
+        raise Refused(said)
+
+
+def _rekey_name(name):
+    """Whether a name at the top of a repository's folder is the folder of a new key, or what a cut begin or undo of
+    one left (REKEY_LEFT) - and no other name: a copy of that folder that somebody kept under a name of their own is a
+    folder like any other."""
+    return name == REKEY_FOLDER or bool(REKEY_LEFT.match(name))
+
+
+def rekey_leftovers(root):
+    """The names, at the top of the repository's folder, of what a begin or an undo of a new key that was cut left
+    behind (folders REKEY_FOLDER + '.tmp-...' / '.undo-...'): no part of the repository, and of no key that is or
+    will be in force - the next `cx protection rekey` takes them away."""
+    try:
+        return sorted(n for n in os.listdir(root) if REKEY_LEFT.match(n))
+    except OSError:
+        return []
+
+
+def _rekey_walk(folder):
+    """[(file, its place under `folder`)] of every file under a folder of this work, in the order of the names -
+    through plain folders alone (_plain_folder): what a link or a junction leads to is never walked."""
+    out, todo = [], ['']
+    while todo:
+        rel = todo.pop()
+        here = os.path.join(folder, *rel.split('/')) if rel else folder
+        try:
+            names = sorted(os.listdir(here))
+        except OSError:
+            continue
+        for n in names:
+            p, place = os.path.join(here, n), (rel + '/' + n if rel else n)
+            if _plain_folder(p):
+                todo.append(place)
+            elif os.path.isfile(p) and not os.path.islink(p):
+                out.append((p, place))
+    return sorted(out, key = lambda x: x[1])
+
+
+def _rekey_twins(root):
+    """[(file, place)]: the files that were sealed again under the new key and lie in the folder of that work, each
+    for the place that it has there - the folder's own files (the key file, the list, the plan) are none."""
+    out = []
+    for p, name in _rekey_walk(os.path.join(root, REKEY_FOLDER)):
+        if name.endswith(SUFFIX) and name[:-len(SUFFIX)] not in REKEY_OWN:
+            out.append((p, name[:-len(SUFFIX)]))
+    return out
+
+
+def _rekey_twin(row, plain_path):
+    """For a reader: where the file of plain_path lies while a new key is IN FORCE and the file is not in its place
+    yet - None while no new key is in force (at rest, and while the key of before still is)."""
+    if rekey_state(row['root']) != 'in force':
+        return None
+    return os.path.join(row['root'], REKEY_FOLDER, *place_of(row, plain_path).split('/')) + SUFFIX
+
+
+def _rekey_list(row):
+    """For a reader: the sealed list of the new key where it waits for its place (a new key is IN FORCE) - None
+    where there is none."""
+    p = os.path.join(row['root'], REKEY_FOLDER, LIST_FILE)
+    return p if os.path.isfile(p) and rekey_state(row['root']) == 'in force' else None
+
+
+def _rekey_items(root):
+    """[(sealed file, place)] of every sealed file of a repository, in the order of the names: what a new key seals
+    again (as a writing back walks the folder - without what git keeps, and without the folders of this work). A
+    folder that cannot be listed RAISES (an OSError): the sealed files in it would be left out in silence, and nobody
+    would open them under the new key."""
+    def not_listed(e):
+        if not isinstance(e, FileNotFoundError):        # (one that went away since the folder above it was listed is not there)
+            raise e
+    out = []
+    for r, dirs, files in os.walk(root, onerror = not_listed):
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
+        for f in sorted(files):
+            if f.endswith(SUFFIX) and f not in HIDDEN_FILES:
+                s = os.path.join(r, f)
+                out.append((s, os.path.relpath(s[:-len(SUFFIX)], root).replace(os.sep, '/')))
+    return out
+
+
+def _rekey_move(src, dst, what):
+    """ONE step of a new key that changes what lies in the repository's folder - a file, or the folder of the work,
+    put under its name by one replace. `what` names the step: 'begin' (the folder appears, with the new key file
+    in it), 'twin' (a file sealed again, into that folder), 'list', 'plan', 'flip' (THE NEW KEY IS IN FORCE),
+    'place_list', 'place' (a file into its place), 'undo' (the folder leaves its name)."""
+    _put(src, dst)
+
+
+def _rekey_move_waiting(src, dst, what, patience):
+    """_rekey_move() that waits for another program to let the file go (Windows: a file that somebody has open is not
+    replaced). `patience`: a list of one number, the seconds that are left for that - shared by the steps of a run."""
+    while True:
+        try:
+            return _rekey_move(src, dst, what)
+        except PermissionError:
+            if sys.platform != 'win32' or patience[0] <= 0:
+                raise
+            nap = min(0.2, patience[0])
+            time.sleep(nap)
+            patience[0] -= nap
+
+
+def _rekey_remove(path, what):
+    """ONE step of a new key that takes a file of the work away ('twin', 'before', 'plan'); nothing where it is gone."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def _onto_the_disk(h):
+    """An open file that was written, asked onto the disk. A drive that does not know the question is no error; one
+    that answers that the bytes could not be written (full, a fault) is: nothing goes on over them."""
+    h.flush()
+    try:
+        os.fsync(h.fileno())
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, getattr(errno, 'ENOTSUP', None), getattr(errno, 'EOPNOTSUPP', None)):
+            raise
+
+
+def _names_onto_the_disk(folders):
+    """The names in these folders asked onto the disk (a rename is a change of its folder), where the system has that
+    question - Windows has none. Nothing is refused by it."""
+    if sys.platform == 'win32':
+        return
+    for folder in folders:
+        try:
+            fd = os.open(folder, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+def _rekey_written(path, data, what):
+    """Bytes written under a name of the work by one replace, asked onto the disk first, and read back: what a new
+    key is put in force over lies there whole."""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok = True)
+    tmp = path + '.tmp-' + os.urandom(4).hex()
+    try:
+        with builtins.open(tmp, 'xb') as h:
+            h.write(data)
+            _onto_the_disk(h)
+        if _read(tmp) != data:
+            raise OSError(errno.EIO, 'what was written does not read back', tmp)
+        _rekey_move(tmp, path, what)
+    except BaseException:
+        _drop(tmp)
+        raise
+
+
+def _rekey_cleared(folder, own_only = False):
+    """A folder of this work taken away with what it holds - a key file first: never left behind where the rest
+    cannot go. Through plain folders alone (_rekey_walk). `own_only`: only what the work itself leaves at its end -
+    the files that it began and did not finish (`.tmp-` + 8 hex), empty folders - is taken; anything else stays, and
+    the folder with it. True when the folder is gone."""
+    if not own_only:
+        for name in (KEY_FILE, REKEY_BEFORE + SUFFIX):
+            _drop(os.path.join(folder, name))
+    for p, place in _rekey_walk(folder):
+        if not own_only or re.search(r'\.tmp-[0-9a-f]{8}\Z', p):
+            _drop(p)
+    folders = [folder]
+    for here in folders:
+        try:
+            folders.extend(os.path.join(here, n) for n in sorted(os.listdir(here)) if _plain_folder(os.path.join(here, n)))
+        except OSError:
+            pass
+    for here in reversed(folders):
+        try:
+            os.rmdir(here)
+        except OSError:
+            pass
+    return not os.path.lexists(folder)
+
+
+def rekey_swept(root):
+    """What a begin or an undo of a new key that was cut left at the top of the repository's folder
+    (rekey_leftovers), taken away. Returns the names that could not be."""
+    return [n for n in rekey_leftovers(root)
+            if not (_plain_folder(os.path.join(root, n)) and _rekey_cleared(os.path.join(root, n)))]
+
+
+def key_file_mark(root):
+    """The sha256 of the repository's key file as it lies there now - '' where it is not there or cannot be read. A
+    command that opened a key asks it before it opens the file and again inside its turn, before it writes by that
+    key: another key file by then is another command's work, and is not written over."""
+    now = _lies_hash(os.path.join(root, KEY_FILE))
+    return now if isinstance(now, str) else ''
+
+
+def key_said(root, folder = None):
+    """What the description of the repository's key file says of the key in clear (KEY_SAID): {'key_number': which
+    key of the repository it is - 2 after the first new key -, 'key_since': when it was made, 'key_pin': its pin
+    (pin_of)} - {} for the first key of a repository, and where the file is not there or says nothing that reads. In
+    clear: anybody who writes the folder can change it, and nothing is opened or taken by it (a writer asks the pin
+    before it writes: key_of_before_said). `folder`: where the key file lies (the repository's own folder)."""
+    try:
+        d = key_file_readers(folder or root)[0]
+    except Exception:
+        return {}
+    c = d.get('content') if isinstance(d.get('content'), dict) else {}
+    out = {}
+    if isinstance(c.get('key_number'), int) and not isinstance(c.get('key_number'), bool) and 1 < c['key_number'] < 10 ** 9:
+        out['key_number'] = c['key_number']
+    if isinstance(c.get('key_since'), str) and re.match(r'^[0-9T:Z+-]{8,32}\Z', c['key_since']):
+        out['key_since'] = c['key_since']
+    if isinstance(c.get('key_pin'), str) and re.match(r'^[0-9a-f]{64}\Z', c['key_pin']):
+        out['key_pin'] = c['key_pin']
+    return out
+
+
+def keep_new_key(cm, uid, pin):
+    """This machine keeps, beside its pins, the pin of the key that a command of this machine has just made for the
+    repository `uid` on its holder's word (NEW_KEY): written BEFORE anything of that key is in the repository's
+    folder, taken away (pin '') when the key is in force with every file in its place, or when the work was taken
+    back. While the line is there, the key of that pin is this machine's own for the repository: where it is found
+    in force - the command was cut after it put the key file in place -, its pin takes the place of the pin of the
+    key of before (_machine_pin). The line is the machine's: no file of the repository's folder writes it. True
+    when the config artifact took it."""
+    if not UID.match(str(uid or '')):
+        return False
+    prev = set_keys({})
+    _tls.opening = True
+    try:
+        r = cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {NEW_KEY + uid: str(pin or '')}, 'con': False})
+        return r.get('return') == 0
+    finally:
+        _tls.opening = False
+        set_keys(prev)
+
+
+def rekey_begin(root, readers, new_key, uid, said = None):
+    """Inside the writers' turn: the folder of a new key appears in the repository's folder - by ONE rename, with the
+    key file of the new key in it (sealed for `readers`, naming the repository `uid`; `said`: what its description
+    says of the key - KEY_SAID; its pin is said always) and a copy of the key file of before as it lies there. From
+    that moment the repository reads as 'staging' (rekey_state): no other writer writes into it. Nothing in place is
+    touched."""
+    if rekey_state(root):
+        raise Refused(rekey_said(root))
+    d = os.path.join(root, REKEY_FOLDER)
+    tmp = d + '.tmp-' + os.urandom(4).hex()
+    os.mkdir(tmp)
+    try:
+        write_key_file(tmp, readers, new_key, uid, dict(said or {}, key_pin = pin_of(new_key)))
+        _rekey_written(os.path.join(tmp, REKEY_BEFORE + SUFFIX), _read(os.path.join(root, KEY_FILE)), 'before')
+        _rekey_move(tmp, d, 'begin')
+    except BaseException:
+        _rekey_cleared(tmp)
+        raise
+
+
+def _rekey_room(root, items):
+    """Whether the drive has the room for what a new key seals again beside the files of before - asked first: hours of
+    sealing do not end at a full drive. Raises Refused."""
+    import shutil
+    need = 0
+    for s, place in items:
+        try:
+            if not os.path.isfile(os.path.join(root, REKEY_FOLDER, *place.split('/')) + SUFFIX):
+                need += os.path.getsize(s) + 4096
+        except OSError:
+            pass
+    try:
+        free = shutil.disk_usage(root).free
+    except OSError:
+        return
+    if need > free:
+        raise Refused('the drive of the repository has %d MB free, and a new key seals every file again beside the one of '
+                      'before - %d MB until they are in their place: no new key is taken' % (free // 10 ** 6, need // 10 ** 6 + 1))
+
+
+def _rekey_one(root, place, blob, key, new_key, S):
+    """ONE sealed file (its bytes: `blob`) opened with the key in force and sealed again with the new one, bound to
+    the same place, into the folder of the work: (the hash of what lies there for it, whether this call sealed it -
+    False: what lay there from a run that was cut opens with the new key to the very same bytes, and stays)."""
+    try:
+        data = P().unseal(blob, key, place = place, sodium = S)
+    except Exception as e:
+        raise Refused("'%s' does not open with the key of the repository (%s): no new key is taken, and nothing is "
+                      "changed - cx protection status with the key says what does not open" % (place + SUFFIX, e))
+    twin = os.path.join(root, REKEY_FOLDER, *place.split('/')) + SUFFIX
+    try:
+        have = _read(twin)
+        if P().unseal(have, new_key, place = place, sodium = S) == data:
+            return hashlib.sha256(have).hexdigest(), False
+    except Exception:
+        pass
+    new = P().seal(data, new_key, place = place, sodium = S)
+    if P().unseal(new, new_key, place = place, sodium = S) != data:
+        raise Refused("'%s' did not open back to the same bytes under the new key: no new key is taken" % place)
+    _rekey_written(twin, new, 'twin')
+    return hashlib.sha256(new).hexdigest(), True
+
+
+def rekey_plan(root, row, key):
+    """What a new key sealed again, as the work wrote it down when everything was sealed (REKEY_PLAN, sealed with the
+    NEW key): {'files': {place: {'was': the hash of the sealed file of before, 'now': the hash of the one under the
+    new key}}, 'from': the pin of the key of before, 'to': the pin of the new key, 'sealed_only': whether the
+    repository is, 'staged': when} - None where it is not there, does not open with `key`, or is not of this
+    repository and this key."""
+    try:
+        raw = _read(os.path.join(root, REKEY_FOLDER, REKEY_PLAN + SUFFIX))
+        d = json.loads(P().unseal(raw, key, place = REKEY_PLAN, sodium = sodium()).decode('utf-8'))
+    except Exception:
+        return None
+    if not isinstance(d, dict) or d.get('format') != REKEY_FORMAT or str(d.get('repo') or '') != row['uid'] \
+            or d.get('to') != pin_of(key) or not isinstance(d.get('files'), dict):
+        return None
+    hexes = re.compile(r'^[0-9a-f]{64}\Z')
+    for line in d['files'].values():
+        if not (isinstance(line, dict) and hexes.match(str(line.get('was') or '')) and hexes.match(str(line.get('now') or ''))):
+            return None
+    return d
+
+
+def rekey_stage(root, row, key, new_key, progress = None):
+    """Inside the writers' turn, while the key of before is in force (rekey_state: 'staging'): EVERY sealed file of
+    the repository opened with the key in force (`key`) and sealed again with the new one (`new_key`), bound to its
+    place, INTO THE FOLDER OF THE WORK - nothing in place is touched, and every reader reads on as before. Then all
+    of it is looked at again: the files in place (one that changed is sealed again as it is now) and, read back from
+    the drive, what was sealed again - until a look finds nothing changed. Then,
+    for a sealed-only repository, its sealed list under the new key (the same artifacts, the same places, the
+    hashes of the files as the new key seals them; its number one more); then the plan (rekey_plan) - written last:
+    where it lies and opens, everything is sealed again. A run that was cut is taken up: what lies there for a file
+    and opens with the new key to the same bytes stays.
+    Refused - nothing in place was touched - where a sealed file does not open with the key in force; where a
+    sealed-only repository has no list that opens, a list that says "written back", a write that is not settled,
+    a sealed file that its list does not name or names with other bytes, or a place that the list names and where
+    nothing lies; where a folder cannot be listed; where the drive has no room for the files beside those of before;
+    where the files go on changing while they are sealed again. `progress`: asked with (how many, of how many) after
+    each file that was sealed. Returns {'files', 'sealed', 'kept'}."""
+    if rekey_state(root) != 'staging':
+        raise Refused("no new key is prepared in '%s' (or one is in force already): nothing is sealed again" % root)
+    S = sodium()
+    d = os.path.join(root, REKEY_FOLDER)
+    st = strict(row)
+    L = None
+    if st:
+        _still(row)
+        L = _list_to_write(row, key)
+        if L is None:
+            raise Refused('the sealed list of this sealed-only repository is not there or does not open with its key: '
+                          'nothing of it counts, and no new key is taken - cx protection status says how it is put right')
+        if L.get('open'):
+            raise Refused('the sealed list of this sealed-only repository says that a holder wrote it back in clear '
+                          '(unprotect): no new key is taken - cx protection protect seals it again first')
+        if any(_was(L)):
+            raise Refused('a write into this repository was cut, and what it left cannot be settled at this moment (what '
+                          'lies at one of its places cannot be read): no new key is taken - again in a moment; cx '
+                          'protection status with the key names the places')
+    files, made, kept = {}, 0, 0
+    for again in range(REKEY_LOOKS):
+        items = _rekey_items(root)
+        if not again:
+            _rekey_room(root, items)
+        places = set(place for _, place in items)
+        own = sorted(places & REKEY_OWN)
+        if own:
+            raise Refused("a sealed file of the repository has a name that the work of a new key keeps for itself ('%s'): "
+                          "no new key is taken" % (own[0] + SUFFIX))
+        if st:
+            odd = sorted(p for p in places if p not in L['files']) + sorted(p for p in L['files'] if p not in places)
+            if odd:
+                raise Refused("this sealed-only repository holds a sealed file that its sealed list does not name, or the "
+                              "list names a place where nothing lies ('%s'%s): no new key is taken, and nothing is "
+                              "changed - cx protection status with the key says each; cx protection protect puts it right"
+                              % (odd[0] + SUFFIX, '' if len(odd) == 1 else ', and %d more' % (len(odd) - 1)))
+        moved = 0
+        for s, place in items:
+            try:
+                blob = _read(s)
+            except FileNotFoundError:
+                moved += 1                              # (went away since the folder was listed: the next look says what is there)
+                continue
+            digest = hashlib.sha256(blob).hexdigest()
+            if st and L['files'].get(place) != digest:
+                raise Refused("'%s' holds other bytes than the sealed list of this sealed-only repository names: no new "
+                              "key is taken, and nothing is changed - cx protection status with the key says each"
+                              % (place + SUFFIX))
+            if place in files and files[place]['was'] == digest and \
+                    _lies_hash(os.path.join(d, *place.split('/')) + SUFFIX) == files[place]['now']:
+                continue                                # (as it was sealed again, and that lies on the drive whole)
+            moved += bool(again)
+            now, sealed = _rekey_one(root, place, blob, key, new_key, S)
+            files[place] = {'was': digest, 'now': now}
+            made, kept = made + bool(sealed), kept + (not sealed)
+            if progress is not None:
+                progress(len(files), len(items))
+        for place in sorted(p for p in files if p not in places):
+            # (gone from its place since it was sealed again: nothing of it waits for a place)
+            _rekey_remove(os.path.join(d, *place.split('/')) + SUFFIX, 'twin')
+            del files[place]
+            moved += 1
+        if again and not moved:
+            break
+    else:
+        raise Refused('the sealed files of this repository changed while they were sealed again, at %d looks in a row - '
+                      'a program writes the folder without the engine (a sync?): no new key is in force; let it end, '
+                      'then again (or take the work back: --undo)' % REKEY_LOOKS)
+    for p, place in _rekey_twins(root):
+        if place not in files:
+            _rekey_remove(p, 'twin')                    # (left by a run that was cut, for a file that is no longer there)
+    if st:
+        L1 = dict(L, files = {place: files[place]['now'] for place in L['files']}, artifacts = dict(L['artifacts']))
+        L1.pop('was', None)
+        if isinstance(L.get(CODE_LIST), dict):
+            # (a holder's word for the code goes on: a sealed file of the code that is the very one of that word is named as
+            # the new key seals it. Every other line stays as it is: what was changed since the word is not vouched for)
+            def as_sealed_again(place, digest):
+                line = files.get(place[:-len(SUFFIX)]) if place.endswith(SUFFIX) else None
+                return line['now'] if line and line['was'] == digest else digest
+            L1[CODE_LIST] = {place: as_sealed_again(place, digest) for place, digest in L[CODE_LIST].items()}
+        L1['format'], L1['repo'] = LIST_FORMAT, row['uid']
+        L1['serial'] = max(int(L.get('serial') or 0), _serials.get(row['uid'], 0) or 0) + 1
+        L1['made'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        data = json.dumps(L1, sort_keys = True, separators = (',', ':')).encode('utf-8')
+        _rekey_written(os.path.join(d, LIST_FILE), P().seal(data, new_key, place = LIST_PLACE, sodium = S), 'list')
+    else:
+        _rekey_remove(os.path.join(d, LIST_FILE), 'twin')    # (of a run that was cut while the repository was sealed-only: it is none now)
+    doc = {'format': REKEY_FORMAT, 'repo': row['uid'], 'from': pin_of(key), 'to': pin_of(new_key), 'files': files, 'sealed_only': st,
+           'staged': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    data = json.dumps(doc, sort_keys = True, separators = (',', ':')).encode('utf-8')
+    _rekey_written(os.path.join(d, REKEY_PLAN + SUFFIX), P().seal(data, new_key, place = REKEY_PLAN, sodium = S), 'plan')
+    return {'files': len(files), 'sealed': made, 'kept': kept}
+
+
+def rekey_flip(root, row, new_key):
+    """Inside the writers' turn: THE NEW KEY IS PUT IN FORCE - the key file of the new key takes the place of the key
+    file of before, by ONE replace; before it and after it every file of the repository opens for a holder of the
+    key that the key file in place seals. Only where everything was sealed again: the plan lies in the folder of
+    the work and opens with the new key; a sealed-only repository has its list there, which opens with it and names
+    the very files of the plan. And only over the key file that lay there when the work began: another one - its
+    readers were changed meanwhile, by an engine of before this or on another machine - is not written over."""
+    d = os.path.join(root, REKEY_FOLDER)
+    if rekey_state(root) != 'staging':
+        raise Refused("no new key is prepared in '%s' (or one is in force already)" % root)
+    plan = rekey_plan(root, row, new_key)
+    whole = plan is not None and bool(plan.get('sealed_only')) == strict(row)
+    if whole and strict(row):
+        # (opened here, and not through _look_at_list: this process, and the machine after it, would take the number
+        # of a list that is not in force as seen - and the list in place for an older one if the work is taken back)
+        try:
+            L = json.loads(P().unseal(_read(os.path.join(d, LIST_FILE)), new_key, place = LIST_PLACE, sodium = sodium()).decode('utf-8'))
+            whole = L.get('repo') == row['uid'] and L.get('files') == {p: x['now'] for p, x in plan['files'].items()}
+        except Exception:
+            whole = False
+    if not whole:
+        raise Refused('not everything was sealed again under the new key: it is not put in force')
+    if not isinstance(_lies(os.path.join(root, KEY_FILE)), bytes) or \
+            _lies(os.path.join(root, KEY_FILE)) != _lies(os.path.join(d, REKEY_BEFORE + SUFFIX)):
+        raise Refused('the key file of the repository (%s) is not the one that lay there when this work began, or cannot be '
+                      'read at this moment - its readers were changed meanwhile?: the new key was sealed for the readers of '
+                      'then, and is not put in force. Take it back (--undo), then again' % KEY_FILE)
+    _names_onto_the_disk([d] + sorted(set(os.path.dirname(p) for p, _ in _rekey_twins(root))))
+    _rekey_move_waiting(os.path.join(d, KEY_FILE), os.path.join(root, KEY_FILE), 'flip', [REKEY_PATIENCE])
+    _names_onto_the_disk([root, d])
+    _machine.pop(row['uid'], None)                      # (what this process opened by itself for the repository was the key of before)
+    refresh()
+
+
+def _rekey_late(root, row, key, place, data, S):
+    """While a new key is in force: the clear bytes of ONE file whose sealed file in place is still one of the key of
+    before, sealed with the key in force into its place - in a sealed-only repository with the list first, as every
+    write (_put_listed)."""
+    new = P().seal(data, key, place = place, sodium = S)
+    if P().unseal(new, key, place = place, sodium = S) != data:
+        raise Refused("'%s' did not open back to the same bytes under the new key" % place)
+    dst = os.path.join(root, *place.split('/'))
+    if strict(row):
+        _put_listed(row, key, dst, new, rekey = True)
+    else:
+        _rekey_written(dst + SUFFIX, new, 'place')
+
+
+def _opens_there(path, key, place, S):
+    """Whether a sealed file opens with a key at a place."""
+    try:
+        P().unseal(_read(path), key, place = place, sodium = S)
+        return True
+    except Exception:
+        return False
+
+
+def rekey_finish(root, row, key, old_key = None):
+    """Inside the writers' turn, while a new key is in force (rekey_state: 'in force'; `key`: the key in force):
+
+    (1) the sealed list of the new key into its place (a sealed-only repository);
+    (2) every file that was sealed again into its place - each by one replace, only what the plan names, read back
+        from the drive first, and only over the sealed file of before (its hash as the plan kept it) or where
+        nothing lies by now ('back': the places). A file that lies in place under the new key already is left, and
+        what waited for it is taken away;
+    (3) EVERY sealed file of the repository is looked at in its place: it is the one that the plan names, or it opens
+        with the key in force. With `old_key` (the key of before - taken only where its pin is the one that the plan
+        names) a file that opens with THAT is sealed again as it is now ('late'): one written into the folder of a
+        repository that is not sealed-only while the work ran, or one whose sealed-again file was damaged or taken
+        away since. In a sealed-only repository only the very file of before is taken so: another one, though it
+        opened with the key of before, is not what the list named;
+    (4) where nothing is left to do, and not before: the copy of the key file of before and the plan are taken away,
+        and the folder of the work - the repository is at rest, under the new key.
+
+    A place that none of this settles is LEFT as it is, with what waits for it, and named ('left': {place: why -
+    'held': another program has the file open; 'not read'; 'changed': what lies there is not what was sealed again and
+    opens with no key that is held here; 'damaged': what waited for it is, and what lies there opens with none; 'not
+    planned'}): the key file of before is kept as long as there is one, and the next run goes on. 'not_opening': the
+    places of sealed files that open with neither key and that the plan does not name - no files of the repository;
+    'missing': places of the plan where nothing lies and nothing waits. Returns {'placed', 'in_place', 'back',
+    'late', 'left', 'not_opening', 'missing', 'sealed_only', 'planned', 'ended'}."""
+    if rekey_state(root) != 'in force':
+        raise Refused("no new key waits for its files in '%s'" % root)
+    S = sodium()
+    d = os.path.join(root, REKEY_FOLDER)
+    waits = _rekey_twins(root)
+    staged = os.path.join(d, LIST_FILE)
+    plan = rekey_plan(root, row, key)
+    if plan is None and (waits or os.path.lexists(staged)):
+        # (the plan was written before the key came into force, and opened then: it was damaged or taken away since - or
+        # this folder is nobody's work. What waits here and opens with the key in force is the ONLY file that does)
+        theirs = [place for twin, place in waits if _opens_there(twin, key, place, S)]
+        raise Refused("the folder '%s' holds files that wait for a place, and no plan that opens with the key in force "
+                      "(%s): nothing is moved. %s"
+                      % (d, REKEY_PLAN + SUFFIX,
+                         "%d of them open with the key in force and are read where they wait: that folder is NOT to be removed - "
+                         "it may hold the only files that open. Put the plan back from a copy; or move each file of the folder "
+                         "into its place in the repository by hand (%s too, where it is there; not %s), then again: the "
+                         "command looks at every file in its place before it ends"
+                         % (len(theirs), LIST_FILE, REKEY_BEFORE + SUFFIX) if theirs else
+                         "None of them opens with the key in force: they are not of this key's work - look at what lies there, and "
+                         "remove that folder"))
+    files = plan['files'] if plan else {}
+    if plan and plan.get('sealed_only') and not strict(row):
+        # (the plan is sealed with the new key: a holder's word. The word taken out of _cmr.yaml meanwhile - whoever writes
+        # the folder writes that file - does not make the end of the work less strict than its beginning)
+        row = dict(row, block = dict(row.get('block') or {}, sealed_only = True))
+    if old_key and (plan is None or pin_of(old_key) != plan.get('from')):
+        old_key = None
+    out = {'placed': 0, 'in_place': 0, 'back': [], 'late': 0, 'left': {}, 'not_opening': [], 'missing': [],
+           'sealed_only': strict(row), 'planned': plan is not None, 'ended': False}
+    left, patience = out['left'], [REKEY_PATIENCE]
+
+    def opened(blob, k, place):
+        # (the clear bytes, or None: they do not open with that key at that place)
+        try:
+            return P().unseal(blob, k, place = place, sodium = S) if k else None
+        except Exception:
+            return None
+
+    if os.path.lexists(staged):
+        if _look_at_list_at(row, key, 'file', staged)[0] is None:
+            left[LIST_PLACE] = 'not read'
+        else:
+            try:
+                _rekey_move_waiting(staged, os.path.join(root, LIST_FILE), 'place_list', patience)
+            except OSError:
+                left[LIST_PLACE] = 'held'
+            with _list_lock:
+                for ck in [c for c in _lists if c[0] in (_norm(staged), _norm(os.path.join(root, LIST_FILE)))]:
+                    del _lists[ck]
+
+    for twin, place in waits:
+        line, dst = files.get(place), os.path.join(root, *place.split('/')) + SUFFIX
+        if line is None:
+            left[place] = 'not planned'
+            continue
+        lies = _lies_hash(dst)
+        if lies is NOT_READ:
+            left[place] = 'not read'
+            continue
+        if lies in (None, line['was']) and _lies_hash(twin) == line['now']:
+            try:
+                if lies is None:
+                    os.makedirs(os.path.dirname(dst), exist_ok = True)
+                _rekey_move_waiting(twin, dst, 'place', patience)
+            except OSError:
+                left[place] = 'held'
+                continue
+            out['placed'] += 1
+            if lies is None:
+                out['back'].append(place)
+            continue
+        if lies is None:
+            left[place] = 'damaged'
+            continue
+        blob = _lies(dst)
+        if isinstance(blob, bytes) and (hashlib.sha256(blob).hexdigest() == line['now'] or opened(blob, key, place) is not None):
+            _rekey_remove(twin, 'twin')                 # (under the new key already: what lies in place counts)
+            out['in_place'] += 1
+        elif lies != line['was'] and (strict(row) or opened(blob, old_key, place) is None):
+            left[place] = 'changed'
+        elif not old_key:
+            left[place] = 'damaged'
+        # (else: a file of the key of before, and the key is held - sealed again as it is now: below)
+
+    there = set()
+    for s, place in _rekey_items(root):
+        there.add(place)
+        if place in left:
+            continue
+        blob = _lies(s)
+        if not isinstance(blob, bytes):
+            left[place] = 'not read'
+            continue
+        digest, line = hashlib.sha256(blob).hexdigest(), files.get(place)
+        if (line and digest == line['now']) or opened(blob, key, place) is not None:
+            continue
+        data = opened(blob, old_key, place)
+        if data is None:
+            if old_key and line is None:
+                out['not_opening'].append(place)
+            else:
+                left[place] = 'changed'
+            continue
+        if (strict(row) and (line is None or digest != line['was'])) or LIST_PLACE in left:
+            left[place] = 'changed'
+            continue
+        try:
+            _rekey_late(root, row, key, place, data, S)
+        except OSError:
+            left[place] = 'held'
+            continue
+        _rekey_remove(os.path.join(d, *place.split('/')) + SUFFIX, 'twin')
+        out['late'] += 1
+    out['missing'] = sorted(p for p in files if p not in there and p not in left)
+    if left:
+        return out
+    _names_onto_the_disk([root] + sorted(set(os.path.dirname(os.path.join(root, *p.split('/'))) for p in files)))
+    _rekey_remove(os.path.join(d, REKEY_BEFORE + SUFFIX), 'before')
+    _rekey_remove(os.path.join(d, REKEY_PLAN + SUFFIX), 'plan')
+    if _lies(os.path.join(d, KEY_FILE)) == _lies(os.path.join(root, KEY_FILE)):
+        _drop(os.path.join(d, KEY_FILE))                # (the key file in place, brought back into this folder by another program)
+    out['ended'] = _rekey_cleared(d, own_only = True)
+    return out
+
+
+def rekey_undo(root):
+    """Inside the writers' turn, while the key of before is still in force (rekey_state: 'staging'): the work of a
+    new key TAKEN BACK - the folder of the work leaves its name by one rename (the repository is at rest from that
+    moment, as it was: nothing in place was ever touched), and is then taken away, the key file of the new key
+    first. True when nothing of it is left. Refused once the new key is in force: there is no way back to a key
+    whose key file is no longer in place - and refused where the key files cannot be read at this moment: which key
+    is in force is not guessed."""
+    d = os.path.join(root, REKEY_FOLDER)
+    if NOT_READ in [_lies(p) for p in (os.path.join(d, KEY_FILE), os.path.join(root, KEY_FILE))]:
+        raise Refused('the key file of the repository, or the one of the new key, cannot be read at this moment (another '
+                      'program has it for itself?): which key is in force is not known, and nothing is taken back - '
+                      'again in a moment')
+    state = rekey_state(root)
+    if state != 'staging':
+        raise Refused('the new key is in force already: it is not taken back - cx protection rekey goes on with it'
+                      if state == 'in force' else "no new key is prepared in '%s': nothing to take back" % root)
+    gone = d + '.undo-' + os.urandom(4).hex()
+    _rekey_move(d, gone, 'undo')
+    return _rekey_cleared(gone)
 
 
 ###########################################################################################################
@@ -4366,13 +5267,29 @@ def _machine_pin(cm, row, key):
         v = check_pin(pins, row['uid'], key)
         if v == 'kept':
             cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {row['uid']: pins[row['uid']]}, 'con': False})
+        elif v == 'same' and pins.get(NEW_KEY + row['uid']) == pin_of(key) and not rekey_state(row['root']):
+            # (the line of a key that was in force already when its command was cut: it has done its work. Left there,
+            # it would take the key back by itself when a later key replaced it and somebody put this one's files back)
+            cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {NEW_KEY + row['uid']: ''}, 'con': False})
+        elif v == 'other' and pins.get(NEW_KEY + row['uid']) == pin_of(key):
+            # (the key that a command of THIS machine made for the repository on its holder's word - cx protection
+            # rekey - and put in force before it was cut: its pin takes the place of the pin of the key of before.
+            # The line that says so is the machine's own, beside its pins: no file of the repository's folder
+            # writes it)
+            pins[row['uid']] = pin_of(key)
+            cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'con': False,
+                       'meta': {row['uid']: pins[row['uid']], NEW_KEY + row['uid']: ''}})
+            v = 'same'
     finally:
         _tls.opening = False
         set_keys(prev)
     if v == 'other':
         print('cMeta warning: the key of the protected repository %s is not the one this machine kept when it first opened '
               'it - the repository stays locked (put in place by a writer of another key?); a new key is taken after its '
-              'line is removed from the config artifact %s' % (row['alias'], PINS), flush = True)
+              'line is removed from the config artifact %s. A holder who took a new key for the repository on another '
+              'machine (cx protection rekey) gives you the line that takes it here, with the whole fingerprint of that key '
+              '(cx protection status %s --open says it there): cx protection take_key %s --pin=<fingerprint>'
+              % (row['alias'], PINS, row['alias'], row['alias']), flush = True)
         return False
     # (the highest number of its sealed list that this machine saw, read with the pin: a list of a lower number that
     # lies in the folder is an older one for this process from here on)
