@@ -45,6 +45,39 @@ All notable changes to cMeta are documented here, newest first.
   it takes the place of the links "graph" and "Focus the graph here". There - and on the Graph tab, in the place of
   "+ connected" - **show** chooses what stands around them (`around=`): only these, with what connects to them (of any
   category), or within the whole cloud, these lit and the rest pale. An address with `neighbors=1` still opens.
+
+- **A category may keep its code in dated entries (`api_dated: yes`).** Beside the versions by date (`api_versions`),
+  a category that says `api_dated: yes` in its `_cmeta` keeps its code as it keeps dated records:
+  `ck/<YYYYMMDD>[-<tag>]/api/v<N>.py`, with the helper modules of that code in the same folder. The API version is
+  chosen as before; the date of the run (`as_at` of the outermost call; today without one) then says which file of
+  that version runs - the newest entry not later than it; before the first entry the folder `api`; where there is
+  none, an error that names the first entry (later code is never run in its place). One process runs the code of
+  several dates side by side; `self.code_entry` and `self.code_path` say the entry to the code, `--repro` keeps it
+  (`api_code`). New commands of the category `category`: `code` (what is in force on a day) and `code_add` (a new
+  entry, a copy of the code in force on its day; an entry is never written over, and one that would never run - of
+  the entries of one day the name that sorts last is in force - is refused). The page that lists the web categories
+  counts a page in an entry that has begun. A category that does not say the word is run exactly as before.
+  Experimental, as `as_at`. Tests: `tests/core_tests/test_code_in_time.py`, `test_code_in_time_lives_on.py`;
+  `docs/protected-repositories.md`, section 8.
+- **A sealed-only repository may define categories: `cx protection vouch <repository>`.** A category definition is a
+  clear file that no sealed list names, so a category that lies in a sealed-only repository was never found, and it
+  still is not - until a holder of the key gives their word for the repository's code: `vouch` names every file under
+  `category/` in the sealed list with the hash of its bytes (`--withdraw` takes the word back). For a call that holds
+  the key such a category then counts as the list names it: its `_cmeta`, its API file, the helper modules that it
+  imports and its dated entries are read through the list and run from the bytes that were compared (no compiled copy
+  is read or written); a file that was changed is not run and the error names it, a file or a category that was put
+  there is passed over, a file that is gone is not passed over for other code. A call without the key finds none of
+  the repository's categories, as before. `status` with the key says `code_vouched` / `code_changed` /
+  `code_not_named` / `code_gone` / `code_not_vouched`; a category or a dated entry that the engine's commands make
+  there says `waits_for_vouch`. Nothing changes for a home without such a repository, and for every other repository.
+  Tests: `tests/core_tests/test_protected_code_vouched.py`, `test_protected_code_vouched_lives_on.py`;
+  `docs/protected-repositories.md`, section 4.
+- **... and that code may be sealed: `cx protection vouch <repository> --sealed`.** Every Python file of the category
+  definitions becomes a sealed file (its clear file and its compiled copies go), and a call that holds the key runs it
+  from memory - helper modules, dated entries, `--help`, reload and the lines of errors included; nothing of it is
+  written to a disk in clear. `--clear` (and `unprotect`) write it back; `cx category code_add` makes a sealed entry
+  of a sealed one. The code of an artifact (`api_v<N>.py`) that is sealed is not run, as before. Tests:
+  `tests/core_tests/test_protected_code_sealed.py`.
 - **The tests of protected repositories run in a workflow of their own.** `test-core.yml` leaves out
   `tests/core_tests/test_protected_*` (they need libsodium, and took that run from about 35 minutes to about 2.5 hours
   where it is there); `test-protection.yml` runs them on Linux, Windows and macOS with PyNaCl (the extra `secure`,

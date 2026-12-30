@@ -669,9 +669,9 @@ def _err(text):
 # after the engine was upgraded - a server - runs this file on the core that it started with: where that core lacks
 # one of them, the commands of a repository say so before anything is read or written (_repository) - a key file
 # made and nothing sealed after it is worse than no command. (A story reads this list against the file itself.)
-_CORE = ('GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIST_FILE', 'LIST_UNREAD', 'NOTE', 'NOTE_HOURS',
+_CORE = ('CODE_LIST', 'GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIST_FILE', 'LIST_UNREAD', 'NOTE', 'NOTE_HOURS',
          'NOTE_NO_LIST', 'PINS', 'Refused', 'Stopped', 'TWICE', 'UID', '_machine_pin', '_meta_items', '_meta_waiting', '_norm',
-         '_pins_ref', '_row_at', '_says_protected', '_tls', 'folder_in_list', 'folders_registered_as', 'forget_list_number',
+         '_pins_ref', '_row_at', '_says_protected', '_tls', 'code_files', 'folder_in_list', 'folders_registered_as', 'forget_list_number',
          'forget_protected',
          'git_attributes', 'gone_said', 'home_of', 'index_not_clear', 'keep_known', 'keep_machine_note', 'keep_protected',
          'kept_at', 'key_file_readers', 'key_in_file', 'keys_handed', 'known_at', 'known_key', 'known_uid', 'lines_naming',
@@ -680,7 +680,7 @@ _CORE = ('GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIS
          'opened_by_this_command', 'other_than_registered', 'pin_of', 'plan',
          'put_machine_note_back', 'readers_differ', 'refresh', 'registered_as', 'remember_opened', 'rows', 'seal_repository',
          'sealed_list', 'set_keys', 'sodium_ok', 'status', 'stays_locked_at', 'strict', 'subdir_in_list', 'suspend',
-         'take_new_pin', 'unseal_repository', 'write_key_file')
+         'take_new_pin', 'unseal_repository', 'vouch_code', 'vouched_code_report', 'write_key_file')
 OLDER_CORE = ('this process runs the engine of before this command - it was not started again after the engine was '
               'upgraded: nothing is done (start it again, or ask from a shell)')
 
@@ -2371,6 +2371,18 @@ class Category(InitCategory):
                 if other_readers[0] or other_readers[1]:
                     out['status']['readers_changed'] = True
                     out['readers_not_sealed_for'], out['readers_left_out'] = other_readers
+            if key_opened and row is not None and pr.strict(row):
+                # (the code of the repository against what its sealed list vouches for - where it names code)
+                code = pr.vouched_code_report(root, row, key)
+                if code is not None:
+                    out['status']['code_vouched'] = code['vouched']
+                    for word in ('changed', 'not_named', 'gone'):
+                        if code[word]:
+                            out['status']['code_' + word] = code[word]
+                else:
+                    waits = len(pr.code_files(root))
+                    if waits:
+                        out['status']['code_not_vouched'] = waits
             if key_file:
                 out['status']['key_file_' + ('gone' if key_file == 'gone' else 'not_read')] = True
             if here is not None and (here.get('kept') or here.get('gone')):
@@ -2555,6 +2567,20 @@ class Category(InitCategory):
                       'is under way at this moment, or one was cut: the next write into the repository settles it by what '
                       'lies in the folder. Where it stays so, what lies at one of these places cannot be read: %s)'
                       % (out['status']['list_under_way'], out['status'].get('list_under_way_at') or '-'))
+            if out['status'].get('code_not_vouched'):
+                print('cMeta info:   (code: %d file(s) of category definitions lie in this repository and its sealed list names '
+                      'none - its categories are not found until a holder looks at the code and gives their word: '
+                      'cx protection vouch %s)' % (out['status']['code_not_vouched'], row['alias'] if row else arg1))
+            if 'code_vouched' in out['status']:
+                wrong = [(w, out['status'].get('code_' + w) or []) for w in ('changed', 'not_named', 'gone')]
+                print('cMeta info:   (code: the sealed list vouches for %d file(s) of the category definitions%s)'
+                      % (out['status']['code_vouched'],
+                         '' if not any(v for _w, v in wrong) else ' - and what lies there is other than that: '
+                         + '; '.join('%s: %s' % ({'changed': 'changed', 'not_named': 'not named by the list', 'gone': 'named and not there'}[w],
+                                                 ', '.join(_words(x) for x in v[:8]) + (' ...' if len(v) > 8 else ''))
+                                     for w, v in wrong if v)
+                         + '. It is not run as it is: a holder looks at it and gives their word (cx protection vouch %s), '
+                           'or puts it back' % (row['alias'] if row else arg1)))
             if out['status'].get('list_older') or out['status'].get('list_number_line'):
                 print('cMeta warning: nothing of this repository is read on this machine - %s' % pr.older_said(row))
             if out['status'].get('list_unread'):
@@ -2713,6 +2739,82 @@ class Category(InitCategory):
         if left_out:
             out['left_out'] = left_out
         return out
+
+    def vouch_(self, ctx, arg1 = None, withdraw = False, sealed = False, clear = False, unattended = False, identity = None,
+               passphrase_file = None, passphrase_env = None, repeat = None):
+        """A holder's word for the code of a SEALED-ONLY repository as it lies there now. The category definitions of a
+        protected repository (`category/`) are clear files that no sealed list names, and whoever writes the folder
+        writes them: a sealed-only repository therefore defines no category of its own - until a holder gives their
+        word for its code. This command opens the repository key (my key, or --unattended a key of this machine)
+        and names every file of the category definitions in the repository's sealed list with the hash of its bytes.
+        From then on a category of the repository counts, for a call that holds the key, as the list names it: its
+        meta, its API files, their helper modules. A file that the list does not name is no code, and one that was
+        changed is not run - until a holder gives their word again, with this command. A call that cannot open the
+        list finds none of the repository's categories, as it finds none of its artifacts. Look at the code BEFORE
+        this command (git diff, cx protection status): it vouches for what lies there. --withdraw takes the word
+        back: the repository defines no category any more.
+
+        --sealed seals the code with it: every Python file of the category definitions becomes <file>.fpk (its clear
+        file and its compiled copies go), and a call that holds the key runs it from memory - nothing of it is
+        written to a disk in clear. A new version is written in clear beside the sealed file (or --clear writes all of
+        it back), and this command with --sealed puts it in its place. What a repository kept in git holds of its
+        history is not changed: code that was committed in clear stays readable there.
+
+        Args:
+            arg1 (str): The repository.
+            withdraw (bool): The list names no code any more.
+            sealed (bool): Seal the Python files of the code that lie there in clear.
+            clear (bool): Write the sealed Python files of the code back in clear.
+            unattended (bool): Open the repository key with a key of this machine that needs no passphrase.
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        if not os.path.isfile(os.path.join(root, pr.KEY_FILE)):
+            return _err('%s is not protected (no %s): cx protection protect %s --for=<key> --sealed_only' % (arg1, pr.KEY_FILE, arg1))
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        if (withdraw and (sealed or clear)) or (sealed and clear):
+            return _err('--withdraw, --sealed and --clear: one of them')
+        key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat)
+        if e:
+            return e
+        try:
+            if not pr.strict(row):
+                return _err('%s is not a sealed-only repository: its code is vouched for by a sealed list, which a '
+                            'sealed-only repository alone has (cx protection protect %s --sealed_only)' % (arg1, arg1))
+            said = {}
+            try:
+                L = pr.vouch_code(root, key, withdraw = bool(withdraw), sealed = True if sealed else False if clear else None, said = said)
+            except (pr.Refused, Refused, TimeoutError, OSError) as x:
+                return _err('%s' % x)
+        finally:
+            key = None
+        pr.refresh()
+        named = L.get(pr.CODE_LIST) if isinstance(L.get(pr.CODE_LIST), dict) else {}
+        in_memory = sum(1 for place in named if place.endswith('.py.fpk'))
+        if con:
+            if withdraw:
+                print('cMeta info: the sealed list of %s names no code any more: the repository defines no category '
+                      'until a holder gives their word again (cx protection vouch %s)' % (row['alias'], row['alias']))
+            else:
+                print('cMeta info: the code of %s is vouched for as it lies there now: %d file(s) of its category definitions. '
+                      'A file of them that is changed or added is not run until a holder gives their word again '
+                      '(cx protection vouch %s); a call that holds no key of the repository finds none of its categories'
+                      % (row['alias'], len(named), row['alias']))
+                for word, places in (('changed since the last word', said.get('changed')), ('new', said.get('new')), ('gone', said.get('gone'))):
+                    if places:
+                        print('cMeta info:   %s: %s' % (word, ', '.join(_words(x) for x in places[:12]) + (' ... (%d in all)' % len(places) if len(places) > 12 else '')))
+                if in_memory:
+                    print('cMeta info: %d Python file(s) of it are sealed: a call that holds the key runs them from memory'
+                          % in_memory)
+                    in_clear = sum(1 for place in named if place.endswith('.py'))
+                    if in_clear:
+                        print('cMeta info: %d Python file(s) of it lie there in clear beside that: --sealed seals them too' % in_clear)
+        return {'return': 0, 'repository': root, 'vouched': len(named), 'code_sealed': in_memory, 'withdrawn': bool(withdraw),
+                'changed': said.get('changed') or [], 'new': said.get('new') or [], 'gone': said.get('gone') or []}
 
     def unprotect_(self, ctx, arg1 = None, unattended = False, identity = None, passphrase_file = None, passphrase_env = None,
                    repeat = None):

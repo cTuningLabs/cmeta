@@ -38,7 +38,8 @@ cx protection status people                         # what is there: counts only
   file is never sealed). Git guesses whether a file is text: a sealed file that it took for text would have its line
   ends changed by a checkout where git is set to change them, and would not open.
 - Code is never loaded from a sealed file: keep Python files in a repository that is not protected (`status`
-  counts the sealed ones as `code sealed`).
+  counts the sealed ones as `code sealed`). The one exception is the code of the categories of a sealed-only
+  repository: it counts after a holder of the key gave their word for it, in clear or sealed (section 4).
 
 ## 2. Read it
 
@@ -340,6 +341,81 @@ once, without waiting. Elsewhere a read is tried once. A look that fails also dr
 list: from then until the file reads again, the readers of that process are told that there is no list - they
 are not served by what was read before.
 
+### The code of a sealed-only repository
+
+```bash
+cx protection vouch people                    # a holder's word for the code as it lies there now
+cx protection vouch people --sealed           # the same, and its Python files are sealed: they run from memory
+cx protection vouch people --clear            # the same, and its sealed Python files are written back in clear
+cx protection vouch people --withdraw         # the word taken back
+cx protection status people --open            # what the list says of the code against what lies there
+```
+
+A category definition (`category/<name>/`: its `_cmeta`, its `api/v<N>.py`, the helper modules beside it) is a clear
+file in every protected repository, and no line of the sealed list names it: whoever writes the folder writes it.
+A sealed-only repository therefore defines **no category that counts**: one that lies there is not found, with the
+key or without it. Keep the categories of such a repository in a repository that is not protected - or let a
+holder of the key give their word for them:
+
+- `cx protection vouch <repository>` opens the repository key and names every file under `category/` in the
+  sealed list, with the hash of its bytes (the list's part `code`; compiled copies - `__pycache__`, `*.pyc` - are
+  left out). The files stay where they are, in clear, and readable by everybody: it is who may CHANGE the code that
+  is settled, not who may read it. Look at the code before the command (`git diff`, `status`): it vouches for what
+  lies there, and nobody looks at it afterwards. It says for which files its word is new: changed since the last
+  word, new, gone.
+- From then on a category of the repository counts, **for a call that holds the key**, when the list names its
+  `_cmeta` with the bytes that lie there. Its code is then read through the list alone: the meta, the API file
+  and every module that the code imports from its own folders are read once, compared with the list, and run from
+  the bytes that were compared - never from a compiled copy, and none is written. A file with other bytes is not
+  run (the error names it: `... is not code that the sealed list of its repository vouches for ... it was
+  changed`); a file that the list does not name is no code (an API version, a helper module, a dated entry of
+  section 8 that somebody put there are passed over as if they were not there, and a category put there is not
+  found); a file that the list names and that is gone is not passed over for other code (a dated entry taken
+  away does not give way to an older one - the call ends with an error). A category whose `_cmeta` was changed
+  is not found until the word is given again.
+- **A call that holds no key** finds none of the repository's categories, as it finds none of its artifacts - the
+  common commands of such a category too.
+- The holder who changes the code - or makes a category or a dated entry with the engine's commands, which say so
+  (`waits_for_vouch`) - gives their word again with the same command; until then the changed file is not run. That
+  holds for a holder's own `cx category update` too: it changes the `_cmeta` (the engine writes the whole of it
+  sealed beside its clear part; the list then names both, and the category counts with the whole).
+- A process that lives on - a server - goes by the word of the moment: every call weighs the API file, and the
+  modules that it imported are looked at again as they are for all code (at most once a second); code that a holder
+  gave a new word for is loaded anew.
+- `protect` keeps the word. A writing back (`unprotect`) ends it: the repository is a plain one meanwhile, and after
+  the next `protect` a holder gives their word again; so does one after a list that is made anew because there was
+  none that opened (`--take_clear`). `--withdraw` takes the code out of the list: the repository defines no category
+  again.
+
+**The code sealed.** With `--sealed` the word is given for sealed files: every Python file of the category definitions
+becomes `<file>.py.fpk`, bound to its place like every sealed file; its clear file and its compiled copies go (once the
+list is written). A call that holds the key runs it as before, from the bytes that it opens in memory: no clear copy
+and no compiled copy is written to a disk, by a run, an error, `--help` or a reload. Everything above holds for the
+sealed file as it does for a clear one (changed, put back from before, moved to another place: not run).
+
+- An error names the file by its plain name and the line. The text of the line is shown while the call that holds the
+  key goes on; a command line that ends with a traceback shows the names and the numbers alone.
+- A new version: write it in clear beside the sealed file (or `--clear` writes all of it back), and give the word
+  with `--sealed`: it takes the place of the sealed one. Until then the sealed one runs; `vouch` without `--sealed`
+  says that both lie there and does nothing. `cx category code_add` makes a sealed entry of a sealed one.
+- The other files of a category - its `_cmeta`, a `_desc.yaml`, a template - stay readable, and so do the names of
+  the files. A call without the key finds nothing of the category, as of every artifact of a locked repository.
+  Code that opens its own Python file by its path (`__file__`) finds no file there: it reads it through
+  `cmeta.protected` (`open`, `read_text`), as every sealed file.
+- What it does not reach: a repository that is kept in git keeps in its history what was committed in clear before; a
+  clear file that was removed may be recovered from the disk it lay on; and in the process that ran it the code stays
+  in memory (its modules, and the lines that Python keeps of them) after the call that held the key ended - as the
+  opened files of a repository do (section 9): other code of that process can reach it, a call without the key cannot.
+
+What this does not reach. The list vouches for the files under `category/` and for what Python imports from a
+category's own folders; what the code itself opens there (a template, a data file) it reads as any file - let it
+keep such files in an artifact, or check them. The code of an ARTIFACT (the `api_v<N>.py` of a task) is no category
+definition: `protect` seals it with the artifact, and a sealed file is not run; a program that loads such a file by
+its path does not ask the list. The engine's own code, and the categories of other repositories
+that this code calls, are not this list's matter. And a machine that remembers nothing of the folder takes the
+folder as its clear files describe it (section 9): where the block `protected:` was taken out, the code of its
+category definitions runs there as the code of any plain repository does.
+
 ## 5. What a machine keeps by itself
 
 Somebody who can write the repository's folder - a push to its git repository, a sync - and holds no key cannot
@@ -484,7 +560,11 @@ beside a sealed one, sealed Python files. With `--open` (your passphrase is aske
 machine that needs none) it also says the sealed files that do not open and, for a sealed-only repository, what its
 sealed list does not name or names with other bytes, and `list_under_way` when a write is under way at that moment
 or was cut (section 4); and whom the key file was sealed for (`sealed_for`), with
-`readers changed` when the description at the head of the key file names other readers than that (section 6). It
+`readers changed` when the description at the head of the key file names other readers than that (section 6). For
+the code of a sealed-only repository (section 4 - sealed or not: `code_sealed` counts the sealed Python files that are
+never run) it says how many files the list vouches for (`code_vouched`) and
+which of them were changed (`code_changed`), are not named (`code_not_named`) or are gone (`code_gone`) - or, where
+category definitions lie there and the list names none, how many wait for a holder's word (`code_not_vouched`). It
 counts; it never prints a file's content or a key.
 
 ## 8. Dated records
@@ -509,6 +589,58 @@ was written: a replay holds the same word. A command that it calls receives the 
 `cache`, `category`, `protection`, `protection.key`, `tmp`, `log`, `index`: they run now). In another thread the
 word stays an ordinary word of its request, and no date is set. This part is experimental: its words may still
 change before the release.
+
+### The code of a category in time
+
+The date of a run also says which code of a category runs. Two ways, which a category may use together:
+
+- **Versions by date** - `api_versions: [{version: 1}, {version: 2, from: '20270301'}]` in the category's
+  `_cmeta`: a run with a date takes the newest version whose `from` is not later than it (`api/v<N>.py`); `--api=<N>`
+  wins.
+- **Dated entries** - `api_dated: yes` in the category's `_cmeta`: the category keeps its code beside its dated
+  records, in `ck/<YYYYMMDD>[-<tag>]/api/v<N>.py`, with the helper modules of that code in the same folder:
+
+  ```
+  category/demo.price/
+    _cmeta.yaml               api_dated: yes
+    api/v1.py                 the code that the category began with
+    ck/20270301/api/v1.py     the code that counts from 2027-03-01 ...
+    ck/20270301/api/rates.py  ... with its own helper module
+    ck/20270915/api/v1.py     from 2027-09-15
+    ck/20270915-fix/api/v1.py a correction made for the same day: it runs from that day on
+  ```
+
+  The version is chosen as before (`--api`, `api_versions`, `last_api_version`); the date of the run - today
+  without one - then says which file of that version runs: the newest entry not later than it (of two entries of
+  one day, the one whose name sorts last: `-10` sorts before `-9`). Before the first entry the code of the folder `api` is in force, as
+  for every category; where there is none, nothing was in force then, and the call ends with an error that names
+  the first entry - later code is never run in its place (`--base` runs the common commands alone). An entry of a
+  day to come is not run until that day; `--as_at=<that day>` runs it before, which is how new code is tried. In
+  another thread, where no date of the run is set, the code of today runs. A run without a date asks for today at
+  each call: one that goes on past midnight runs the code of the new day from then on - give it a date where that
+  matters. A command that is called with an `as_at` of its own gets that as its word; which code runs is said by the
+  date of the run alone.
+
+  What the code is told: its `self.path` is the category's own folder, as always; `self.code_entry` is the name of
+  its entry and `self.code_path` the entry's folder (both `None` for code of the folder `api`). In one process the
+  code of several dates is loaded side by side: each entry is a package of its own
+  (`<category>_<UID>.api_at_<entry>_<hash>`), and its `from . import <helper>` reads the entry's own folder. What
+  OTHER code imports from the category by the name of its package (`<category>_<UID>.api.<module>`) is the folder
+  `api`, whatever the date; and what the code of an entry imports from outside its own folder (`from .. import
+  <module>`: a file of the category's folder) is one for all dates. What a run keeps for a replay (`--repro`) names the entry that ran (`api_code`), beside
+  the version and the date.
+
+  `cx category code <category> [--as_at=<day>]` says what is in force on a day and lists the entries;
+  `cx category code_add <category> [--day=<YYYYMMDD>] [--tag=<word>]` makes a new entry as a copy of the code in
+  force on that day - to change - and writes `api_dated: yes` into the category where it is not said. An entry
+  that is there is never written over by it: a correction is a new entry, whose tag must sort after the entries of
+  its day (one that would never run is refused). Nothing stops a hand from changing the
+  file of an earlier entry; a repository that must rule that out keeps its history elsewhere too (git), or is a
+  sealed-only repository whose list vouches for its code (section 4).
+
+  A category that does not say `api_dated: yes` runs its folder `api` whatever lies under `ck`. The common
+  commands of every category are the engine's own code: the release of cMeta that runs says which they are, and
+  no date changes that.
 
 ## 9. What it does not do
 

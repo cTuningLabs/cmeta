@@ -1103,6 +1103,24 @@ class CMeta:
             category_meta = category_artifact['cmeta']
             category_uid = category_artifact['cmeta_ref_parts']['artifact_uid']
 
+            # A category of a sealed-only protected repository (cmeta/protected.py, code_reader - None for every
+            # other category, at once where the home has no protected repository): its meta and its code count as
+            # the repository's sealed list names them, after a holder of the key gave their word for the code. The
+            # meta that the call goes by is the one that the list names - not the one of the index, which was read
+            # from a clear file -; a call that cannot open the list runs nothing of the category.
+            from . import protected as _pr
+            category_code_reader = _pr.code_reader(category_artifact['path'])
+            if category_code_reader is not None:
+                why = category_code_reader.open_for_this_call()
+                if why is None:
+                    try:
+                        category_meta = _pr.vouched_meta(category_code_reader, category_artifact['path'])
+                    except (_pr.Refused, OSError) as e:
+                        why = str(e)
+                if why is not None:
+                    return self.error(f'category "{category_obj}" is not run: {why}')
+                category_artifact = dict(category_artifact, cmeta = category_meta)
+
             # Update context with some duplication for simplicity of further use ...
             ctx['category_artifact'] = category_artifact
             ctx['category_cmeta'] = category_meta
@@ -1174,9 +1192,34 @@ class CMeta:
 
             if not base_command and category_api_module_ver is not None:
                 category_api_path = os.path.join(category_artifact['path'], 'api', f'v{category_api_module_ver}.py')
+                category_api_dated = None
 
-                if os.path.isfile(category_api_path):
-                    category_apis.append({'path':category_api_path, 'suffix': category_uid, 'api_version': category_api_module_ver})
+                if _pr.code_in_time(category_meta):
+                    # A category that keeps its code in dated entries (`api_dated: yes` in its _cmeta; cmeta/protected.py,
+                    # code_at): the code of the version chosen above that was in force on the date of the run - today
+                    # without one -, from `ck/<day>[-tag]/api/v<N>.py`. Before its first dated entry the code of the
+                    # folder `api` is in force, as for a category that says nothing; where there is none, nothing was
+                    # in force then, and no later code is run in its place.
+                    code_then = _pr.code_at(category_artifact['path'], category_api_module_ver, _pr.today(), reader = category_code_reader)
+
+                    if code_then['entry'] is not None:
+                        category_api_dated = code_then['entry']
+                        category_api_path = category_api_dated['path']
+                    elif code_then['first'] is not None and not (category_code_reader.isfile(category_api_path) if category_code_reader is not None
+                                                                else os.path.isfile(category_api_path)):
+                        return self.error(f'no code of category "{category_obj}" (API v{category_api_module_ver}) was in force on '
+                                          f'{code_then["day"]}: its first dated code is of {code_then["first"]["day"]} '
+                                          f'("{code_then["first"]["path"]}") - nothing was run (the common commands alone: "base")')
+
+                if category_code_reader.isfile(category_api_path) if category_code_reader is not None else os.path.isfile(category_api_path):
+                    category_api = {'path':category_api_path, 'suffix': category_uid, 'api_version': category_api_module_ver}
+                    if category_code_reader is not None:
+                        category_api['reader'] = category_code_reader
+                    if category_api_dated is not None:
+                        category_api['dated'] = {'category_dir': category_artifact['path'], 'entry': category_api_dated['name']}
+                        if repro:
+                            ctx_repro['api_code'] = category_api_dated['name']
+                    category_apis.append(category_api)
                 elif category_api_ver is not None or category_api_module_ver != '1':
                     return self.error(f'couldn\'t find category API "{category_api_path}"')
 
@@ -1200,6 +1243,8 @@ class CMeta:
                                           cmeta = self, 
                                           suffix = suffix, 
                                           self_meta = category_meta,
+                                          dated = category_api.get('dated'),
+                                          reader = category_api.get('reader'),
                 )
                 if self.catch_error(r): return r
 

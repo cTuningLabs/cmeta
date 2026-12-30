@@ -177,6 +177,21 @@ them, records() reads them as of a date (the newest record of each name not late
 and today() answer it; a category whose `_cmeta` lists `api_versions: [{version: 1}, {version: 2, from: 20270301}]`
 runs the version that was in force on that date.
 
+THE CODE OF A CATEGORY IN DATED ENTRIES: a category whose `_cmeta` says `api_dated: yes` keeps its code as it keeps
+dated records - `ck/<YYYYMMDD>[-tag]/api/v<N>.py`, with the helper modules of that code beside it. The version is
+chosen as for every category; the date of the run (today without one) then says which FILE of it runs: the newest
+entry not later than the date; before the first entry the folder `api`; where there is none, an error - later code is
+never run in the place of what was not there (code_at; the engine's core asks it, utils.sys.load_module loads each
+entry as a package of its own).
+
+THE CODE OF A SEALED-ONLY REPOSITORY: a category definition is a clear file that no line of the sealed list names, so
+such a repository defines no category that counts - until a holder of the key gives their word for its code as it lies
+there (vouch_code, `cx protection vouch`): the list then names every file under `category/` with the hash of its
+bytes, and a category counts, for a call that holds the key, as the list names it (code_reader, VouchedCode). It says
+who may CHANGE the code; the code stays readable - or is SEALED with it (`vouch --sealed`): each Python file is then a
+sealed file like any other, bound to its place, and what the call imports is made from the bytes opened in memory
+(VouchedCode.read, utils.sys._read_code) - no clear and no compiled copy is written to a disk.
+
 Standard library only (libsodium as the category protection reaches it).
 
 Licensed under the Apache License, Version 2.0.
@@ -1183,7 +1198,7 @@ def said_of_copy(path, uid, category = None, reader = None):
     current call opened the sealed list of a sealed-only repository and the list names the artifact in this
     folder with its meta as it is, False where it opened the list and the list does not, None where that cannot be
     asked; 'list': why it cannot - 'strange' (the folder is not as the home registered it), 'code' (a category:
-    its folder is code, which no list names), 'none' (the repository is not sealed-only: it has no list), 'key'
+    its folder is code, which no list names before a holder gave their word for it: vouch_code), 'none' (the repository is not sealed-only: it has no list), 'key'
     (the call does not hold the key), 'gone' (no list in the folder, or one that does not open), 'locked' (the
     folder stays locked on this machine for another reason than its list: `known` says 'locked') - else ''."""
     row = row_of(path)
@@ -1195,7 +1210,7 @@ def said_of_copy(path, uid, category = None, reader = None):
         out['list'] = 'strange'
     elif row.get('gone'):
         out['list'] = 'gone' if row['gone'] == 'list' else 'locked'
-    elif category == 'category':
+    elif category == 'category' and not (strict(row) and VouchedCode(row).open_for_this_call() is None):
         out['list'] = 'code'
     elif not strict(row):
         out['list'] = 'none'
@@ -1777,6 +1792,8 @@ def _view(row, key, path):
     file its list does not name."""
     st = strict(row) or bool(row.get('gone'))           # (a folder that stays locked counts no clear file of an artifact)
     if st and _readable(row, path):
+        if path.endswith('.py') and key and os.path.isfile(path + SUFFIX) and in_code_folder(row, path) and _listed(row, key, path):
+            return 'sealed'                             # (the code of a category, sealed: vouch_code)
         return 'clear' if os.path.isfile(path) else None
     if key and os.path.isfile(path + SUFFIX):
         if not st or _listed(row, key, path):
@@ -1985,8 +2002,11 @@ def _list_of_now(root, row, key, own = None, serial = None):
     (list_for_writer) - its serial would begin again, and this process would then refuse its own list. `serial`:
     the serial of that list as a caller read it already inside this turn (a sealing looks at the list ONCE, at its
     start: at its end, when every file is sealed, no look is left that could refuse)."""
+    code = None
     if serial is None:
-        serial = (list_for_writer(row, key)[0] or {}).get('serial', 0)
+        before = list_for_writer(row, key)[0] or {}
+        serial = before.get('serial', 0)
+        code = before.get(CODE_LIST)                    # (a holder's word for the code: hashes - kept as they are)
     S = sodium()
     files, arts = {}, {}
     for r, dirs, fs in os.walk(root):
@@ -2014,7 +2034,10 @@ def _list_of_now(root, row, key, own = None, serial = None):
                 if mp and uid:
                     arts[uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
     arts.update(own or {})
-    return _write_list(row, key, {'serial': serial, 'files': files, 'artifacts': arts})
+    L = {'serial': serial, 'files': files, 'artifacts': arts}
+    if isinstance(code, dict):
+        L[CODE_LIST] = code
+    return _write_list(row, key, L)
 
 
 def _name_in_list(root, row, key, L, hashes, own):
@@ -2341,6 +2364,11 @@ def unlisted(cmeta_ref_parts, path = None):
     L = sealed_list(r, key_of(r)) or sealed_list(r, key_of(r), 'again')
     if not L:
         return True
+    if path and in_code_folder(r, path):
+        # (a category definition is code: no line of an artifact names it. It counts where a holder gave their word
+        # for the repository's code and the list names its meta as it lies there - looked at again before it is
+        # left out, as below)
+        return not code_vouched(r, L, path) and not code_vouched(r, sealed_list(r, key_of(r), 'again'), path)
     if not _not_vouched_by(r, L, uid, path, False):
         return False
     # (before the artifact is left out, its meta and the list are looked at again, from their files: a holder's write
@@ -3078,6 +3106,373 @@ def snapshots(artifact_path, as_at_date = None, file = None, folder = 'ck'):
     return out
 
 
+# the code of a category kept in dated entries (a category is an artifact: its code in time lies beside its records)
+
+CODE_IN_TIME = 'api_dated'                              # the word of a category's _cmeta that says so
+CODE_FOLDER = 'api'                                     # the folder of an entry that holds the code: ck/<day>[-tag]/api/v<N>.py
+
+
+def code_in_time(category_meta):
+    """Whether a category says that its code is kept in dated entries (`api_dated: yes` in its _cmeta). Said by the
+    category, never read off a folder that happens to be there."""
+    v = category_meta.get(CODE_IN_TIME) if isinstance(category_meta, dict) else None
+    return v is True or (v is not None and str(v).strip().lower() in ('yes', 'on', 'true', '1'))
+
+
+def code_entries(category_path, version, folder = 'ck', reader = None):
+    """The dated entries of a category that hold its code of one API version, oldest first: [{'name': the entry
+    (`<day>`, `<day>-<tag>`, `<day>.<source>`), 'day', 'folder': the entry's folder, 'path': its file
+    `api/v<version>.py`}]. Of two entries of one day the one whose name sorts last is the later one (a correction
+    made the same day: `<day>-fix`). Code is read from clear files alone: a sealed file is no code. `reader`: what
+    reads the code of a repository whose sealed list vouches for it (code_reader) - the entries are then the ones
+    that the LIST names, whatever lies in the folder: an entry that was taken away is not passed over for an older
+    one, and one that was put there is none."""
+    base = os.path.join(category_path, folder)
+    if reader is not None:
+        names = sorted(reader.names(base))
+    else:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            return []
+    out = []
+    for name in names:
+        m = RE_DAY.match(name)
+        if not m:
+            continue
+        full = os.path.join(base, name)
+        path = os.path.join(full, CODE_FOLDER, 'v%s.py' % version)
+        if reader.isfile(path) if reader is not None else os.path.isfile(path):
+            out.append({'name': name, 'day': m.group(1), 'folder': full, 'path': path})
+    out.sort(key = lambda e: (e['day'], e['name']))
+    return out
+
+
+def code_at(category_path, version, day = None, folder = 'ck', reader = None):
+    """The code of a category's API version that was in force on a day (YYYYMMDD; None: today, or the date of the
+    run): {'entry': the newest dated entry not later than the day (as code_entries gives it) or None, 'first': the
+    oldest dated entry of that version or None, 'day': the day that was asked}. An entry of a later day is not in
+    force yet, whatever the day of the run. `reader`: as code_entries takes it."""
+    day = day or today()
+    found = code_entries(category_path, version, folder, reader)
+    in_force = [e for e in found if e['day'] <= day]
+    return {'entry': in_force[-1] if in_force else None, 'first': found[0] if found else None, 'day': day}
+
+
+# the code of a SEALED-ONLY repository that its sealed list vouches for. The category definitions of a protected
+# repository are clear files (code is never read from a sealed file) that no line of the list names: whoever writes
+# the folder writes them, and a sealed-only repository therefore defines no category that counts (unlisted). A
+# holder of the key may give their word for the code as it lies there (vouch_code: the list names every file of
+# the code folders with the hash of its bytes). From then on a category of that repository counts as the list names
+# it - its meta, its API files, their helper modules -, for a call that holds the key: a file that the list does
+# not name is no code, and one with other bytes is not run. For a call that cannot open the list nothing of the
+# repository counts, its categories as little as its artifacts.
+
+CODE_LIST = 'code'                                      # the list's own part: {place: sha256 of the file's bytes}
+
+
+def in_code_folder(row, path):
+    """Whether `path` lies in one of the repository's code folders (category/...)."""
+    return place_of(row, path).split('/', 1)[0] in CODE_FOLDERS
+
+
+def code_vouched(row, L, folder):
+    """Whether the list `L` vouches for the category definition in `folder`: it names code, and every meta file
+    that lies in the folder (at least one) at its place with the bytes that the file holds now."""
+    named = L.get(CODE_LIST) if L else None
+    if not isinstance(named, dict):
+        return False
+    found = False
+    for name in META_NAMES:
+        p = os.path.join(folder, name)
+        if not os.path.isfile(p):
+            continue
+        try:
+            if named.get(place_of(row, p)) != _hash_file(p):
+                return False
+        except OSError:
+            return False
+        found = True
+    return found
+
+
+def code_files(root):
+    """The files of a repository's code folders (category/...), as [(path, place)]: every file but what Python
+    leaves beside code that ran (__pycache__, *.pyc) and the engine's locks of files that are being written. A code
+    folder that is a link is not followed."""
+    from .utils.files import is_lock_file
+    out = []
+    for cf in sorted(CODE_FOLDERS):
+        base = os.path.join(root, cf)
+        if not os.path.isdir(base) or os.path.islink(base):
+            continue
+        for r, dirs, fs in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d != '__pycache__')
+            for f in sorted(fs):
+                p = os.path.join(r, f)
+                if f.endswith(('.pyc', '.pyo')) or (f.endswith('.lock') and is_lock_file(p)):
+                    continue
+                out.append((p, os.path.relpath(p, root).replace(os.sep, '/')))
+    return out
+
+
+def _drop_compiled(root, sources):
+    """The compiled copies of a repository's code taken away - code as good as in clear: all that lie in its code
+    folders, and those of `sources` (the files) where this Python keeps such copies elsewhere."""
+    for p in sources:
+        try:
+            _drop(importlib.util.cache_from_source(p))
+        except (NotImplementedError, ValueError):
+            pass
+    for base in [os.path.join(root, cf) for cf in sorted(CODE_FOLDERS)]:
+        if os.path.islink(base):
+            continue                                    # (as code_files: a code folder that is a link is not followed)
+        for r, dirs, files in os.walk(base, topdown = False):
+            for f in files:
+                if f.endswith(('.pyc', '.pyo')):
+                    os.remove(os.path.join(r, f))
+            if os.path.basename(r) == '__pycache__' and not os.listdir(r):
+                os.rmdir(r)
+
+
+def resealed_code(row, key, path, to):
+    """The sealed Python file path + .fpk of a repository's code sealed for ANOTHER place of it, `to` (a sealed file is
+    bound to its place): the bytes to write to `to` + .fpk. In memory alone."""
+    S = sodium()
+    data = P().unseal(_read(path + SUFFIX), key, place = place_of(row, path), sodium = S)
+    return P().seal(data, key, place = place_of(row, to), sodium = S)
+
+
+@_one_writer
+def vouch_code(root, key, withdraw = False, sealed = None, said = None, row = None):
+    """A holder's word for the code of a sealed-only repository AS IT LIES THERE NOW: every file of its code folders
+    named in the sealed list with the hash of its bytes (the holder looked at the code first: nobody looks at it
+    afterwards). `withdraw`: the list names no code any more. `sealed`: True - every Python file of the code folders
+    that lies there in clear is sealed first (one beside a sealed file takes its place: the holder's new version), and
+    what is left of it in clear goes after the list was written: the file and its compiled copies; False - every
+    sealed one is written back in clear; None - each stays as it is. `said`: a dictionary that gets what the word is new
+    for, as places - 'changed' (other bytes than the list named until now), 'new', 'gone'. One writer among the
+    others (_one_writer). Returns the list as it was written."""
+    if row is None or not strict(row):
+        raise Refused('%s: not a sealed-only protected repository (protected: {sealed_only: yes} in _cmr.yaml)' % root)
+    L = _list_to_write(row, key)
+    if L is None:
+        raise Refused(MOVE_NO_LIST % root)
+    if L.get('open'):
+        raise Refused('the sealed list of this sealed-only repository says that a holder wrote it back in clear '
+                      '(unprotect): nothing is vouched for in it - cx protection protect seals it again first')
+    files = code_files(root)
+    there = set(place for _p, place in files)
+    clear = [(p, place) for p, place in files if place.endswith('.py')]
+    beside = sorted(place for _p, place in clear if place + SUFFIX in there)
+    if beside and not withdraw and sealed is not True:
+        raise Refused('%d Python file(s) of the code lie in clear beside their sealed files (%s): nothing says which of the two '
+                      'is the code - "--sealed" seals the clear ones in the place of the sealed ones, or remove one of each'
+                      % (len(beside), ', '.join(beside[:4]) + (' ...' if len(beside) > 4 else '')))
+    S = sodium()
+    gone, made = [], {}
+    tmp = None
+    try:
+        if sealed is True and not withdraw:
+            for p, place in clear:
+                data = _read(p)
+                blob = P().seal(data, key, place = place, sodium = S)
+                if P().unseal(blob, key, place = place, sodium = S) != data:
+                    raise Refused('%r did not open back to the same bytes: this file is left as it was' % place)
+                tmp = p + SUFFIX + '.tmp-' + os.urandom(4).hex()
+                with builtins.open(tmp, 'xb') as h:
+                    h.write(blob)
+                _put(tmp, p + SUFFIX)
+                gone.append(p)
+                made[place + SUFFIX] = hashlib.sha256(blob).hexdigest()
+        elif sealed is False and not withdraw:
+            for p, place in files:
+                if place.endswith('.py' + SUFFIX):
+                    data = P().unseal(_read(p), key, place = place[:-len(SUFFIX)], sodium = S)
+                    tmp = p[:-len(SUFFIX)] + '.tmp-' + os.urandom(4).hex()
+                    with builtins.open(tmp, 'xb') as h:
+                        h.write(data)
+                    _put(tmp, p[:-len(SUFFIX)])
+                    gone.append(p)
+                    made[place[:-len(SUFFIX)]] = hashlib.sha256(data).hexdigest()
+    except BaseException:
+        _drop(tmp)
+        raise
+    if withdraw:
+        L.pop(CODE_LIST, None)
+    else:
+        # (what this call wrote is named with the bytes that it wrote - whatever lies there a moment later)
+        named = {place: made.get(place) or _hash_file(p) for p, place in code_files(root) if p not in gone}
+        if said is not None:
+            before = L.get(CODE_LIST) if isinstance(L.get(CODE_LIST), dict) else {}
+            said.update(changed = sorted(pl for pl in named if pl in before and before[pl] != named[pl]),
+                        new = sorted(pl for pl in named if pl not in before), gone = sorted(pl for pl in before if pl not in named))
+        L[CODE_LIST] = named
+        # (a sealed file of the code is named among the sealed files too, as every sealed file of the repository is)
+        for place in [pl for pl in L['files'] if pl.split('/', 1)[0] in CODE_FOLDERS and pl.endswith('.py') and pl + SUFFIX not in named]:
+            del L['files'][place]
+        L['files'].update((place[:-len(SUFFIX)], digest) for place, digest in named.items() if place.endswith('.py' + SUFFIX))
+    L = _write_list(row, key, L)
+    # (after the list: a word that could not be written leaves the code of before in place, which the list names)
+    for p in gone:
+        os.remove(p)
+    if sealed is True and not withdraw:
+        _drop_compiled(root, gone)
+    return L
+
+
+class VouchedCode:
+    """What reads the code of a sealed-only repository (code_reader), for the current call: the bytes of a file as the
+    list names them, or a refusal that says why. Nothing is kept from one read to the next: every read looks at the
+    list (which is kept per its file's stamp) and at the file. The loader of modules (utils.sys.load_module) asks it."""
+
+    def __init__(self, row):
+        self.row = row
+
+    def _named(self):
+        """(the list's part for code, None) - or (None, why the call has none)."""
+        row = self.row
+        key = key_of(row)
+        if not key:
+            return None, ("locked: the code of the sealed-only repository at '%s' counts as its sealed list names "
+                          "it, and this call holds no key of it" % row['root'])
+        L = sealed_list(row, key) or sealed_list(row, key, 'again')
+        if L is None:
+            return None, ("locked: the code of the sealed-only repository at '%s' counts as its sealed list names "
+                          "it, and the list does not open for this call (cx protection status says why)" % row['root'])
+        named = L.get(CODE_LIST)
+        if not isinstance(named, dict):
+            return None, ("the sealed list of the sealed-only repository at '%s' names no code: a category of such a "
+                          "repository counts after a holder of its key looked at the code and gave their word for "
+                          "it (cx protection vouch <repository>)" % row['root'])
+        return named, None
+
+    def open_for_this_call(self):
+        """None when this call can ask the list about code - else why not, as a sentence."""
+        return self._named()[1]
+
+    def _lies(self, named, path):
+        """(the file that the list names for `path`, its place): a Python file that the list names sealed (vouch_code) is
+        the sealed file, under its plain name - whatever lies beside it in clear."""
+        place = place_of(self.row, path)
+        if place.endswith('.py') and place + SUFFIX in named:
+            return path + SUFFIX, place + SUFFIX
+        return path, place
+
+    def isfile(self, path):
+        """Whether the list names a file at the place of `path` (what lies in the folder decides nothing)."""
+        named = self._named()[0]
+        return bool(named) and self._lies(named, path)[1] in named
+
+    def names(self, folder):
+        """The names directly under `folder` that the list names something in - a sealed Python file's plain name."""
+        named = self._named()[0] or {}
+        under = place_of(self.row, folder).rstrip('/') + '/'
+        names = set(pl[len(under):].split('/', 1)[0] for pl in named if pl.startswith(under))
+        return sorted(set(n[:-len(SUFFIX)] if n.endswith('.py' + SUFFIX) else n for n in names))
+
+    def mark(self, path):
+        """What changes when the file at `path`, or what the list says of it, changes: loaded code is weighed by it."""
+        named = self._named()[0] or {}
+        file, place = self._lies(named, path)
+        st = os.stat(file)
+        return st.st_mtime_ns, st.st_size, named.get(place)
+
+    def meta(self, path):
+        """The bytes of the _cmeta at `path` - the whole of it where a holder's command of the engine wrote it: the
+        clear part in the file, the whole sealed beside it (write_meta) -, each file as the list names it."""
+        data = self.read(path)
+        ms = _meta_sealed(path)
+        if not self.isfile(ms + SUFFIX) and not os.path.isfile(ms + SUFFIX):
+            return data
+        blob = self.read(ms + SUFFIX)
+        try:
+            return P().unseal(blob, key_of(self.row), place = place_of(self.row, ms), sodium = sodium())
+        except P().Refused as e:
+            raise Refused('%s does not open with the key of its repository: %s' % (ms + SUFFIX, e)) from None
+
+    def read(self, path):
+        """The bytes of the file at `path` where the list names them - Refused with the reason otherwise. A Python file
+        that the list names sealed is opened in memory."""
+        named, why = self._named()
+        if named is None:
+            raise Refused(why)
+        plain, (path, place) = path, self._lies(named, path)
+        try:
+            with builtins.open(path, 'rb') as h:
+                data = h.read()
+        except OSError as e:
+            if place in named:
+                raise Refused("'%s' is code that the sealed list of its repository names, and it cannot be read (%s): "
+                              "taken away, or held by another program - nothing is run in its place"
+                              % (path, e.__class__.__name__)) from None
+            raise
+        digest = hashlib.sha256(data).hexdigest()
+        if named.get(place) != digest:
+            # (a holder may have given their word since this process kept the list: one more look before a refusal)
+            again = sealed_list(self.row, key_of(self.row), 'again')
+            named = (again or {}).get(CODE_LIST) if again else named
+            named = named if isinstance(named, dict) else {}
+        if named.get(place) == digest:
+            if path == plain:
+                return data
+            try:
+                return P().unseal(data, key_of(self.row), place = place_of(self.row, plain), sodium = sodium())
+            except P().Refused as e:
+                raise Refused('%s does not open with the key of its repository: %s' % (path, e)) from None
+        raise Refused("'%s' is not code that the sealed list of its repository vouches for (%s): it is not run. A "
+                      "holder of the key looks at it and gives their word (cx protection vouch <repository>), or puts "
+                      "the file back as it was"
+                      % (path, 'the list names other bytes at its place - it was changed' if place in named
+                         else 'the list does not name it - it was put there'))
+
+
+def code_reader(path):
+    """None where the code under `path` is read as any file - everywhere but in a sealed-only repository, whose
+    code counts as its sealed list names it alone (VouchedCode). Fast where the home has no protected repository."""
+    row = row_of(path)
+    if row is None or not strict(row) or not in_code_folder(row, path):
+        return None
+    return VouchedCode(row)
+
+
+def vouched_meta(reader, folder):
+    """The _cmeta of a category's folder as its reader hands it (VouchedCode): a dictionary. Refused where the list
+    does not name it, names other bytes, or what it holds is no meta."""
+    for name in META_NAMES:
+        p = os.path.join(folder, name)
+        if reader.isfile(p) or os.path.isfile(p):
+            data = reader.meta(p)
+            try:
+                m = _parse_meta(name, data)
+            except Exception as e:
+                raise Refused("'%s' cannot be read as a meta (%s)" % (p, e.__class__.__name__)) from None
+            if not isinstance(m, dict):
+                raise Refused("'%s' holds no meta" % p)
+            return m
+    raise Refused("no _cmeta in '%s'" % folder)
+
+
+def vouched_code_report(root, row, key):
+    """What the list says of the repository's code against what lies there: {'vouched': how many files it names,
+    'changed': [places with other bytes], 'not_named': [places that the list does not name], 'gone': [places that
+    it names and that are not there]} - None where the list names no code."""
+    L = sealed_list(row, key, 'again') if key else None
+    named = L.get(CODE_LIST) if L else None
+    if not isinstance(named, dict):
+        return None
+    there = {}
+    for p, place in code_files(root):
+        try:
+            there[place] = _hash_file(p)
+        except OSError:
+            there[place] = None
+    return {'vouched': len(named),
+            'changed': sorted(pl for pl in named if pl in there and there[pl] != named[pl]),
+            'not_named': sorted(pl for pl in there if pl not in named),
+            'gone': sorted(pl for pl in named if pl not in there)}
+
+
 ###########################################################################################################
 # a repository protected: sealed, opened, looked at (the category protection's commands call these)
 
@@ -3141,6 +3536,8 @@ def status(root, key = None, row = False):
     that are gone, the artifacts whose _cmeta it does not vouch for or vouched for otherwise (the clear files that wait
     there are never read). And how many of the sealed files are Python files (code_sealed): code is not loaded from a
     sealed file."""
+    if row is False:                                    # (`row`: the look of a caller that has one - a command's, or the one of what seals or writes back)
+        row = _row_at(root)
     sealed, waiting, both, broken, code = 0, [], [], [], 0
     for p, place in plan(root):
         if os.path.isfile(p + SUFFIX):
@@ -3153,9 +3550,10 @@ def status(root, key = None, row = False):
         for f in sorted(files):
             if f.endswith(SUFFIX) and f not in HIDDEN_FILES:
                 sealed += 1
-                code += f.endswith('.py' + SUFFIX)
                 p = os.path.join(r, f)[:-len(SUFFIX)]
                 place = os.path.relpath(p, root).replace(os.sep, '/')
+                # (the sealed code of a category of a sealed-only repository is run, from memory: vouch_code)
+                code += f.endswith('.py' + SUFFIX) and not (strict(row) and place.split('/', 1)[0] in CODE_FOLDERS)
                 found[place] = p
                 if key:
                     try:
@@ -3167,8 +3565,6 @@ def status(root, key = None, row = False):
     out = {'sealed': sealed, 'waiting': waiting, 'clear_beside_sealed': both, 'not_opening': broken, 'code_sealed': code,
            'meta_sealed': sum(1 for p in metas if os.path.isfile(_meta_sealed(p) + SUFFIX)),
            'meta_waiting': [os.path.relpath(p, root).replace(os.sep, '/') for p in metas if _meta_waiting(p)]}
-    if row is False:                                    # (`row`: the look of a caller that has one - a command's, or the one of what seals or writes back)
-        row = _row_at(root)
     if row is not None and strict(row):
         out['sealed_only'] = True
         if key:

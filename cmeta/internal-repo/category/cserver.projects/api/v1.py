@@ -452,20 +452,32 @@ class Category(InitCategory):
 
     # ------------------------------------------------------------------ data
     @staticmethod
-    def _has_web(path):
-        """True when any api/v*.py of the category defines web_ (the page contract of both hosts)."""
-        api = os.path.join(path, 'api')
-        try:
-            names = sorted(n for n in os.listdir(api) if n.startswith('v') and n.endswith('.py'))
-        except Exception:
-            return False
-        for n in names:
+    def _has_web(path, meta=None):
+        """True when any api/v*.py of the category defines web_ (the page contract of both hosts) - for a category
+        that keeps its code in dated entries (`api_dated: yes`), one of an entry that has begun counts as well."""
+        folders = [path]
+        from cmeta import protected as pr
+        # (an engine core of before the dated entries, in a server not restarted since its upgrade, knows no such word)
+        if getattr(pr, 'code_in_time', lambda _meta: False)(meta):
             try:
-                with open(os.path.join(api, n), encoding='utf-8', errors='ignore') as f:
-                    if 'def web_' in f.read():
-                        return True
+                ck = os.path.join(path, 'ck')
+                folders += [os.path.join(ck, n) for n in sorted(os.listdir(ck))
+                            if pr.RE_DAY.match(n) and pr.RE_DAY.match(n).group(1) <= pr.today()]
             except Exception:
                 pass
+        for folder in folders:
+            api = os.path.join(folder, 'api')
+            try:
+                names = sorted(n for n in os.listdir(api) if n.startswith('v') and n.endswith('.py'))
+            except Exception:
+                continue
+            for n in names:
+                try:
+                    with open(os.path.join(api, n), encoding='utf-8', errors='ignore') as f:
+                        if 'def web_' in f.read():
+                            return True
+                except Exception:
+                    pass
         return False
 
     def _own_alias(self):
@@ -506,7 +518,7 @@ class Category(InitCategory):
                 'card': meta.get('card', True) is not False,     # card: false - a page reached through links only
                 'path': path,
             }
-            (pages if self._has_web(path) else others).append(item)
+            (pages if self._has_web(path, meta) else others).append(item)
         key = lambda i: (i['repo'].lower(), i['page'].lower())
         pages.sort(key=key)
         others.sort(key=key)

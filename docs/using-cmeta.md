@@ -2196,6 +2196,8 @@ For each artifact, cMeta writes a `_cmeta.yaml`. Useful fields:
 | `sharding_slices: [2, 2]` | Category-level: spread artifacts into nested sub-directories by slicing the alias, for categories with very many artifacts (see §12.1). |
 | **Category-only fields** | Only meaningful on category artifacts. |
 | `last_api_version: <n>` | Highest API version the category ships. |
+| `api_versions: [{version: 1}, {version: 2, from: '20270301'}]` | The API version in force by the date of a run (`--as_at`): the newest whose `from` is not later than it; `--api=<n>` wins. |
+| `api_dated: yes` | The category keeps its code in dated entries, `ck/<YYYYMMDD>[-<tag>]/api/v<n>.py`: the date of a run (today without one) says which file of the chosen version runs; `cx category code`, `cx category code_add` (see `protected-repositories.md`, section 8). |
 | `base_category_default_api_versions: {'1': 1}` | Base API version to inherit per category API version. |
 | `min_cmeta_version: {'1': '0.30.0'}` | Minimum cMeta version per API version. |
 | `skip_base_category_commands: true` | Category doesn't inherit base CRUD. |
