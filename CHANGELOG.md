@@ -2,6 +2,12 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.51.1
+- **The knowledge browser shows what a sealed artifact declares.** In a protected repository the `_desc` of an artifact is
+  sealed. A reader who holds the key found the artifact and saw it in the graph, but its page in `/browse` showed no
+  description, no connections and no uses. They are shown now, opened in memory for that call and kept nowhere; without the
+  key nothing changes. Tests: `tests/internal_repo_tests/test_cserver_browse_protected.py`.
+
 ## 0.51.0
 - **Several people may write about one artifact, and nothing stops.** Dated records (`ck/`) are read variable by
   variable: two people who wrote different ones are put together. Where both wrote about the same one and neither had
