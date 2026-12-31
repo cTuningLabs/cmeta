@@ -151,6 +151,9 @@
 .cbr-asat-row input[type=range] { flex: 1 1 180px; max-width: 420px; min-width: 120px; accent-color: var(--cbr-accent); }
 .cbr-asat-row input[type=date] { font-size: 13px; padding: 3px 6px; border: 1px solid var(--cbr-line); border-radius: 6px;
   background: var(--cbr-surface); color: var(--cbr-fg); }
+/* the calendar icon of a date goes with the theme of the page, not with that of the system */
+#cbr input[type=date] { color-scheme: light; }
+#cbr.dark input[type=date] { color-scheme: dark; }
 #cbr-asat-play { white-space: nowrap; min-width: 52px; text-align: left; }
 .cbr-asat-row.on .cbr-asat-label, .cbr-asat-row.on #cbr-asat-note { color: var(--cbr-accent); font-weight: 600; }
 .cbr-dated { display: inline-block; margin-left: 6px; font-size: 11px; padding: 0 6px; border-radius: 8px; white-space: nowrap;
@@ -293,6 +296,11 @@
 .cbr-focus b { overflow-wrap: anywhere; }
 .cbr-focus select, .cbr-d-graph select { font-size: 12.5px; padding: 1px 4px; border: 1px solid var(--cbr-line); border-radius: 6px;
   background: var(--cbr-card); color: var(--cbr-fg); }
+.cbr-waiting { margin: 0 0 8px; }
+.cbr-waiting-line { font: inherit; font-size: 14px; color: #7a4b00; background: #fff4dc; border: 1px solid #e2c88a; border-radius: 6px;
+  padding: 5px 12px; cursor: pointer; }
+#cbr.dark .cbr-waiting-line { color: #ffd98a; background: #2b2412; border-color: #5c4d26; }
+.cbr-waiting-list { margin-top: 8px; max-height: 60vh; overflow: auto; }
 .cbr-notices { font-size: 13px; color: var(--cbr-fg); margin: 0 0 6px; }
 .cbr-notices div { padding: 4px 10px; margin-bottom: 4px; border-left: 3px solid var(--cbr-accent); background: var(--cbr-code);
   border-radius: 0 6px 6px 0; }
@@ -315,7 +323,7 @@
 #cbr.full > .cbr-view { flex: 1 1 auto; min-height: 0; overflow: auto; }
 #cbr .cbr-in-full { display: none; } #cbr.full:not(.present) .cbr-in-full { display: inline; }
 /* the slides: the view and its words, nothing else */
-#cbr.present .cbr-bar, #cbr.present .cbr-gbar, #cbr.present .cbr-status, #cbr.present .cbr-notices, #cbr.present #cbr-g-full { display: none; }
+#cbr.present .cbr-bar, #cbr.present .cbr-gbar, #cbr.present .cbr-status, #cbr.present .cbr-notices, #cbr.present .cbr-waiting, #cbr.present #cbr-g-full { display: none; }
 .cbr-present { flex: none; display: flex; align-items: center; gap: 12px 24px; padding: 12px 4px 4px; max-height: 42vh; }
 .cbr-p-words { flex: 1 1 auto; min-width: 0; overflow: auto; max-height: 38vh; }
 .cbr-p-words h2 { margin: 0; font-size: 24px; } .cbr-p-words p { margin: 4px 0 0; font-size: 16px; line-height: 1.45; white-space: pre-line; max-width: 90ch; }

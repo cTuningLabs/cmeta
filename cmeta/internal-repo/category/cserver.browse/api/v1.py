@@ -287,6 +287,9 @@ DATED_FOLDER = 'ck'
 DAY_RE = re.compile(r'^(\d{4})(\d{2})(\d{2})(?:[-.].+)?$')
 AS_AT_STOPS = 240                # the days the page's slider is sent at most (beyond: spread evenly, both ends kept)
 DAYS_WAIT = 1.5                  # seconds a page's search without a day waits for the first index to say the days
+WAITING_MAX = 200                # the values that wait for a word one list shows
+READ_MOST = 3.0                  # seconds one request reads records for that list
+LOOK_WAIT = 1.0                  # seconds a request waits for the first look over the dated records (_look_start)
 DATED_ENTRIES_MAX = 400          # the entries the detail of one artifact lists (the newest)
 DATED_FILES_MAX = 50             # ... and the file names of each
 
@@ -436,6 +439,8 @@ _desc_words_cache = {}           # uid -> (skip signature, the _desc text it was
 # (desc_of: the _desc file of every artifact as of the last build; `all` asks the next build to look at every one:
 # a reload, the routine refresh), and the build then goes on with every file in the background (2026-11-04).
 _conn_lock = threading.Lock()
+_look_lock = threading.Lock()
+_look = {'key': None, 'thread': None, 'done': False}    # the first look for values that need a decision (_look_start), per workspace
 _conn = {'stamp': None, 'want': 0, 'ready': False, 'building': False, 'thread': None, 'done': 0, 'total': 0,
          'ms': 0, 'built': '', 'error': '', 'out': {}, 'uses': {}, 'inn': {}, 'adj': {}, 'links': 0, 'uses_n': 0,
          'text': {}, 'reread': 0, 'desc_of': {}, 'all': False, 'trusted': 0, 'days': {}}
@@ -1659,11 +1664,12 @@ def _scoped(repos):
     return bool(getattr(repos, 'hidden_repos', ())) if scoped is None else bool(scoped)
 
 
-def _protected_refused(alias, uid=None):
+def _protected_refused(alias, uid=None, sealed=False):
     """Why this page writes nothing into a repository: it is protected (cmeta/protected.py). The page writes plain
     files - a file saved there would lie in clear beside the sealed one, and readers would go on getting the sealed
     text. Whatever the grant and whether or not the call holds the key; '' for any other repository. A UID decides
-    when there is one, else the alias."""
+    when there is one, else the alias. sealed: asked for what the engine itself writes there, sealed (a word about a
+    value) - then a call that holds the key is not refused."""
     try:
         from cmeta import protected as _pr
     except ImportError:
@@ -1673,17 +1679,19 @@ def _protected_refused(alias, uid=None):
         # (the UID that the folder's file names, or the one that the home registered the folder with - the one an
         # index record carries: a line "artifact:" that somebody changed does not make the page write there)
         if (u in (r['uid'], r.get('registered'))) if u else (bool(a) and str(r.get('alias') or '').lower() == a):
+            if sealed:
+                return '' if _pr.key_of(r) else 'a protected repository, and it is locked here: unlock it first'
             return 'a protected repository: this page writes plain files, and nothing in clear goes there - change it ' \
                    'on a machine that holds its key'
     return ''
 
 
-def _write_scope_refused(repos, alias, uid=None):
+def _write_scope_refused(repos, alias, uid=None, sealed=False):
     """Why the engine's scope of the request does not let it write into a repository (write_repos, a repository
     hidden from it), or '' - the page's own grant (browse_edit) is asked beside it. An engine from before the write
     scope: ''. A protected repository is refused first (_protected_refused): every action of the page that writes -
     save, a new file or folder, delete, a new artifact, move, rename, put back - asks here."""
-    why = _protected_refused(alias, uid)
+    why = _protected_refused(alias, uid, sealed)
     if why:
         return why
     refused = getattr(repos, 'write_refused', None)
@@ -2571,6 +2579,115 @@ class Category(InitCategory):
             out['in_force'] = sorted(in_force.items())
         return out
 
+    # ------------------------------------------------------------ values that wait for a person's word
+    def _waiting_of(self, it, misc, cfg, files_on=None):
+        """The values of one artifact that wait for a word (two people wrote about one variable, and neither had seen
+        the other's value): [{uid, cat, alias, record, may, used, others}] - for a viewer who sees its files here or
+        may write to it; [] for everybody else, and on an engine that does not know them."""
+        if not it.get('path') or SECRET_DIR_RE.search(it['cat']):
+            return []
+        base = os.path.join(it['path'], DATED_FOLDER)
+        if not os.path.isdir(base) or not _stays(it.get('wall'), base):
+            return []
+        may = self._edit_refused(it, misc, cfg, word=True) == ''
+        if not may and not (self._files_on(misc, cfg) if files_on is None else files_on):
+            return []
+        try:
+            from cmeta import protected as _pr
+            rows = _pr.open_of(it['path']) if _pr.may_wait(it['path']) else []
+        except (ImportError, AttributeError):
+            return []
+        except Exception:                              # locked for this viewer, or a file that does not parse: the others go on
+            return []
+        return [dict({'uid': it['uid'], 'cat': it['cat'], 'alias': it['alias'], 'may': may, 'record': r['record']},
+                     used=r['used'], others=r['others']) for r in rows]
+
+    def _look_start(self):
+        """The first look of this process over the dated records of every artifact (a minute on a large home whose files
+        were not read lately): in the background, its result kept in the cache artifact of this page. -> the thread,
+        or None once it is done."""
+        key = getattr(self.cm.repos, 'index_path', '')
+        with _look_lock:
+            if _look['key'] != key:                    # another workspace in this process
+                _look.update(key=key, thread=None, done=False)
+            if _look['done']:
+                return None
+            th = _look['thread']
+            if th is None:
+                from cmeta import protected as _pr
+                if not hasattr(_pr, 'look_over'):      # an engine core from before: nothing to look for
+                    _look['done'] = True
+                    return None
+                paths = [it['path'] for it in self._catalog()['items'] if it.get('path') and not SECRET_DIR_RE.search(it['cat'])]
+                kept = os.path.join(self._cache_dir(), 'decisions_index.json') if self._cache_dir() else None
+
+                def look():
+                    try:
+                        _pr.look_over(paths, kept)
+                    finally:
+                        if _look['key'] == key:
+                            _look['done'] = True
+                th = _look['thread'] = threading.Thread(target=look, daemon=True)
+                th.start()
+        return th
+
+    def _waiting(self, misc, cfg):
+        """The same over every artifact this viewer sees; the ones where they wrote one of the values first. ready:
+        False while the first look runs in the background, or where the sealed files that this viewer opens take longer
+        than one request should: what was read is remembered, and the page asks again."""
+        th = self._look_start()
+        if th is not None:
+            th.join(LOOK_WAIT)
+            if not _look['done']:
+                return {'ready': False, 'waiting': [], 'total': 0, 'mine': 0}
+        files_on, me = self._files_on(misc, cfg), self._person(misc).rpartition(',')[2]
+        rows, until = [], time.monotonic() + READ_MOST
+        for it in self._visible(cfg):
+            rows += self._waiting_of(it, misc, cfg, files_on)
+            if time.monotonic() > until:
+                if len(rows) >= WAITING_MAX:           # more than a list shows: these first
+                    break
+                return {'ready': False, 'waiting': [], 'total': 0, 'mine': 0}
+        for r in rows:
+            r['mine'] = bool(me) and any(str(x.get('by') or '').rpartition(',')[2] == me for x in [r['used']] + r['others'])
+        rows.sort(key=lambda r: (not r['mine'], r['cat'], r['alias'], r['record']))
+        return {'ready': True, 'waiting': rows[:WAITING_MAX], 'total': len(rows), 'mine': sum(r['mine'] for r in rows)}
+
+    def _person(self, misc):
+        """Who this viewer is, as <alias>,<UID> of a person: said by a host that signs its readers in (misc.person); a
+        browser on the server's own machine is the person of this cMeta home (config default, `person`). Never a name
+        that came with the request."""
+        if (misc or {}).get('person'):
+            return str(misc['person'])
+        if not self._client_local(misc) or (misc or {}).get('hosted') or (misc or {}).get('ctuning_server'):
+            return ''
+        r = self.cm.access({'category': 'config,%s' % self.cm.cfg['category_config_uid'], 'command': 'read',
+                            'arg1': self.cm.cfg['default_config_name'], 'con': False})
+        return str((r.get('config_cmeta') or {}).get('person') or '').strip() if r['return'] == 0 else ''
+
+    def _word(self, uid, rid, say, reason, misc, cfg):
+        """A person's word about one value (say: right, wrong or undecided), written by the engine's ck_mark as a new
+        dated entry - for a viewer who may write to the artifact, from a page of this server -> {'said', 'entry',
+        'waiting': what still waits there}, {'why', 'waiting'} where the engine wrote nothing (somebody else was faster:
+        the page shows what stands there now), or {'error'}."""
+        t = self._target(uid, DATED_FOLDER, misc, cfg, folder=True, word=True)
+        if 'error' in t:
+            return t
+        say = str(say or '').strip().lower()
+        if say not in ('right', 'wrong', 'undecided') or not re.match(r'^[0-9a-f]{16}\Z', str(rid or '')):
+            return {'error': 'which value, and is it right or wrong?'}
+        it = t['it']
+        words = {'category': '%s,%s' % (it['cat'], it['cat_uid']), 'command': 'ck_mark', 'arg1': it['uid'], 'id': str(rid), say: True,
+                 'by': self._person(misc) or '-', 'con': False, 'quiet': True}
+        if str(reason or '').strip():
+            words['reason'] = ' '.join(str(reason).split())[:300]
+        r = self.cm.access(words)
+        if r.get('return', 1) > 0:
+            why = str(r.get('error') or 'the word about %s::%s did not go through' % (it['cat'], it['alias']))
+            return {'said': '', 'why': why.replace('marking a dated entry: ', '', 1), 'waiting': self._waiting_of(it, misc, cfg)}
+        print('cMeta info: cserver.browse: %s said %s about a value of %s::%s' % (self._who(misc), say, it['cat'], it['alias']))
+        return {'said': say, 'entry': r['entry'], 'waiting': self._waiting_of(it, misc, cfg)}
+
     # ------------------------------------------------------------ actions
     def _category_sort(self, items, cats):
         """The order the categories asked for declare (2026-11-03): the server's browse_category_sort, else the
@@ -3103,6 +3220,10 @@ class Category(InitCategory):
         dated = self._dated_of(it, as_at, out['files'])
         if dated:
             out['dated'] = dated
+            # the values of it that wait for a person's word: a question of today, not of the day it is read as at
+            waiting = [] if as_at else self._waiting_of(it, misc, self._cserver_config(), out['files'])
+            if waiting:
+                out['waiting'] = waiting
         # as at a day: the day, the day from which this artifact is known, and - its lists say what is declared
         # today - a mark on what they name that was not yet known then
         if as_at:
@@ -3826,8 +3947,9 @@ class Category(InitCategory):
             return _patterns(grant)
         return self._client_local(misc)
 
-    def _edit_refused(self, it, misc, cfg):
-        """'' when this viewer may save files of this artifact, else why not."""
+    def _edit_refused(self, it, misc, cfg, word=False):
+        """'' when this viewer may save files of this artifact, else why not. word: may say which value of it is right -
+        the same people, and in a protected repository those who hold its key."""
         on = self._edit_on(misc, cfg)
         if on is False:
             return ('editing is off here: it is for a browser on the server\'s own machine, or a reader the host '
@@ -3835,7 +3957,7 @@ class Category(InitCategory):
         if on is not True and not (_matches_any(it['repo'], on) or _matches_any(it['repo_uid'], on)):
             return 'you may not write to the repository %s' % (it['repo'] or '(registry)')
         if it['repo'] or it['repo_uid']:
-            why = _write_scope_refused(self.cm.repos, it['repo'], it['repo_uid'])
+            why = _write_scope_refused(self.cm.repos, it['repo'], it['repo_uid'], word)
             if why:
                 return 'you may not write to the repository %s (%s)' % (it['repo'] or it['repo_uid'], why)
         if SECRET_DIR_RE.search(it['cat']):
@@ -3857,7 +3979,7 @@ class Category(InitCategory):
         if 'stamp' in out:
             out['editable'] = may
 
-    def _target(self, uid, rel, misc, cfg, folder=False):
+    def _target(self, uid, rel, misc, cfg, folder=False, word=False):
         """What save, mkdir and delete share: the request came from a page of this server, the artifact is shown
         here, the viewer may write to it, and rel is a path inside its folder that the page would show (no key-like
         file, no secret or dot folder). {'it', 'root', 'full', 'parts', 'rel'}, or {'error': why}."""
@@ -3866,7 +3988,7 @@ class Category(InitCategory):
         it = self._item(uid)
         if it is None:
             return {'error': 'artifact %s is not in the index of this server' % uid}
-        why = self._edit_refused(it, misc, cfg)
+        why = self._edit_refused(it, misc, cfg, word)
         if why:
             return {'error': why}
         rel = str(rel or '').replace('\\', '/').strip().strip('/')
@@ -4861,6 +4983,10 @@ class Category(InitCategory):
                     out = self._slides(query.get('cref'), misc)
                 elif na == 'tags':                 # the tags of an artifact set (2026-11-10: the panel and the artifact page)
                     out = self._set_tags(query.get('uid'), query.get('tags'), misc, self._cserver_config())
+                elif na == 'waiting':              # the values that wait for a person's word, over what this viewer sees
+                    out = self._waiting(misc, self._cserver_config())
+                elif na == 'word':                 # ... and the word: right, wrong, undecided
+                    out = self._word(query.get('uid'), query.get('id'), query.get('say'), query.get('reason'), misc, self._cserver_config())
                 elif na == 'favourite':            # a category starred or not (2026-11-12): the Favourites picker
                     out = self._favourite(query.get('cat'), _flag(query.get('on'), True), misc, self._cserver_config())
                 elif na == 'hot_tags':             # the hot tags written (2026-11-12): the row above the Tags
@@ -4994,6 +5120,7 @@ class Category(InitCategory):
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/hl.js') +      # the file viewer's colouring
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/picker.js') +  # the picker of the lists
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/move.js') +    # the dialog of Move to
+                '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/words.js') +   # right / wrong: the values that wait
                 '<script src="%s" defer></script>\n' % _asset(path_to_files, url_files, 'js/browse.js')
             )
             return {'return': 0, 'html_meta': {'html': body, 'page_title': title,

@@ -678,6 +678,48 @@
     (list || []).forEach(function (t) { box.appendChild(h('div', {}, t)); });
   }
 
+  /* ------------------------------------------------------------------ values that need a decision */
+  // Two people wrote about one variable, and neither had seen the other's value: the line above the views says how
+  // many wait, a click opens them with their two buttons (words.js). Asked quietly once the page is there.
+  var waitingOpen = false, waitingAsked = 0;
+  function wordsBox(rows, done) {
+    return window.cmetaWords({api: function (a, p) { return call(a, p, 'writing the word'); }, rows: rows,
+                              link: function (r) { return crefUrl(r.cat, r.alias, r.uid); }, done: done});
+  }
+  function loadWaiting() {
+    if (!window.cmetaWords || !$('cbr-waiting')) return;
+    call('waiting', {}, null).then(function (w) {
+      // the first look of a server runs in its background: asked again, ever more seldom, for a few minutes
+      if (w.ready === false) { if (++waitingAsked < 25) setTimeout(loadWaiting, 2000 + 1000 * waitingAsked); return; }
+      drawWaiting(w);
+    }, function () { $('cbr-waiting').hidden = true; });
+  }
+  function waitingText(w) {
+    return num(w.total) + (w.total === 1 ? ' value needs' : ' values need') + ' a decision' +
+      (w.mine ? (w.total === 1 ? ' - it is about a value of yours' : ' - ' + num(w.mine) + (w.mine === 1 ? ' is' : ' are') + ' about a value of yours') : '');
+  }
+  function drawWaiting(w) {
+    var box = $('cbr-waiting');
+    box.textContent = '';
+    box.hidden = !w.total;
+    if (!w.total) { waitingOpen = false; return; }
+    var line = h('button', {type: 'button', class: 'cbr-waiting-line', 'aria-expanded': String(waitingOpen),
+                            title: 'Two people wrote about the same thing. Both are kept and the later one is used - say which one is right'}, waitingText(w));
+    var list = h('div', {class: 'cbr-waiting-list'});
+    list.hidden = !waitingOpen;
+    // (an answered question stays with its Undo until the list is opened again; the count follows at once)
+    list.appendChild(wordsBox(w.waiting, function () {
+      call('waiting', {}, null).then(function (n) { line.textContent = n.total ? waitingText(n) : 'No value needs a decision any more'; }, function () {});
+    }));
+    line.addEventListener('click', function () {
+      waitingOpen = !waitingOpen;
+      if (waitingOpen) loadWaiting(); else list.hidden = true;
+      line.setAttribute('aria-expanded', String(waitingOpen));
+    });
+    box.appendChild(line);
+    box.appendChild(list);
+  }
+
   /* ------------------------------------------------------------------ as at a day */
   // The date control under the search bar: the day the three views are read as of. An answer says the days of the
   // dated records of the artifacts in view (ascending): the slider stops at each of them, and one step further is
@@ -1551,6 +1593,9 @@
       }
       if (d.as_at && d.known_from && d.known_from > d.as_at) {
         box.appendChild(h('p', {class: 'cbr-d-asat'}, 'Not yet known on ' + d.as_at + ': it is known from ' + d.known_from + '.'));
+      }
+      if (d.waiting && d.waiting.length && window.cmetaWords) {
+        box.appendChild(wordsBox(d.waiting.map(function (r) { return {uid: r.uid, record: r.record, may: r.may, used: r.used, others: r.others}; }), loadWaiting));
       }
       if (d.dated) box.appendChild(datedBox(d));
       // the texts (2026-11-10): README.md, _info.md, the file the view names - as the artifact page renders them;
@@ -2678,6 +2723,7 @@
     buildFavourites();
     var wantUid = st.uid, wantFile = st.file;
     call('options', {}, 'loading the index').then(function (o) {
+      loadWaiting();
       options = o;
       subtitle(o);
       buildPicker('repos');

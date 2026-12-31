@@ -714,6 +714,8 @@ class Category(InitCategory):
 
         # two columns: the texts on the left (then, folded, the technical details), the facts on the right (stacked
         # on a narrow screen)
+        if a.get('waiting'):
+            H.append('<div id="cxr-waiting" class="cxr-waiting" hidden></div>')
         H.append('<div class="cxr-cols"><div class="cxr-mainc"><div class="cxr-texts">')
         if page_html:
             H.append('<article class="cxr-text">%s</article>' % page_html)
@@ -860,6 +862,8 @@ class Category(InitCategory):
                   # the new address is made of
                   'rename': bool(a.get('edit')) and tech, 'delete': bool(a.get('edit')) and tech,
                   'cat': cat, 'alias': alias, 'repo': row.get('repo') or '',
+                  # the values of it that wait for a person's word (two people, one variable)
+                  'waiting': a.get('waiting') or [],
                   'new': {'cat': cat, 'repo': row.get('repo') or '', 'tags': list(row.get('tags') or [])}}
         return self._page(dark, title, '\n'.join(H), config=config, extra_head=page_head)
 
@@ -884,7 +888,7 @@ class Category(InitCategory):
         hosted = bool(getattr(self, '_hosted', False))
         html_body = '<div id="cxr" class="cxr%s"%s>%s%s</div>%s%s' % (
             ' cxr-dark' if dark else '', ' data-hosted="1"' if hosted else '', THEME_JS, body,
-            '<script>var CXR_CONFIG = %s;</script><script>%s</script><script>%s</script><script>%s</script>' % (_js(dict(config or {}, hosted=hosted)), HL_JS, PICKER_JS, MOVE_JS), JS)
+            '<script>var CXR_CONFIG = %s;</script><script>%s</script><script>%s</script><script>%s</script><script>%s</script>' % (_js(dict(config or {}, hosted=hosted)), HL_JS, PICKER_JS, MOVE_JS, WORDS_JS), JS)
         return {'return': 0, 'html_meta': {'html': html_body, 'page_title': title,
                                             'page_extra_style': '<meta name="viewport" content="width=device-width, initial-scale=1">\n<style>%s</style>\n%s' % (css, extra_head or '')}}
 
@@ -912,6 +916,13 @@ try:
         MOVE_JS = _f.read()
 except OSError:
     MOVE_JS = ''
+
+# The values that wait for a person's word (right / wrong), shared with cserver.browse the same way: its files/js/words.js
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'cserver.browse', 'files', 'js', 'words.js'), encoding='utf-8') as _f:
+        WORDS_JS = _f.read()
+except OSError:
+    WORDS_JS = ''
 
 CSS = """
 .cxr{--fg:#14161a;--muted:#6b7280;--accent:#2a78d6;--line:#e5e7eb;--soft:#f6f7f9;color:var(--fg);max-width:1180px;margin:0 auto;padding:12px 16px 48px;font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -1180,6 +1191,10 @@ JS = """<script>
     var bt=h('button','cxr-btn',w[1]);bt.type='button';bt.title=w[2]+(C.focus?' - at '+C.focus:'');bt.addEventListener('click',function(){msg.className='msg';msg.textContent='opening...';
       api('open',{uid:C.uid,what:w[0],rel:C.focus||''}).then(function(){msg.textContent=w[1]+' opened on this machine';}).catch(function(e){msg.className='msg bad';msg.textContent=e.message;});});
     ob.appendChild(bt);});ob.appendChild(msg);}
+  // the values that wait for a person's word: at the top of the page, with the two buttons
+  var wtb=document.getElementById('cxr-waiting');
+  if(wtb&&C.waiting&&C.waiting.length&&window.cmetaWords){wtb.hidden=false;
+    wtb.appendChild(cmetaWords({api:api,rows:C.waiting.map(function(r){return {uid:r.uid,record:r.record,may:r.may,used:r.used,others:r.others};})}));}
   // "Move to" (2026-11-11): the dialog of cserver.browse's move.js; after the move (and its Undo) the repository the
   // page names, at the top and in the facts, is the new one - no reload, so that the Undo stays at hand
   var mvb=document.getElementById('cxr-move');
