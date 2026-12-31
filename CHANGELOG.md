@@ -158,6 +158,9 @@ All notable changes to cMeta are documented here, newest first.
   often had no machine) and leaves out `tests/core_tests/test_protected_*`: they need libsodium, and took that run from
   about 35 minutes to about 2.5 hours where it is there. `test-protection.yml` runs those on Linux and Windows with
   PyNaCl (the extra `secure`, Python 3.14), on request.
+  `test-core.yml` starts by itself for a pull request to `main`, with the test files shared out over four machines for
+  each system and Python (`tests/share_out.py`): about a quarter of the time. Before a push the same tests run on the
+  maintainers' machines as on a fresh one: a new container, or a new Python with an empty user folder.
 - **`cx --version` says in one short line that the latest version could not be asked for.** Without a connection, or
   when the site does not answer, the whole error of the network library was printed. Now: `cMeta warning: the latest
   version of cMeta could not be asked for - use -v to see more info`; the reason is printed with `-v` (or

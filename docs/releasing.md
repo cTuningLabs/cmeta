@@ -28,17 +28,23 @@ Below, `X.Y.Z` is the new version, `YYYY-MM-DD` / `YYYYMMDD` the release date.
 ```bash
 git switch dev && git pull --ff-only
 python -m pytest tests                                         # all pass: on Windows, macOS and Linux
-gh workflow run test-core.yml --repo cTuningLabs/cmeta --ref dev
-gh run list --repo cTuningLabs/cmeta --workflow test-core.yml --limit 1   # then: gh run watch <id> --repo cTuningLabs/cmeta
 ```
 
 **The maintainers' own machines decide.** The whole suite, the tests of protected repositories included, passes at
 the commit to be released on Windows, macOS and Linux, with the oldest and a current Python on each. Those tests need
 PyNaCl (`pip install "cmeta[secure]"`) and take most of the time.
 
-**GitHub is a second look on fresh machines**, on request only. `test-core.yml` covers Linux and Windows with Python
-3.9 and 3.15, without the tests of protected repositories. `test-protection.yml` can run those there too (Python 3.14;
-it takes hours). A failure there is read and explained before the release; a job that got no machine is not one.
+**The core tests also pass as on a fresh machine**, before the push: a machine with nothing of its user finds what the
+maintainers' machines hide, such as a test that needs a library or a git name that is always there. That is a fresh
+container on Linux; a new Python, an empty user folder and a temporary folder below it on Windows and macOS. cMeta is
+installed there with `pip install .[all]`, without `secure`. What GitHub finds and this run did not becomes a condition
+of this run.
+
+**GitHub is a small last look.** `test-core.yml` starts by itself for a pull request to `main` (step 4) and covers Linux
+and Windows with Python 3.9 and 3.15, each shared out over four machines, without the tests of protected repositories.
+By hand on another branch: `gh workflow run test-core.yml --repo cTuningLabs/cmeta --ref <branch>`. `test-protection.yml`
+can run the protected ones there too, on request (Python 3.14; it takes hours). A failure there is read and explained
+before the release; a job that got no machine is not one.
 
 The release tests of step 3 are skipped here: they need the bumped version.
 
@@ -101,7 +107,11 @@ git commit -s -m "cMeta vX.Y.Z"           # sign-off: a DCO check runs on every 
 git push origin dev
 gh pr create --repo cTuningLabs/cmeta --base main --head dev \
   --title "YYYYMMDD - cMeta vX.Y.Z: <what is new, in a few words>" --body "<summary; see CHANGELOG.md>"
+gh run list --repo cTuningLabs/cmeta --workflow test-core.yml --limit 1   # then: gh run watch <id> --repo cTuningLabs/cmeta
 ```
+
+GitHub's tests start with the pull request, and again with every push to `dev` while it is open. All pass before the
+merge.
 
 The maintainer merges it with a **merge commit**, not a squash, so that `dev` only needs a
 fast-forward afterwards.
