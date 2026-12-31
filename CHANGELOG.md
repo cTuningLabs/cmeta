@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.50.0.1)
+## 0.51.0
 - **Several people may write about one artifact, and nothing stops.** Dated records (`ck/`) are read variable by
   variable: two people who wrote different ones are put together. Where both wrote about the same one and neither had
   seen the other's value, both are kept, the later one is used, and every command that computes with it says so (a

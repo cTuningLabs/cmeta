@@ -177,12 +177,36 @@ DATED RECORDS (ck): `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml` inside ANY artifac
 them, records() reads them as of a date (the newest record of each name not later than it). THE DATE OF A RUN:
 `as_at` of a request holds for that call and every call it makes (nested calls that name no date get it); as_at()
 and today() answer it; a category whose `_cmeta` lists `api_versions: [{version: 1}, {version: 2, from: 20270301}]`
-runs the version that was in force on that date.
+runs the version that was in force on that date. `known_at` of a request - how much of what was written counts - is
+carried the same way (run_known()): a nested read that names none takes it.
+
+THE CODE OF A CATEGORY IN DATED ENTRIES: a category whose `_cmeta` says `api_dated: yes` keeps its code as it keeps
+dated records - `ck/<YYYYMMDD>[-tag]/api/v<N>.py`, with the helper modules of that code beside it. The version is
+chosen as for every category; the date of the run (today without one) then says which FILE of it runs: the newest
+entry not later than the date; before the first entry the folder `api`; where there is none, an error - later code is
+never run in the place of what was not there (code_at; the engine's core asks it, utils.sys.load_module loads each
+entry as a package of its own).
+
+THE CODE OF A SEALED-ONLY REPOSITORY: a category definition is a clear file that no line of the sealed list names, so
+such a repository defines no category that counts - until a holder of the key gives their word for its code as it lies
+there (vouch_code, `cx protection vouch`): the list then names every file under `category/` with the hash of its
+bytes, and a category counts, for a call that holds the key, as the list names it (code_reader, VouchedCode). It says
+who may CHANGE the code; the code stays readable - or is SEALED with it (`vouch --sealed`): each Python file is then a
+sealed file like any other, bound to its place, and what the call imports is made from the bytes opened in memory
+(VouchedCode.read, utils.sys._read_code) - no clear and no compiled copy is written to a disk.
 
 Standard library only (libsodium as the category protection reaches it).
 
 Licensed under the Apache License, Version 2.0.
 See the cMeta COPYRIGHT and LICENSE files in the project root for details.
+
+Classes
+-------
+
+.. autoclass:: cmeta.protected.VouchedCode
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
 Functions
 ---------
@@ -199,11 +223,43 @@ Functions
 
 .. autofunction:: cmeta.protected.check_pin
 
+.. autofunction:: cmeta.protected.ck_day
+
+.. autofunction:: cmeta.protected.ck_file
+
+.. autofunction:: cmeta.protected.ck_folder
+
+.. autofunction:: cmeta.protected.ck_forget
+
+.. autofunction:: cmeta.protected.ck_memory
+
+.. autofunction:: cmeta.protected.ck_say
+
+.. autofunction:: cmeta.protected.ck_word
+
+.. autofunction:: cmeta.protected.ck_write
+
 .. autofunction:: cmeta.protected.clear_meta
 
 .. autofunction:: cmeta.protected.clear_meta_on_disk
 
+.. autofunction:: cmeta.protected.code_at
+
+.. autofunction:: cmeta.protected.code_entries
+
+.. autofunction:: cmeta.protected.code_files
+
+.. autofunction:: cmeta.protected.code_in_time
+
+.. autofunction:: cmeta.protected.code_reader
+
+.. autofunction:: cmeta.protected.code_vouched
+
+.. autofunction:: cmeta.protected.date_handed
+
 .. autofunction:: cmeta.protected.delete_turn
+
+.. autofunction:: cmeta.protected.digits_of
 
 .. autofunction:: cmeta.protected.does_not_open_at
 
@@ -211,7 +267,11 @@ Functions
 
 .. autofunction:: cmeta.protected.entries
 
+.. autofunction:: cmeta.protected.entry_of
+
 .. autofunction:: cmeta.protected.exists
+
+.. autofunction:: cmeta.protected.find_record
 
 .. autofunction:: cmeta.protected.fingerprint
 
@@ -247,6 +307,10 @@ Functions
 
 .. autofunction:: cmeta.protected.how_known
 
+.. autofunction:: cmeta.protected.in_code_folder
+
+.. autofunction:: cmeta.protected.in_outermost
+
 .. autofunction:: cmeta.protected.index_not_clear
 
 .. autofunction:: cmeta.protected.index_run_noted
@@ -263,11 +327,15 @@ Functions
 
 .. autofunction:: cmeta.protected.keep_machine_note
 
+.. autofunction:: cmeta.protected.keep_new_key
+
 .. autofunction:: cmeta.protected.keep_protected
 
 .. autofunction:: cmeta.protected.kept_at
 
 .. autofunction:: cmeta.protected.kept_in_line
+
+.. autofunction:: cmeta.protected.key_file_mark
 
 .. autofunction:: cmeta.protected.key_file_readers
 
@@ -275,7 +343,13 @@ Functions
 
 .. autofunction:: cmeta.protected.key_of
 
+.. autofunction:: cmeta.protected.key_of_before_said
+
+.. autofunction:: cmeta.protected.key_said
+
 .. autofunction:: cmeta.protected.keys
+
+.. autofunction:: cmeta.protected.keys_as_text
 
 .. autofunction:: cmeta.protected.keys_handed
 
@@ -305,6 +379,8 @@ Functions
 
 .. autofunction:: cmeta.protected.locked_uids
 
+.. autofunction:: cmeta.protected.look_over
+
 .. autofunction:: cmeta.protected.machine_asked
 
 .. autofunction:: cmeta.protected.machine_keys
@@ -313,11 +389,21 @@ Functions
 
 .. autofunction:: cmeta.protected.machine_note
 
+.. autofunction:: cmeta.protected.mark_changes
+
 .. autofunction:: cmeta.protected.mark_kept
+
+.. autofunction:: cmeta.protected.may_run
+
+.. autofunction:: cmeta.protected.may_wait
 
 .. autofunction:: cmeta.protected.memory_fault
 
 .. autofunction:: cmeta.protected.memory_now
+
+.. autofunction:: cmeta.protected.moment
+
+.. autofunction:: cmeta.protected.moments
 
 .. autofunction:: cmeta.protected.move_refused
 
@@ -353,13 +439,19 @@ Functions
 
 .. autofunction:: cmeta.protected.older_said
 
+.. autofunction:: cmeta.protected.one_pass
+
 .. autofunction:: cmeta.protected.open
 
 .. autofunction:: cmeta.protected.open_key_file_with_team
 
+.. autofunction:: cmeta.protected.open_of
+
 .. autofunction:: cmeta.protected.open_roots
 
 .. autofunction:: cmeta.protected.open_uids
+
+.. autofunction:: cmeta.protected.open_values
 
 .. autofunction:: cmeta.protected.opened_by_this_command
 
@@ -387,23 +479,57 @@ Functions
 
 .. autofunction:: cmeta.protected.readers_differ
 
+.. autofunction:: cmeta.protected.record_id
+
 .. autofunction:: cmeta.protected.records
 
 .. autofunction:: cmeta.protected.refresh
 
 .. autofunction:: cmeta.protected.registered_as
 
+.. autofunction:: cmeta.protected.rekey_begin
+
+.. autofunction:: cmeta.protected.rekey_finish
+
+.. autofunction:: cmeta.protected.rekey_flip
+
+.. autofunction:: cmeta.protected.rekey_leftovers
+
+.. autofunction:: cmeta.protected.rekey_plan
+
+.. autofunction:: cmeta.protected.rekey_said
+
+.. autofunction:: cmeta.protected.rekey_stage
+
+.. autofunction:: cmeta.protected.rekey_state
+
+.. autofunction:: cmeta.protected.rekey_swept
+
+.. autofunction:: cmeta.protected.rekey_undo
+
 .. autofunction:: cmeta.protected.remember_opened
 
 .. autofunction:: cmeta.protected.remembering
+
+.. autofunction:: cmeta.protected.resealed_code
 
 .. autofunction:: cmeta.protected.row_of
 
 .. autofunction:: cmeta.protected.rows
 
+.. autofunction:: cmeta.protected.run_day
+
+.. autofunction:: cmeta.protected.run_known
+
+.. autofunction:: cmeta.protected.run_moment
+
+.. autofunction:: cmeta.protected.run_today
+
 .. autofunction:: cmeta.protected.said_of_copy
 
 .. autofunction:: cmeta.protected.say_no_sodium
+
+.. autofunction:: cmeta.protected.say_open
 
 .. autofunction:: cmeta.protected.scandir
 
@@ -417,7 +543,17 @@ Functions
 
 .. autofunction:: cmeta.protected.set_date
 
+.. autofunction:: cmeta.protected.set_handed
+
 .. autofunction:: cmeta.protected.set_keys
+
+.. autofunction:: cmeta.protected.set_known
+
+.. autofunction:: cmeta.protected.set_moment
+
+.. autofunction:: cmeta.protected.set_open
+
+.. autofunction:: cmeta.protected.set_today
 
 .. autofunction:: cmeta.protected.set_typed
 
@@ -428,6 +564,8 @@ Functions
 .. autofunction:: cmeta.protected.sodium_ok
 
 .. autofunction:: cmeta.protected.stat
+
+.. autofunction:: cmeta.protected.state
 
 .. autofunction:: cmeta.protected.status
 
@@ -443,6 +581,8 @@ Functions
 
 .. autofunction:: cmeta.protected.take_new_pin
 
+.. autofunction:: cmeta.protected.timeline
+
 .. autofunction:: cmeta.protected.today
 
 .. autofunction:: cmeta.protected.turn
@@ -457,9 +597,21 @@ Functions
 
 .. autofunction:: cmeta.protected.valid_keys
 
+.. autofunction:: cmeta.protected.version_name
+
+.. autofunction:: cmeta.protected.version_of
+
+.. autofunction:: cmeta.protected.vouch_code
+
+.. autofunction:: cmeta.protected.vouched_code_report
+
+.. autofunction:: cmeta.protected.vouched_meta
+
 .. autofunction:: cmeta.protected.walk
 
 .. autofunction:: cmeta.protected.with_full_meta
+
+.. autofunction:: cmeta.protected.with_time
 
 .. autofunction:: cmeta.protected.write_key_file
 
@@ -479,13 +631,31 @@ Exceptions
 Constants
 ---------
 
+.. autodata:: cmeta.protected.AS_AT
+
 .. autodata:: cmeta.protected.AUTO_ENV
 
 .. autodata:: cmeta.protected.BUSY_PATIENCE
 
 .. autodata:: cmeta.protected.CACHE_LIMIT
 
+.. autodata:: cmeta.protected.CK_MEMORY_AGE
+
+.. autodata:: cmeta.protected.CK_MEMORY_BYTES
+
+.. autodata:: cmeta.protected.CK_MEMORY_ENV
+
+.. autodata:: cmeta.protected.CK_MEMORY_FILES
+
+.. autodata:: cmeta.protected.CK_SAME_SECOND
+
 .. autodata:: cmeta.protected.CLEAR_META
+
+.. autodata:: cmeta.protected.CODE_FOLDER
+
+.. autodata:: cmeta.protected.CODE_IN_TIME
+
+.. autodata:: cmeta.protected.CODE_LIST
 
 .. autodata:: cmeta.protected.DATE_WORD
 
@@ -505,9 +675,13 @@ Constants
 
 .. autodata:: cmeta.protected.KEY_OF_ANOTHER
 
+.. autodata:: cmeta.protected.KEY_SAID
+
 .. autodata:: cmeta.protected.KNOWN_AT
 
 .. autodata:: cmeta.protected.KNOWN_KEY
+
+.. autodata:: cmeta.protected.KNOWN_WORD
 
 .. autodata:: cmeta.protected.LIST_FILE
 
@@ -523,11 +697,17 @@ Constants
 
 .. autodata:: cmeta.protected.LOOKS
 
+.. autodata:: cmeta.protected.MARKS
+
+.. autodata:: cmeta.protected.MARK_WORDS
+
 .. autodata:: cmeta.protected.META_NAMES
 
 .. autodata:: cmeta.protected.META_SEALED
 
 .. autodata:: cmeta.protected.MOVE_NO_LIST
+
+.. autodata:: cmeta.protected.NEW_KEY
 
 .. autodata:: cmeta.protected.NOTE
 
@@ -535,7 +715,11 @@ Constants
 
 .. autodata:: cmeta.protected.NOTE_NO_LIST
 
+.. autodata:: cmeta.protected.NOTHING
+
 .. autodata:: cmeta.protected.NOT_ON_A_COMMAND_LINE
+
+.. autodata:: cmeta.protected.NOW
 
 .. autodata:: cmeta.protected.NUMBERS_LOCK
 
@@ -543,11 +727,27 @@ Constants
 
 .. autodata:: cmeta.protected.REFRESH
 
+.. autodata:: cmeta.protected.REKEY_BEFORE
+
+.. autodata:: cmeta.protected.REKEY_FOLDER
+
+.. autodata:: cmeta.protected.REKEY_FORMAT
+
+.. autodata:: cmeta.protected.REKEY_LOOKS
+
+.. autodata:: cmeta.protected.REKEY_PATIENCE
+
+.. autodata:: cmeta.protected.REKEY_PLAN
+
+.. autodata:: cmeta.protected.SAID
+
 .. autodata:: cmeta.protected.SUFFIX
 
 .. autodata:: cmeta.protected.TWICE
 
 .. autodata:: cmeta.protected.UNREAD_MOMENT
+
+.. autodata:: cmeta.protected.VERSIONS
 
 .. autodata:: cmeta.protected.WORD
 

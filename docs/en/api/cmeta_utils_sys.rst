@@ -14,6 +14,8 @@ Functions
 
 .. autofunction:: cmeta.utils.sys.console_input
 
+.. autofunction:: cmeta.utils.sys.dated_code
+
 .. autofunction:: cmeta.utils.sys.decode_output
 
 .. autofunction:: cmeta.utils.sys.describe_cmeta_install
