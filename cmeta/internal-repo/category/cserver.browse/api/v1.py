@@ -1428,9 +1428,37 @@ def _desc_file(path, wall=None):
     return '', None
 
 
+def _sealed_desc(path):
+    """The _desc of an artifact of a protected repository whose key this call holds, when it lies there as a sealed
+    file: (data, file name, size), opened in memory and kept nowhere. None in every other case - the plain file of any
+    other artifact, no key, an engine from before protected repositories."""
+    try:
+        from cmeta import protected as _pr
+    except ImportError:
+        return None
+    if not _pr.keys() or not _pr.rows():
+        return None
+    row = _pr.row_of(path)
+    if row is None or not _pr.key_of(row):                  # (none in a folder that is not as the home registered it)
+        return None
+    for fn in ('_desc.json', '_desc.yaml'):
+        f = os.path.join(path, fn)
+        if not os.path.lexists(f) and _pr.isfile(f):
+            try:
+                data, size = _pr.load(f), _pr.getsize(f)
+            except Exception as e:
+                return {'_error': '%s: %s' % (type(e).__name__, e)}, fn, 0
+            return (data if isinstance(data, dict) else {'_value': data}), fn, size
+    return None
+
+
 def _read_desc(path, wall=None):
     """The _desc of an artifact folder, cached by mtime: (data, file name, size) or (None, '', 0). A _desc that is a
-    link leaving the artifact's repository is not read: its data says so (_error), as for a file that does not parse."""
+    link leaving the artifact's repository is not read: its data says so (_error), as for a file that does not parse.
+    The sealed _desc of a protected repository is read for a call that holds its key, and not cached."""
+    sealed = _sealed_desc(path)
+    if sealed is not None:
+        return sealed
     f, st = _desc_file(path, wall)
     if not f:
         return None, '', 0

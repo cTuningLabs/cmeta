@@ -71,9 +71,11 @@ rows = web(native_action = 'search', cats = 'demo.gpu').get('rows', [])
 uid = {r['alias']: r['uid'] for r in rows}
 out['found'] = sorted(uid)
 out['around'] = picture(web(native_action = 'graph', focus = uid['pub-a'], depth = '2', categories = '0')) if 'pub-a' in uid else None
-out['incoming'] = {}
+out['incoming'], out['declares'] = {}, {}
 for alias in sorted(uid):
     d = web(native_action = 'artifact', uid = uid[alias])
+    out['declares'][alias] = {'desc': d.get('desc'), 'file': d.get('desc_file'), 'connections': sorted(x['alias'] for x in d.get('connections', [])),
+                              'uses': sorted(x['alias'] for x in d.get('uses', []))}
     out['incoming'][alias] = sorted((x['alias'], bool(x.get('conn')), bool(x.get('mutual'))) for x in d.get('incoming', []))
 print('ANSWER ' + json.dumps(out))
 '''
@@ -195,6 +197,19 @@ def test_with_the_key_the_graph_is_the_plain_one(story):
 def test_with_the_key_the_connected_lists_are_the_plain_ones(story):
     assert story['open']['incoming'] == story['plain']['incoming']
     assert ('deal-1', True, False) in [tuple(x) for x in story['open']['incoming']['pub-a']]
+
+
+def test_with_the_key_an_artifact_says_what_its_sealed_desc_declares(story):
+    plain, opened = story['plain']['declares'], story['open']['declares']
+    assert opened == plain
+    assert opened['deal-1']['file'] == '_desc.yaml' and opened['deal-1']['connections'] == ['deal-2', 'pub-a'] and opened['deal-1']['uses'] == ['pub-b']
+    assert opened['deal-2']['desc'] == {'note': 'a made-up zebrafish'}
+
+
+def test_without_the_key_no_sealed_desc_is_told(story):
+    for mode in ('locked', 'locked_again'):
+        assert sorted(story[mode]['declares']) == ['pub-a', 'pub-b'], mode
+        assert 'zebrafish' not in json.dumps(story[mode]), mode
 
 
 def test_with_the_key_a_word_of_a_sealed_desc_is_found(story):
