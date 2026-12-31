@@ -175,7 +175,23 @@ DATED RECORDS (ck): `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml` inside ANY artifac
 them, records() reads them as of a date (the newest record of each name not later than it). THE DATE OF A RUN:
 `as_at` of a request holds for that call and every call it makes (nested calls that name no date get it); as_at()
 and today() answer it; a category whose `_cmeta` lists `api_versions: [{version: 1}, {version: 2, from: 20270301}]`
-runs the version that was in force on that date.
+runs the version that was in force on that date. `known_at` of a request - how much of what was written counts - is
+carried the same way (run_known()): a nested read that names none takes it.
+
+THE CODE OF A CATEGORY IN DATED ENTRIES: a category whose `_cmeta` says `api_dated: yes` keeps its code as it keeps
+dated records - `ck/<YYYYMMDD>[-tag]/api/v<N>.py`, with the helper modules of that code beside it. The version is
+chosen as for every category; the date of the run (today without one) then says which FILE of it runs: the newest
+entry not later than the date; before the first entry the folder `api`; where there is none, an error - later code is
+never run in the place of what was not there (code_at; the engine's core asks it, utils.sys.load_module loads each
+entry as a package of its own).
+
+THE CODE OF A SEALED-ONLY REPOSITORY: a category definition is a clear file that no line of the sealed list names, so
+such a repository defines no category that counts - until a holder of the key gives their word for its code as it lies
+there (vouch_code, `cx protection vouch`): the list then names every file under `category/` with the hash of its
+bytes, and a category counts, for a call that holds the key, as the list names it (code_reader, VouchedCode). It says
+who may CHANGE the code; the code stays readable - or is SEALED with it (`vouch --sealed`): each Python file is then a
+sealed file like any other, bound to its place, and what the call imports is made from the bytes opened in memory
+(VouchedCode.read, utils.sys._read_code) - no clear and no compiled copy is written to a disk.
 
 Standard library only (libsodium as the category protection reaches it).
 
@@ -193,10 +209,12 @@ import fnmatch
 import functools
 import glob as _glob
 import hashlib
+import hmac
 import importlib.util
 import io
 import json
 import os
+import pathlib
 import re
 import stat as _stat
 import sys
@@ -215,6 +233,7 @@ NOT_ON_A_COMMAND_LINE = ('a key is not a word of a command line - it would stay 
                          '"%s" is the word with which a program hands keys with its call. On a command line a protected repository is read with a '
                          'key of this machine that needs no passphrase (%s=yes)' % (WORD, 'CMETA_PROTECTION_AUTO'))
 DATE_WORD = 'as_at'
+KNOWN_WORD = 'known_at'
 AUTO_ENV = 'CMETA_PROTECTION_AUTO'
 NEVER_SEALED = frozenset(['_cmeta.yaml', '_cmeta.json', '_cmr.yaml', '.gitignore', '.gitattributes'])
 GIT_ATTRIBUTES, GIT_LINE = '.gitattributes', '*%s binary' % SUFFIX     # (what tells git that a sealed file is bytes)
@@ -756,6 +775,7 @@ class _Home:
                                  'kept': kept or None, 'gone': gone, 'listed': p})
                 self.rows, self.stamp = rows, stamp
                 self.gen += 1
+                ck_forget()                             # (a repository may have been protected since: nothing parsed before is kept)
             self.at = time.monotonic()
             return self.rows
 
@@ -1183,7 +1203,7 @@ def said_of_copy(path, uid, category = None, reader = None):
     current call opened the sealed list of a sealed-only repository and the list names the artifact in this
     folder with its meta as it is, False where it opened the list and the list does not, None where that cannot be
     asked; 'list': why it cannot - 'strange' (the folder is not as the home registered it), 'code' (a category:
-    its folder is code, which no list names), 'none' (the repository is not sealed-only: it has no list), 'key'
+    its folder is code, which no list names before a holder gave their word for it: vouch_code), 'none' (the repository is not sealed-only: it has no list), 'key'
     (the call does not hold the key), 'gone' (no list in the folder, or one that does not open), 'locked' (the
     folder stays locked on this machine for another reason than its list: `known` says 'locked') - else ''."""
     row = row_of(path)
@@ -1195,7 +1215,7 @@ def said_of_copy(path, uid, category = None, reader = None):
         out['list'] = 'strange'
     elif row.get('gone'):
         out['list'] = 'gone' if row['gone'] == 'list' else 'locked'
-    elif category == 'category':
+    elif category == 'category' and not (strict(row) and VouchedCode(row).open_for_this_call() is None):
         out['list'] = 'code'
     elif not strict(row):
         out['list'] = 'none'
@@ -1210,7 +1230,7 @@ def said_of_copy(path, uid, category = None, reader = None):
 
 
 def carry(fn):
-    """fn made to run with the keys and the date of the current call, in whatever thread runs it (a page's pool).
+    """fn made to run with the keys, the date and the known_at of the current call, in whatever thread runs it (a page's pool).
 
     What a thread gets NO copy of is the scope of the call (hide_repos, a clearance, grants, write scopes): that
     lives on the engine object, and the threads of one call that act through ONE engine object share it. Whatever
@@ -1222,16 +1242,23 @@ def carry(fn):
     module set nothing aside: what the machine remembers is read for them whatever the call may see - memory_now.)
     A page that lets several threads work for one call lets one of them at a time call the engine, or gives each
     an engine object of its own."""
-    k, d = keys(), as_at()
+    k, d, w, t = keys(), as_at(), run_known(), run_today()
+    if getattr(_tls, 'open', None) is None:
+        _tls.open = {}
+    met = _tls.open                                     # (the open values that the threads of a call meet are the call's)
 
     def run(*args, **kwargs):
-        pk, pd, depth = set_keys(k), set_date(d), enter()
+        pk, pd, pw, pt, depth = set_keys(k), set_date(d), set_known(w), set_today(t), enter()
+        before, _tls.open = getattr(_tls, 'open', None), met
         try:
             return fn(*args, **kwargs)
         finally:
             leave(depth)
             set_keys(pk)
             set_date(pd)
+            set_known(pw)
+            set_today(pt)
+            _tls.open = before
 
     return run
 
@@ -1258,7 +1285,7 @@ def suspend(on):
 # --- the date of the run
 
 def norm_date(value, end = True):
-    """YYYYMMDD from a date as people write it: 20270301, 2027-03-01, 202703 (the end of March), 2027 (its end),
+    """YYYYMMDD from a date as people write it: 20261216, 2026-12-16, 202612 (the end of December), 2026 (its end),
     'today'. A partial date stands for the END of its period (end=True)."""
     if value is None or value == '':
         return None
@@ -1314,9 +1341,62 @@ def today():
     return as_at() or datetime.date.today().strftime('%Y%m%d')
 
 
+def run_moment():
+    """The moment of the current run when it was given with a time (YYYYMMDDHHMMSS), else None: its day is as_at()."""
+    return getattr(_tls, 'moment', None)
+
+
+def set_moment(value):
+    prev = getattr(_tls, 'moment', None)
+    _tls.moment = value
+    return prev
+
+
+def run_today():
+    """Whether the current run was started with the word today as its date: a read of dated records then goes by
+    ck_day(), as one that names no date does."""
+    return getattr(_tls, 'today', False)
+
+
+def set_today(value):
+    prev = getattr(_tls, 'today', False)
+    _tls.today = bool(value)
+    return prev
+
+
+def date_handed():
+    """Whether the `as_at` of the command now running is the date of the run, handed on by the engine - the command's
+    caller named none (a call that names its own day reads to the end of that day, whatever the time of the run)."""
+    return getattr(_tls, 'handed', False)
+
+
+def set_handed(value):
+    prev = getattr(_tls, 'handed', False)
+    _tls.handed = bool(value)
+    return prev
+
+
+def run_known():
+    """How much of what was written counts for the current run - the `known_at` of its outermost call as it was
+    given (a moment, or the word as_at: for each read the moment that it asks about) - or None: everything. The
+    reads of dated records that name no known_at of their own take it."""
+    return getattr(_tls, 'known', None)
+
+
+def set_known(value):
+    prev = getattr(_tls, 'known', None)
+    _tls.known = value
+    return prev
+
+
 def outermost():
     """Whether the call now entering is the outermost one of the process's main thread."""
     return getattr(_tls, 'depth', 0) == 0 and threading.current_thread() is threading.main_thread()
+
+
+def in_outermost():
+    """Whether the call that runs now (after enter()) is the outermost one of its thread."""
+    return getattr(_tls, 'depth', 0) == 1
 
 
 def enter():
@@ -1349,12 +1429,47 @@ def _place_cmp(place):
 
 def _opened(row, plain_path, key):
     """The content of plain_path + .fpk, opened with the repository key: bytes. Kept in this process's memory by
-    the sealed file's identity and the key's fingerprint; served again only to a call that holds that key."""
+    the sealed file's identity and the key's fingerprint; served again only to a call that holds that key. While a
+    NEW repository key is in force and a file is not in its place yet (rekey_state: 'in force'), the file as the
+    new key seals it lies in the folder of that work, at the same place: it is read there - asked only where the
+    file in place does not open for the call, so that nothing more is asked of any other read."""
+    seen = []
+    try:
+        return _opened_at(row, plain_path, key, plain_path + SUFFIX, seen)
+    except PermissionError:
+        twin = _rekey_twin(row, plain_path)
+        if twin is None:
+            # (no file waits for this place - now: where the one in place is not the one that was looked at, it
+            # was put there a moment ago, and it is read. A sealed-only repository was looked at LOOKS times already)
+            if strict(row) or not seen or _file_stamp(plain_path + SUFFIX) in (None, seen[-1]):
+                raise
+            return _opened_at(row, plain_path, key, plain_path + SUFFIX)
+    try:
+        return _opened_at(row, plain_path, key, twin)
+    except FileNotFoundError:
+        # (put in its place a moment ago: read there)
+        return _opened_at(row, plain_path, key, plain_path + SUFFIX)
+
+
+def _file_stamp(path):
+    """What tells one file under a name from another that was put there since: (its time, its size, its number on the
+    drive) - None where nothing is there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _opened_at(row, plain_path, key, sealed, seen = None):
+    """_opened() for ONE sealed file of plain_path: the one in place, or the one that waits for its place. `seen`: a
+    list that is given what each look found under the name (_file_stamp)."""
     global _cache_bytes
-    sealed = plain_path + SUFFIX
     look = None
     for n in range(LOOKS):
         st = os.stat(sealed)
+        if seen is not None:
+            seen.append((st.st_mtime_ns, st.st_size, st.st_ino))
         ck = (_norm(sealed), st.st_mtime_ns, st.st_size, fingerprint(key))
         hit = _cache.get(ck)
         if hit is not None:
@@ -1577,12 +1692,13 @@ def turn(root):
 
 def _one_writer(fn):
     """fn(root, ..., row) - a whole repository sealed, written back or listed anew - is one writer among the others.
-    The ONE look at the folder's _cmr.yaml is taken here and handed to fn (`row`): where it says a sealed-only
-    repository, fn runs inside ONE turn (turn), to its last write of the list."""
+    The ONE look at the folder's _cmr.yaml is taken here and handed to fn (`row`): where it says a protected
+    repository, fn runs inside ONE turn (turn) - a sealed-only one: to its last write of the list; any: no new
+    repository key is taken (rekey_begin) in the middle of it."""
     @functools.wraps(fn)
     def held(root, *args, **kwargs):
         row = _row_at(root)
-        if row is None or not strict(row):
+        if row is None or not row.get('block'):
             return fn(root, *args, row = row, **kwargs)
         with turn(root):
             return fn(root, *args, row = row, **kwargs)
@@ -1650,12 +1766,34 @@ def _unread_now(name, look):
 
 def _look_at_list(row, key, look):
     """list_look(): the one place that looks at the list's file to OPEN it (list_mark reads the same file, through
-    the same _read, for its hash alone)."""
+    the same _read, for its hash alone). While a NEW repository key is in force and its list is not in its place
+    yet (rekey_state: 'in force'), the list as the new key seals it lies in the folder of that work: it is looked
+    at there - asked only where the list in place is not there or does not open for the call."""
+    p = os.path.join(row['root'], LIST_FILE)
+    seen = []
+    L, why = _look_at_list_at(row, key, look, p, seen)
+    if L is None and key and why in ('closed', 'gone'):
+        staged = _rekey_list(row)
+        if staged is not None:
+            waits = _look_at_list_at(row, key, look, staged)
+            if waits[0] is not None:
+                return waits
+        if _file_stamp(p) not in (None, seen[-1] if seen else None):
+            # (another list lies in place than the one that was looked at: the one that waited was put there a moment
+            # ago)
+            return _look_at_list_at(row, key, look, p)
+    return L, why
+
+
+def _look_at_list_at(row, key, look, p, seen = None):
+    """_look_at_list() for ONE file of the list: the one in place, or the one that waits for its place. `seen`: a list
+    that is given what this look found under the name (_file_stamp)."""
     if not key:
         return None, 'key'
-    p = os.path.join(row['root'], LIST_FILE)
     try:
         st = os.stat(p)
+        if seen is not None:
+            seen.append((st.st_mtime_ns, st.st_size, st.st_ino))
     except (FileNotFoundError, NotADirectoryError):
         return None, 'gone'
     except OSError as e:
@@ -1777,6 +1915,8 @@ def _view(row, key, path):
     file its list does not name."""
     st = strict(row) or bool(row.get('gone'))           # (a folder that stays locked counts no clear file of an artifact)
     if st and _readable(row, path):
+        if path.endswith('.py') and key and os.path.isfile(path + SUFFIX) and in_code_folder(row, path) and _listed(row, key, path):
+            return 'sealed'                             # (the code of a category, sealed: vouch_code)
         return 'clear' if os.path.isfile(path) else None
     if key and os.path.isfile(path + SUFFIX):
         if not st or _listed(row, key, path):
@@ -1974,6 +2114,7 @@ def write_sealed_list(root, key, asked = None, row = None):
     _as_asked(row, asked)
     if row is None or not strict(row):
         raise Refused('%s: not a sealed-only protected repository (protected: {sealed_only: yes} in _cmr.yaml)' % root)
+    _no_rekey(root, key)
     return _list_of_now(root, row, key)
 
 
@@ -1985,12 +2126,15 @@ def _list_of_now(root, row, key, own = None, serial = None):
     (list_for_writer) - its serial would begin again, and this process would then refuse its own list. `serial`:
     the serial of that list as a caller read it already inside this turn (a sealing looks at the list ONCE, at its
     start: at its end, when every file is sealed, no look is left that could refuse)."""
+    code = None
     if serial is None:
-        serial = (list_for_writer(row, key)[0] or {}).get('serial', 0)
+        before = list_for_writer(row, key)[0] or {}
+        serial = before.get('serial', 0)
+        code = before.get(CODE_LIST)                    # (a holder's word for the code: hashes - kept as they are)
     S = sodium()
     files, arts = {}, {}
     for r, dirs, fs in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d != '.git')
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
         for f in sorted(fs):
             if not f.endswith(SUFFIX) or f in HIDDEN_FILES:
                 continue
@@ -2014,7 +2158,10 @@ def _list_of_now(root, row, key, own = None, serial = None):
                 if mp and uid:
                     arts[uid] = {'meta': place_of(row, mp), 'sha256': _hash_file(mp)}
     arts.update(own or {})
-    return _write_list(row, key, {'serial': serial, 'files': files, 'artifacts': arts})
+    L = {'serial': serial, 'files': files, 'artifacts': arts}
+    if isinstance(code, dict):
+        L[CODE_LIST] = code
+    return _write_list(row, key, L)
 
 
 def _name_in_list(root, row, key, L, hashes, own):
@@ -2055,6 +2202,7 @@ def write_sealed(row, key, path, data):
     holder's call writes its meta (write_meta), with the bytes that the call wrote."""
     if not key:
         raise PermissionError('%s: a protected repository is written sealed by a holder of its key alone' % path)
+    _no_rekey(row['root'], key)                         # (a new repository key is being taken: nothing else is written meanwhile - nor with the key of before after it)
     place = place_of(row, path)
     S = sodium()
     blob = P().seal(data, key, place = place, sodium = S)
@@ -2070,13 +2218,19 @@ def write_sealed(row, key, path, data):
     try:
         with builtins.open(tmp, 'xb') as h:
             h.write(blob)
+        _no_rekey(row['root'], key)                     # (asked again at the last moment: this writer takes no turn)
         _put(tmp, path + SUFFIX)
     except BaseException:
         _drop(tmp)
         raise
+    said = key_of_before_said(row['root'], key)
+    if said:
+        # (a new key was put in force in that very moment, and its work may have looked at this place already: the
+        # caller, who still has the bytes, is told that this write does not count)
+        raise Refused('%s was sealed with the key of before while a new one was put in force: write it again - %s' % (place, said))
 
 
-def _put_listed(row, key, path, blob, clear = None):
+def _put_listed(row, key, path, blob, clear = None, rekey = False):
     """Inside the writer's turn, a sealed-only repository: the sealed bytes `blob` put at path + .fpk, THE LIST FIRST.
     (1) The list is written: it names the new bytes at the file's place and keeps what it named there until now
     (`was`). (2) The file is put in place by one replace. (3) The list is written without `was`. A reader meets the
@@ -2096,8 +2250,11 @@ def _put_listed(row, key, path, blob, clear = None):
     (_left_in_folder): the lines of files that do not lie there as the list names them. They are forgotten with
     the first write of the list, also where this write is cut: they named bytes that do not lie there, and a cut
     write brings nothing of them back. A place whose earlier write was cut and could not be settled yet (what lies there cannot be
-    read) is not written over: this write is refused, and asked again."""
+    read) is not written over: this write is refused, and asked again. `rekey`: a step of the work of a new key itself
+    (_rekey_late) - every other writer is refused while there is one."""
     place = place_of(row, path)
+    if not rekey:
+        _no_rekey(row['root'], key)                     # (inside the turn: a new key whose work was cut holds no turn, and nothing is written beside it)
     _still(row)
     L = _list_to_write(row, key)
     if L is None:
@@ -2138,6 +2295,9 @@ def _put_listed(row, key, path, blob, clear = None):
                                     else 'a meta of this folder'), under_way[0]))
     was = {'files': dict(kept[0]), 'artifacts': dict(kept[1])}
     was['files'][place] = L['files'].get(place)
+    if rekey and isinstance(L.get(CODE_LIST), dict) and L['files'].get(place) and L[CODE_LIST].get(place + SUFFIX) == L['files'][place]:
+        # (a sealed file of the code that a holder gave their word for: the word goes on for the same content)
+        L[CODE_LIST] = dict(L[CODE_LIST], **{place + SUFFIX: hashlib.sha256(blob).hexdigest()})
     L['files'][place] = hashlib.sha256(blob).hexdigest()
     for p in stale:
         del L['files'][p]                               # (forgotten for good: no line of before - a cut write brings nothing of it back)
@@ -2256,6 +2416,11 @@ def delete_turn(folder):
     the turn is asked first - the delete can be refused for it; then None is yielded, and no list is written, where
     no list opens with the key and where the list holds no line under the folder."""
     row = row_of(folder)
+    if row is not None and _norm(folder) + os.sep != row['cmp'] and rekey_state(row['root']):
+        # (a new repository key is being taken: no artifact leaves the repository meanwhile - sealed-only or not,
+        # with the key or without)
+        yield rekey_said(row['root'])
+        return
     key = _key(keys() or {}, row) if row is not None and strict(row) else None
     if not key or _norm(folder) + os.sep == row['cmp']:
         yield None
@@ -2341,6 +2506,11 @@ def unlisted(cmeta_ref_parts, path = None):
     L = sealed_list(r, key_of(r)) or sealed_list(r, key_of(r), 'again')
     if not L:
         return True
+    if path and in_code_folder(r, path):
+        # (a category definition is code: no line of an artifact names it. It counts where a holder gave their word
+        # for the repository's code and the list names its meta as it lies there - looked at again before it is
+        # left out, as below)
+        return not code_vouched(r, L, path) and not code_vouched(r, sealed_list(r, key_of(r), 'again'), path)
     if not _not_vouched_by(r, L, uid, path, False):
         return False
     # (before the artifact is left out, its meta and the list are looked at again, from their files: a holder's write
@@ -2595,6 +2765,7 @@ def write_meta(row, key, path, data):
     the one it was), neither file is changed."""
     if not key:
         raise PermissionError('%s: the meta of an artifact of a protected repository is written by a holder of its key alone' % path)
+    _no_rekey(row['root'], key)
     name = os.path.basename(path)
     try:
         meta = _parse_meta(name, data)
@@ -2748,6 +2919,14 @@ def isfile(path):
     if r is None:
         return os.path.isfile(path)
     return _view(r, k, path) is not None
+
+
+def may_run(path):
+    """Whether a loader of code may run the file on the disk at `path` (it runs that file itself, never through the
+    reader). Always, but in a sealed-only repository and in a folder that stays locked: there a clear file of an
+    artifact counts for nobody, whoever put it there - alone or beside a sealed one."""
+    r = row_of(path)
+    return r is None or not (strict(r) or r.get('gone')) or _readable(r, path)
 
 
 def exists(path):
@@ -2984,90 +3163,2339 @@ def getsize(path):
 
 ###########################################################################################################
 # dated records (ck) of any artifact
+#
+# An entry is a folder ck/<name>. Its name says WHEN IT WAS WRITTEN, in UTC: <YYYYMMDD>[-<HHMM>|-<HHMMSS>][-<tag>]
+# (a time is 4 or 6 digits right after the day and a `-` that are a valid hour, minute, second - `x` may follow
+# it; anything else is a tag - also digits that are no time of day, and digits after a dot). An entry is never
+# changed. A later entry may say, in its marks.yaml, that it CORRECTS an earlier one - it then stands at that
+# entry's place in the timeline - or mark an entry, or one record of it, as skipped. marks.yaml, in exactly these
+# letters, is the engine's own file of an entry: it is never read as records. The folder of the entries is a name
+# inside its artifact (ck_folder).
+#
+# A read names two moments:
+#   as_at     the moment asked about (a date stands for the end of its period);
+#   known_at  how much of what was written counts: everything by default (the best values known now for that
+#             moment); the moment itself (the word 'as_at') gives what a read at that time gave - never more than
+#             what is written at the moment of the read. A read that names none takes the known_at of the run, when
+#             its outermost call named one (run_known).
+# Its answer says both as they were resolved: given back, they give the same answer whatever was written since.
+#
+# The rules, per record name of a file:
+#   visible   an entry written not later than known_at - an entry named by its day alone counts as written at the
+#             END of that day here (nobody can tell when on that day), and nowhere else;
+#   in force  a record whose start_date - else the place of its entry - is not later than as_at;
+#   who wins  the latest place; at one place the entry written last; inside an entry the latest start_date, then the
+#             FIRST record of the file;
+#   marks     skip / unskip of an entry or of one record of it (by its uuid or its name): the newest visible mark
+#             that is about a record holds - so an unskip of an entry takes back the skips of its records too;
+#   open      two values of one variable stand, and nobody who wrote one of them had seen the other (below): the later
+#             one is used, the answer names both - and is an error for a strict read;
+#   pins      a read may choose an entry for a name by hand; what the rules would have chosen is said;
+#   problems  what a read passed over is said (and is an error for a strict read): a file that does not parse in
+#             an entry that the read does not go by, a start_date that is no date, marks that do not parse, a
+#             correction of nothing, of itself or in a ring, an entry that corrects another and holds no records.
+#
+# Several people, one variable. A record written by a person (ck_add, ck_fix) says who (`by`), when (`at`, with the
+# time zone), which values of the variable stood in front of them (`saw`: the ids of those records) and which words about
+# them were there (`knew`, also when it is none). A value that another one names there, or that stands behind one it names, is REPLACED - unless
+# somebody said that it is right, and neither of the two knew of the other. What is left stands:
+#   - one value, or several that say the same: nothing to decide;
+#   - several: the latest is used, and the read says the others (`open`) until a person decides - with a mark `valid`
+#     (this one is right: it is used, and what stood beside it then is set aside) or `skip` (this one is wrong: it no
+#     longer counts), taken back by `unskip`. A mark is an entry like any other: nothing is removed or written over.
+#     A new value whose writer had seen all of them decides as well;
+#   - words go by the same rule as values: one takes the place of the words about that record that its writer knew (`knew`),
+#     and all that are left count together. Where one of them says right and another one wrong, or where all the values that
+#     somebody left standing (`beside`) were said to be wrong too, some of them by people who did not know that word, nobody
+#     has decided: the value stands, and where nothing stands beside it, what would stand without it does (or nothing).
+# A record without `saw` (an import, an entry made by hand) replaces the earlier records without `saw`, as before
+# there were people here; it does not replace what a person wrote - and where it only says again what that person had
+# seen and replaced, it is no news and changes nothing. A record that holds from a day of its own (a start_date other
+# than the day it was written) is about that time: it is used from there on, with no question - and what a person writes for
+# today does not take away what begins later. A read that names no day is as of today where people wrote into the artifact
+# and a value of it begins later (where imports alone wrote: everything that is there, as before).
+#
+# A whole dictionary (a snapshot) goes by the same rules, variable by variable: the copies of one day are put
+# together (the latest copy of a variable counts); a copy of a later day stands for the whole. One variable of it that
+# a person changes is a mark `set` ({file, name, value, by, at, saw, knew}) - no copy of the whole is written.
+#
+# A file that an exchange of two copies kept beside another one (version_of) is a second version of that file: the
+# variables of all versions count, and where two versions differ in one, that is an open value too - unless the exchange
+# knows (_versions.yaml) that one of the two is what both sides had before: then the changed one is used, with no question.
 
-RE_DAY = re.compile(r'^(\d{8})(?:([-.])(.+))?$')
+RE_DAY = re.compile(r'^(\d{8})(?:([-.])(.+))?\Z')
+RE_ENTRY = re.compile(r'^(\d{8})(?:[-T](\d{6}|\d{4})(?=\Z|[-.Zx]))?Z?(x*)(?:[-.](.+))?\Z')
+RE_TAG = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,39}[A-Za-z0-9_-])?\Z')
+RE_STAMP = re.compile(r'^(\d{4})-?(\d{2})-?(\d{2})[t _-]?(\d{2})(:?)(\d{2})(?::?(\d{2})(?:[.,]\d+)?)?\s*(z|[+-]\d{2}(?::?\d{2})?)?\Z')
+RE_ON_ITS_WAY = re.compile(r'\.tmp-[0-9a-f]{8}\Z')      # a file that a writer has not put in place yet
+MARKS = 'marks.yaml'
+VERSIONS = '_versions.yaml'                             # what an exchange of two copies knows of the versions it kept
+MARK_WORDS = ('corrects', 'skip', 'unskip', 'valid', 'set')
+SAID = ('uuid', 'by', 'at', 'saw', 'knew', 'source', 'start_date')      # what a record says about itself, not about the variable
+NOW = '99991231235959'
+NOTHING = '00010101000000'                              # the moment known of a read that counted no entry: before all of them
+AS_AT = 'as_at'                                         # known_at: as it was known at the moment asked about
+CK_SAME_SECOND = 1000                                   # how many entries of one second and one tag get a name
+RE_VERSION = re.compile(r'^(.+)~(\d{8})-(\d{6})-([0-9a-f]{12})(\.[^.~]+)?\Z')
 
 
-def entries(artifact_path, as_at_date = None, folder = 'ck'):
-    """The dated entries of an artifact, oldest first: [{'name', 'day', 'tag', 'path', 'files'}] - `files` are the
-    names inside, sealed ones under their plain names (sub-folders as a/b). A date (as_at, padded to the end of its
-    period) keeps the entries not later than it; without one, the date of the run (when one is set), else all."""
-    base = os.path.join(artifact_path, folder)
-    if not os.path.isdir(base):
-        return []
-    cut = norm_date(as_at_date) if as_at_date not in (None, '') else as_at()
+def version_of(name):
+    """(the plain name, the moment YYYYMMDDHHMMSS, the 12 digits) of a file that an exchange kept beside a file of a
+    dated entry - `facts~20261230-161000-3f9a12bc45de.yaml` is a version of `facts.yaml` -, or None."""
+    m = RE_VERSION.match(name)
+    return (m.group(1) + (m.group(5) or ''), m.group(2) + m.group(3), m.group(4)) if m else None
+
+
+def version_name(name, moment, digits):
+    """The name of a version of the file `name` (its plain name) first seen at `moment` (YYYYMMDDHHMMSS, UTC)."""
+    stem, ext = os.path.splitext(name)
+    return '%s~%s-%s-%s%s' % (stem, moment[:8], moment[8:14], digits, ext)
+
+
+def digits_of(text, key = None):
+    """The 12 digits in the name of a version of a dated file: they say its content (`text`: the bytes, in clear). In a
+    protected repository (`key`: its key) they are the same for the same text, and tell nothing to who does not have the key."""
+    if not key:
+        return hashlib.sha256(text).hexdigest()[:12]
+    of_names = hmac.new(key.encode('utf-8'), b'cmeta: the name of a version', hashlib.sha256).digest()
+    return hmac.new(of_names, text, hashlib.sha256).hexdigest()[:12]
+
+
+def _utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d%H%M%S')
+
+
+def ck_day():
+    """Today for a read of dated records that names no day: the LATER of the machine's day and the UTC day. Entries
+    are named in UTC - so what was written a moment ago is read in every time zone, and so is an entry that a hand
+    named by the machine's day."""
+    return max(datetime.date.today().strftime('%Y%m%d'), _utc_now()[:8])
+
+
+def run_day():
+    """The day of the current run for a read of dated records, or None: as_at() - and ck_day() for a run that was
+    started with the word today (run_today)."""
+    d = as_at()
+    return ck_day() if d and run_today() else d
+
+
+def _named(name):
+    """(what entry_of() says of a name, whether the name holds a time of day) - (None, False) when it is no entry."""
+    m = RE_DAY.match(name)
+    if not m:
+        return None, False
+    day, t, tag = m.group(1), '', m.group(3) or ''
+    f = RE_ENTRY.match(name)
+    if f and f.group(2):
+        d = f.group(2)
+        if int(d[:2]) < 24 and int(d[2:4]) < 60 and (len(d) == 4 or int(d[4:]) < 60):
+            t, tag = (d + '00')[:6], f.group(4) or ''
+    return {'name': name, 'day': day, 'written': day + (t or '000000'), 'tag': tag}, bool(t)
+
+
+def entry_of(name):
+    """What the name of an entry says: {'name', 'day', 'written' (YYYYMMDDHHMMSS), 'tag'} - None when it is no entry."""
+    return _named(name)[0]
+
+
+def with_time(value):
+    """Whether a date as people write it holds a time of day too (what moment() reads finer than a day)."""
+    s = str(value).strip().lower()
+    return bool(RE_STAMP.match(s)) or not re.search(r'[+:]', s) and len(re.sub(r'[^0-9]', '', s)) in (12, 14)
+
+
+def moment(value, end = True):
+    """YYYYMMDDHHMMSS (UTC) from a moment as people write it: a date as norm_date() takes it (the END of its period, or
+    its start with end=False), a date with a time (2026-12-10 13:00, 20261210T130000, 20261210-1300), 'today' (ck_day),
+    'now'. A time is UTC, as the names of entries are, unless it says its zone: 2026-12-10T14:00+01:00, ...Z."""
+    if value is None or value == '':
+        return None
+    s = str(value).strip().lower()
+    if s == 'now':
+        return NOW
+    if s == 'today':
+        return ck_day() + ('235959' if end else '000000')
+    forms = '(YYYYMMDD, YYYYMM, YYYY, today, or a day with a time: YYYYMMDD-HHMM, YYYYMMDD-HHMMSS, 2026-12-10T14:00+01:00)'
+    m = RE_STAMP.match(s)
+    if m:
+        year, month, day, hour, colon, minute, second, zone = m.groups()
+        if zone and zone[0] == '-' and len(zone) == 3 and not colon and not second:
+            raise ValueError('not a date or a moment: %r - the last two digits can be seconds or a time zone: write %s:00 for the zone %s'
+                             % (value, zone, forms))
+        t = datetime.datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or (59 if end else 0)))
+        if zone and zone != 'z':
+            away = datetime.timedelta(hours = int(zone[1:3]), minutes = int(zone[-2:]) if len(zone) > 3 else 0)
+            try:
+                t = t + away if zone[0] == '-' else t - away
+            except OverflowError:
+                raise ValueError('not a moment that a calendar holds: %r' % value) from None
+        return '%04d%s' % (t.year, t.strftime('%m%d%H%M%S'))
+    d = re.sub(r'[^0-9]', '', s)
+    if with_time(s):
+        datetime.datetime(int(d[:4]), int(d[4:6]), int(d[6:8]), int(d[8:10]), int(d[10:12]), int(d[12:14] or 0))
+        return d + ('' if len(d) == 14 else '59' if end else '00')
+    try:
+        return norm_date(value, end) + ('235959' if end else '000000')
+    except ValueError as e:
+        if not str(e).startswith('not a date'):
+            raise
+    raise ValueError('not a date or a moment: %r %s' % (value, forms))
+
+
+def _start(text):
+    """The moment a record holds from, as its start_date says it: what moment() takes (a date is the START of its
+    period). None when it says no date at all."""
+    try:
+        return moment(text, end = False)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _real(path):
+    """The real place of a path (every link on its way resolved), in the form two places are compared in."""
+    real = os.path.realpath(path)
+    if real.startswith('\\\\?\\UNC\\'):
+        real = '\\\\' + real[8:]
+    elif real.startswith('\\\\?\\'):
+        real = real[4:]
+    return os.path.normcase(real)
+
+
+def ck_folder(artifact_path, folder = 'ck'):
+    """The folder of the dated entries of an artifact: its path - `folder` is a name INSIDE the artifact. An
+    absolute path, a drive, a `..`, or a folder whose real place is not inside the artifact's own (a link) is
+    refused (Refused) before anything is listed, read or written there: every reader and writer of dated entries
+    asks here."""
+    name = str(folder if folder not in (None, '') else 'ck')
+    parts = name.replace('\\', '/').split('/')
+    if name.startswith(('/', '\\')) or os.path.isabs(name) or os.path.splitdrive(name)[0] or ':' in name or '..' in parts \
+            or '\x00' in name:
+        raise Refused('the folder of dated entries is a name inside its artifact (no path, no drive, no ..): %r' % (folder,))
+    base = os.path.join(artifact_path, name)
+    home, real = _real(artifact_path), _real(base)
+    if real != home and not real.startswith(home.rstrip(os.sep) + os.sep):
+        raise Refused('the folder of dated entries %r is reached through a link that leaves its artifact: nothing is '
+                      'read or written there' % (folder,))
+    return base
+
+
+# --- one look per call, and what a process keeps of the entries it parsed
+#
+# ONE PASS: inside `with one_pass():` the reads below list each entry and parse each of its files once - the command
+# ck reads the records and the snapshots of an artifact in one look. A pass belongs to the call that opened it, in
+# its thread, and ends with it.
+#
+# THE MEMORY OF A PROCESS: the parsed files of entries that lie IN THE CLEAR are kept between two reads - by path,
+# and used again while the file has the size and the modification time (in nanoseconds) that it had; the stamp is
+# asked at every use. A file changed less than CK_MEMORY_AGE seconds ago is not kept (on some file systems a stamp
+# stands still that long). A file of a protected repository - sealed or not - is never kept and never taken from
+# the memory: who may read it is decided per call (_sealed_path() names its repository, asked at every use), and
+# everything kept is dropped when the protected repositories of a home are found changed. What is kept is the
+# parsed data as bytes: every read gets data of its own, which it may change. Memory only, per process (a forked
+# one starts empty), bounded - the file kept first goes first; CMETA_CK_MEMORY=no switches it off.
+
+CK_MEMORY_ENV = 'CMETA_CK_MEMORY'                       # no | off | false | 0: nothing is kept between two reads
+CK_MEMORY_FILES = 50000                                 # how many parsed files of entries a process keeps ...
+CK_MEMORY_BYTES = 64 * 1000 * 1000                      # ... and how many bytes of their text
+CK_MEMORY_AGE = 2.0                                     # seconds since a file changed before it is kept
+
+_EXACT = frozenset([str, int, float, bool, type(None), bytes, datetime.date, datetime.datetime])
+_ck_kept = None
+
+
+class _Pass:
+    """What one call listed and parsed of dated entries (one_pass)."""
+
+    def __enter__(self):
+        self.before = getattr(_tls, 'ck_pass', None)
+        _tls.ck_pass = {'keys': getattr(_tls, 'gen', 0), 'listed': {}, 'files': {}}
+        return self
+
+    def __exit__(self, *exc):
+        _tls.ck_pass = self.before
+        return False
+
+
+def one_pass():
+    """`with one_pass():` - the reads of dated entries that this thread makes inside the block (state, records,
+    snapshots, entries, timeline) list each entry and parse each file once: one look at an artifact for one call.
+    The pass ends with the block, and at once when the keys of the thread are set anew inside it."""
+    return _Pass()
+
+
+def _pass():
+    """The pass that this thread is in, or None - none either once its keys were set anew since the pass began."""
+    p = getattr(_tls, 'ck_pass', None)
+    return p if p is not None and p['keys'] == getattr(_tls, 'gen', 0) else None
+
+
+class _Kept:
+    """The parsed files of dated entries that ONE process keeps: {path: ((size, mtime in ns), the parsed data as
+    bytes)}, in the order kept."""
+
+    def __init__(self):
+        self.pid = os.getpid()
+        self.lock = threading.Lock()                    # around the table alone - never held while a file is read or parsed
+        self.table = {}
+        self.bytes = 0
+        self.dropped = 0                                # how often everything was dropped: what was read before is not kept after
+        self.hits = self.kept = 0
+
+
+def _ck_parsed():
+    """The memory of this process, made at its first use - and anew in a process forked from one that had it."""
+    global _ck_kept
+    m = _ck_kept
+    if m is None or m.pid != os.getpid():
+        m = _ck_kept = _Kept()
+    return m
+
+
+def _ck_on():
+    return os.environ.get(CK_MEMORY_ENV, '').strip().lower() not in ('no', 'off', 'false', '0')
+
+
+def ck_memory():
+    """What this process keeps of the dated entries it parsed: {'on' (False with CMETA_CK_MEMORY=no), 'files',
+    'bytes' (of their text), 'hits' (reads served from the memory), 'kept' (files put into it so far)}."""
+    m = _ck_parsed()
+    with m.lock:
+        return {'on': _ck_on(), 'files': len(m.table), 'bytes': m.bytes, 'hits': m.hits, 'kept': m.kept}
+
+
+def ck_forget():
+    """Every parsed file of a dated entry is dropped from this process's memory - asked by the engine when the
+    protected repositories of a home are found changed (one of them may have been protected since), and by tests."""
+    m = _ck_kept
+    if m is not None and m.pid == os.getpid():
+        with m.lock:
+            m.table.clear()
+            m.bytes = 0
+            m.dropped += 1
+
+
+def _copies_exactly(data):
+    """Whether parsed data holds only what comes back from bytes exactly as it was parsed: dictionaries, lists,
+    text, numbers, dates. A set does not (its order is not kept): a file that holds one is parsed at every read."""
+    todo, seen = [data], set()
+    while todo:
+        x = todo.pop()
+        t = type(x)
+        if t in _EXACT:
+            continue
+        if t not in (dict, list, tuple):
+            return False
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        if t is dict:
+            todo.extend(x.keys())
+            todo.extend(x.values())
+        else:
+            todo.extend(x)
+    return True
+
+
+def _as_bytes(data):
+    """Parsed data as the bytes kept of it - None for data that would not come back exactly."""
+    import pickle
+    if not _copies_exactly(data):
+        return None
+    try:
+        return pickle.dumps(data, pickle.HIGHEST_PROTOCOL)
+    except Exception:
+        return None
+
+
+def _from_bytes(blob):
+    """The parsed data again, made anew: the caller may change it."""
+    import pickle
+    return pickle.loads(blob)
+
+
+def _entry_read(path):
+    """(what load(path) gives for a file of a dated entry, the bytes kept of it or None). A file of a protected
+    repository - _sealed_path() names its row - is read for this call alone: nothing of it is kept or taken from the
+    memory, and what the memory held of that path is dropped. A file in the clear is parsed once while it stays the
+    same file (path, size, modification time) and the process keeps it."""
+    now = time.time_ns()
+    m = _ck_parsed()
+    dropped = m.dropped
+    row, key = _sealed_path(path)
+    if row is not None:
+        if m.table:
+            with m.lock:
+                old = m.table.pop(_norm(path), None)
+                if old is not None:
+                    m.bytes -= old[0][0]
+        return load(path), None
+    if not _ck_on():
+        return load(path), None
+
+    try:
+        st = os.stat(path)
+    except OSError:
+        return load(path), None
+    if not _stat.S_ISREG(st.st_mode):
+        return load(path), None
+    name, stamp = _norm(path), (st.st_size, st.st_mtime_ns)
+    with m.lock:
+        hit = m.table.get(name)
+        if hit is not None and hit[0] != stamp:
+            # the file changed: what was kept of it is of no use any more
+            m.bytes -= m.table.pop(name)[0][0]
+            hit = None
+        if hit is not None:
+            m.hits += 1
+    if hit is not None:
+        return _from_bytes(hit[1]), hit[1]
+
+    data = load(path)
+    if now - st.st_mtime_ns < CK_MEMORY_AGE * 1e9 or st.st_size > CK_MEMORY_BYTES // 8:
+        return data, None
+    try:
+        after = os.stat(path)
+    except OSError:
+        return data, None
+    if (after.st_size, after.st_mtime_ns) != stamp or _sealed_path(path)[0] is not None:
+        return data, None                               # it changed while it was read, or its repository is protected by now
+    blob = _as_bytes(data)
+    if blob is None:
+        return data, None
+    with m.lock:
+        if m.dropped == dropped:
+            old = m.table.pop(name, None)
+            if old is not None:
+                m.bytes -= old[0][0]
+            while m.table and (len(m.table) >= CK_MEMORY_FILES or m.bytes + st.st_size > CK_MEMORY_BYTES):
+                m.bytes -= m.table.pop(next(iter(m.table)))[0][0]
+            m.table[name] = (stamp, blob)
+            m.bytes += st.st_size
+            m.kept += 1
+    return data, blob
+
+
+def _just_written(path, read):
+    """What read() gives. On Windows a file that was put in its place a moment ago (many write at once, a scanner looks
+    at it) cannot be opened for an instant: tried again for up to a second. A file that is older is refused at once."""
+    def age():
+        try:
+            return abs(time.time() - os.stat(path).st_mtime)
+        except OSError:
+            return 0                                    # (its place is being taken right now)
+
+    delay = 0.001
+    while sys.platform == 'win32' and delay < 0.6:
+        try:
+            return read()
+        except PermissionError as e:
+            if e.errno != errno.EACCES or age() > 10:
+                raise
+            time.sleep(delay)
+            delay *= 2
+    return read()
+
+
+def _entry_data(path):
+    """What load(path) gives for a file of a dated entry, for a caller that may change it: parsed once in a pass
+    (one_pass) and, for a file in the clear, once while the process keeps it (_entry_read)."""
+    once = _pass()
+    if once is not None:
+        blob = once['files'].get(path)
+        if blob is not None:
+            return _from_bytes(blob)
+    data, blob = _just_written(path, lambda: _entry_read(path))
+    if once is not None:
+        if blob is None:
+            blob = _as_bytes(data)
+        if blob is not None:
+            once['files'][path] = blob
+    return data
+
+
+def _entry_folders(base):
+    """[(what entry_of() says of its name - and `_seen`, the moment it counts as written for what is visible -, path,
+    (files))] of the entries in a folder of dated entries, by name - `files` as entries() says them (a file that a
+    writer has not put in place yet is none of them). Listed once in a pass."""
+    once = _pass()
+    if once is not None and base in once['listed']:
+        return once['listed'][base]
     out = []
-    for name in sorted(os.listdir(base)):
+    if os.path.isdir(base):
+        for name in sorted(os.listdir(base)):
+            e, timed = _named(name)
+            full = os.path.join(base, name)
+            if e is None or not os.path.isdir(full):
+                continue
+            e['_seen'] = e['written'] if timed else e['day'] + '235959'
+            files = []
+            for root, dirs, fs in walk(full):
+                dirs.sort()
+                rel = '.' if root == full else os.path.relpath(root, full)      # (the entry's own folder comes first, as it was named)
+                for f in sorted(fs):
+                    if RE_ON_ITS_WAY.search(f):
+                        continue
+                    files.append(f if rel == '.' else os.path.join(rel, f).replace(os.sep, '/'))
+            out.append((e, full, tuple(files)))
+    if once is not None:
+        once['listed'][base] = out
+    return out
+
+
+def _why_not(error):
+    """Why a file did not parse, in words that hold nothing of what is in it."""
+    mark = getattr(error, 'problem_mark', None)
+    line = mark.line + 1 if mark is not None else getattr(error, 'lineno', None)
+    return 'does not parse (line %d)' % line if line else 'does not parse'
+
+
+def _parsed(path):
+    """(the data of a file of an entry, None) - or (None, why) when it does not parse."""
+    import yaml
+    try:
+        return _entry_data(path), None
+    except Refused:
+        raise
+    except (yaml.YAMLError, ValueError, RecursionError) as e:
+        return None, _why_not(e)
+
+
+def _entry_file(e, f, asked, aside):
+    """(the data of a file of a visible entry, None). One that does not parse is an error (Refused, naming the entry
+    and the file) where the read goes by its entry for sure: the entry stands not later than the moment asked and no
+    skip sets it aside. Elsewhere (None, why) comes back and the read goes on without the file."""
+    data, why = _parsed(os.path.join(e['path'], f))
+    if why is not None and e['place'] <= asked and not aside:
+        raise Refused('%s/%s %s: the read goes by this entry and stops here - mend the file, or set the entry aside '
+                      '(a skip)' % (e['name'], f, why))
+    return data, why
+
+
+def _written_over(e):
+    """{(a file, its version as version_of() says it or None): the variables whose value there somebody wrote over later}, by
+    what an exchange of two copies wrote down (_versions.yaml) beside a file that it kept in two versions. Where that says
+    nothing, or cannot be read, the values count and a person is asked: it costs a question, never a value."""
+    from .exchange_data import digits_of_values
+    out = {}
+    try:
+        told, why = _parsed(os.path.join(e['path'], VERSIONS))
+    except Refused:
+        return out
+    for f in e['files'] if isinstance(told, dict) else ():
+        v = version_of(f) if '~' in f else None
+        said_ = told.get(f)                             # (of each version by itself: what somebody wrote there later is not named)
+        if not isinstance(said_, dict):
+            continue
+        gone = set(str(x) for x in said_['over']) if isinstance(said_.get('over'), list) else set()
+        if gone:
+            path = os.path.join(e['path'], f)
+            try:
+                digits = digits_of_values(f, read_bytes(path), _sealed_path(path)[1])
+            except Exception:                           # (no YAML, not to be opened: said where the file itself is read)
+                continue
+            out[v[0] if v else f, v] = set(name for name, x in digits.items() if x in gone)
+    return out
+
+
+def _marks(e, problems):
+    """The marks of a visible entry (its marks.yaml). One that does not parse is said - the entry then counts as
+    holding no mark; so are a file whose name differs from marks.yaml by the case of its letters alone (it is read
+    neither as marks nor as records) and a marks.yaml that holds something else than marks (it is no file of
+    records)."""
+    mine = []
+    for f in e['files']:
+        if f == MARKS or '~' in f and (version_of(f) or ('',))[0] == MARKS:
+            mine.append(f)                              # (two people whose new entries had one name: the marks of both)
+        elif f.lower() == MARKS:
+            problems.append('%s/%s: the marks of an entry are in %s, in exactly these letters - this file is read neither '
+                            'as marks nor as records' % (e['name'], f, MARKS))
+    out = []
+    for f in sorted(mine, reverse = True):
+        data, why = _parsed(os.path.join(e['path'], f))
+        if why is not None:
+            problems.append('%s/%s %s: the entry counts as holding no mark' % (e['name'], f, why))
+            continue
+        items = data.get('list') if isinstance(data, dict) else data
+        items = items if isinstance(items, list) else []
+        got = [m for m in items if isinstance(m, dict) and m.get('mark')
+               and (m.get('file') and m.get('name') if m['mark'] == 'set' else m.get('entry'))]
+        if data is not None and (not items or any(m not in got or m['mark'] not in MARK_WORDS for m in items)):
+            problems.append('%s/%s holds what is no mark: it is the engine\'s own file of an entry and is not read as '
+                            'records' % (e['name'], f))
+        out.extend(m for m in got if m not in out)
+    return out
+
+
+def _timeline(artifact_path, as_at_date, known_at, folder, extra = None):
+    """(the entries visible at known_at with their marks and their place, the moment asked, the moment known,
+    problems, the moment known as an answer says it). A read that names no known_at takes the one of the run
+    (run_known), as it takes the date of the run. The word as_at is the moment asked - and not more than what is
+    written at the moment of the read. The marks of an entry that is not visible are not opened. What an answer
+    says, to the second: the moment known when it has passed; else - the default, the word as_at for a day that is
+    not over, a moment still to come - the moment of the latest entry that the read counted (NOTHING when it counted
+    none): given back, it counts the same entries whatever is written later, and two reads of the same entries say
+    the same. extra: an entry that is not written yet (_not_yet), read as if it were there."""
+    fine = run_moment()                                 # (a run that asked for a moment of its day)
+    if as_at_date not in (None, ''):
+        asked = fine if fine and date_handed() and str(as_at_date) == as_at() else moment(as_at_date)
+    else:
+        asked = fine or moment(run_day()) if as_at() else NOW
+    if known_at in (None, ''):
+        known_at = run_known()
+    now = _utc_now()
+    if str(known_at or '').strip().lower() == AS_AT:
+        known = min(asked, now)
+    else:
+        known = moment(known_at) if known_at not in (None, '') else NOW
+
+    vis, problems = [], []
+    for named, full, files in _entry_folders(ck_folder(artifact_path, folder)):
+        if named['_seen'] > known:
+            continue
+        e = dict(named, path = full, files = list(files))
+        e['marks'] = _marks(e, problems)
+        e['_over'] = _written_over(e) if VERSIONS in e['files'] else {}
+        e['corrects'] = next((str(m['entry']) for m in e['marks'] if m['mark'] == 'corrects'), None)
+        vis.append(e)
+    if extra is not None:
+        vis.append(extra)
+    vis.sort(key = lambda e: (e['written'], e['name']))
+
+    by = {e['name']: e for e in vis}
+    for e in vis:
+        seen, x = set(), e
+        while x['corrects'] and x['corrects'] in by and x['name'] not in seen:
+            seen.add(x['name'])
+            x = by[x['corrects']]
+        said = None
+        if x['corrects'] and x['corrects'] not in by:
+            said = '%s corrects %s, which is not there' % (x['name'], x['corrects'])
+        elif x['corrects']:
+            # the way came back to an entry it had passed: a correction of itself, or a ring - each stays at its own place
+            ring, y = [x['name']], by[x['corrects']]
+            while y['name'] != x['name']:
+                ring.append(y['name'])
+                y = by[y['corrects']]
+            said = '%s corrects itself' % x['name'] if len(ring) == 1 else 'a ring of corrections: %s' % ', '.join(sorted(ring))
+        if said and said not in problems:
+            problems.append(said)
+        e['place'] = x['written']
+        e['_fixed'] = () if x['corrects'] in by else _all_corrected(e, by)          # (a ring of corrections corrects nothing)
+        if e['corrects'] and not any(_record_file(f, None) for f in e['files']) and not any(m['mark'] == 'set' for m in e['marks']):
+            problems.append('%s corrects %s and holds no file of records: it is not whole' % (e['name'], e['corrects']))
+
+    # the moment known as an answer says it: the moment asked when it has passed; for a read that counts whatever is
+    # written by now, the moment of the latest entry it counted (NOTHING: it counted none)
+    said = known if known < now else max(e['_seen'] for e in vis) if vis else NOTHING
+    return vis, asked, known, problems, said
+
+
+def _all_corrected(e, by):
+    """The names of all that an entry corrects: the entry it names, the one that this one corrects, ... to the first."""
+    out = []
+    while e['corrects']:
+        out.append(e['corrects'])
+        if e['corrects'] not in by:
+            break
+        e = by[e['corrects']]
+        if e.get('_fixed'):                             # (known already, for most: they are gone through oldest first)
+            return tuple(out) + e['_fixed']
+    return tuple(out)
+
+
+def _not_yet(at, marks):
+    """An entry of marks as _timeline() makes it, of one that nobody has written."""
+    return dict(entry_of('%s-%s' % (at[:8], at[8:])), path = '', files = [], marks = marks, _over = {}, corrects = None, _seen = at)
+
+
+def moments(artifact_path, as_at_date = None, known_at = None, folder = 'ck'):
+    """The two moments of a read as they resolve, to the second: {'as_at', 'known_at'} (_timeline). Given back,
+    they give the same read whatever is written later - the limits: an entry whose name says an earlier moment than
+    it was made at, one written in the very second of known_at, and a read that counted an entry named later than
+    the moment of the read (by a hand, or by the day alone on its own day)."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder)
+    return {'as_at': asked, 'known_at': said}
+
+
+def entries(artifact_path, as_at_date = None, folder = 'ck', known_at = None):
+    """The dated entries of an artifact in the order written: [{'name', 'day', 'tag', 'written', 'place', 'corrects',
+    'path', 'files'}] - `files` are the names inside, sealed ones under their plain names (sub-folders as a/b). A date
+    (as_at, padded to the end of its period) keeps the entries whose place is not later than it; without one, the
+    date of the run (when one is set), else all. known_at keeps the entries written by then."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder)
+    return [{k: v for k, v in e.items() if k != 'marks' and k[:1] != '_'} for e in vis if e['place'] <= asked]
+
+
+def _ids(x):
+    return [str(i) for i in x] if isinstance(x, (list, tuple)) else []
+
+
+def _skips(vis):
+    """The visible marks that are words about records: {(entry, which record): [words, oldest first]} - which: '' (the
+    whole entry), 'id:<id>', 'uuid:<uuid>' or 'name:<name>' - and {('', '<id>'): [the `skip` words whose writer left
+    that record standing]}. A word carries `_entry` (the entry that holds it), `_turn` (a later one has a larger one),
+    `_knew` (the entries of the words that its writer knew; None: it does not say, and `_beside`: the ids that stood there)."""
+    marks, turn = {}, 0
+    for e in vis:
+        for m in e['marks']:
+            if m['mark'] in ('skip', 'unskip', 'valid'):
+                turn += 1
+                which = 'id:%s' % m['id'] if m.get('id') else 'uuid:%s' % m['uuid'] if m.get('uuid') else \
+                    'name:%s' % m['name'] if m.get('name') else ''
+                w = dict(m, _entry = e['name'], _turn = turn, _knew = frozenset(_ids(m['knew'])) if isinstance(m.get('knew'), list) else None,
+                         _beside = frozenset(_ids(m.get('beside'))) if m['mark'] == 'skip' and isinstance(m.get('knew'), list) else frozenset())
+                marks.setdefault((str(m['entry']), which), []).append(w)
+                for i in w['_beside']:
+                    marks.setdefault(('', i), []).append(w)
+    return marks
+
+
+def _after(a, b):
+    """Whether the word a takes the place of the word b: its writer knew that one. (Where one of the two does not say
+    what its writer knew - a mark made by hand, or before there were people here -, the later one does.)"""
+    if a['_knew'] is None or b['_knew'] is None:
+        return a['_turn'] > b['_turn']
+    return b['_entry'] in a['_knew']
+
+
+def _words_on(marks, entry, rec = None, rid = None):
+    """(every word about an entry, or about this record of it - by its entry, its id, its uuid or its name -, those of
+    them that count: no other one took their place), oldest first. Whoever says that one value is wrong, and leaves
+    another one standing that they knew was called wrong, takes that word back."""
+    if not marks:
+        return [], []
+    rid = (rid() if callable(rid) else rid) if rec is not None else None
+    found = list(marks.get((entry, ''), ()))
+    if rec is not None:
+        for which in ('id:%s' % rid if rid else None, 'uuid:%s' % rec['uuid'] if rec.get('uuid') else None, 'name:%s' % rec['name'] if rec.get('name') else None):
+            found.extend(marks.get((entry, which), ()) if which else ())
+    found.sort(key = lambda w: w['_turn'])
+    left = marks.get(('', rid), ()) if rid else ()
+    return found, [w for w in found if not any(x is not w and _after(x, w) for x in found)
+                   and not (w['mark'] == 'skip' and any(x['_knew'] and w['_entry'] in x['_knew'] for x in left))]
+
+
+def _word_on(marks, entry, rec = None, rid = None):
+    """The word that is in force about an entry, or about this record of it: a skip, a valid or an unskip; one with the
+    mark 'both' where one person says right and another one wrong; None when nobody said anything."""
+    words = _words_on(marks, entry, rec, rid)[1]
+    says = {w['mark']: w for w in words}                # (the latest of each)
+    if 'skip' in says and 'valid' in says:
+        return dict(words[-1], mark = 'both')
+    return says.get('skip') or says.get('valid') or says.get('unskip')
+
+
+def _skipped(marks, entry, rec = None, rid = None):
+    """The mark that skips an entry, or this record of it - None when nothing does."""
+    best = _word_on(marks, entry, rec, rid)
+    return best if best is not None and best['mark'] == 'skip' else None
+
+
+def _plain(rec):
+    return {k: v for k, v in rec.items() if not str(k).startswith('_') and k != 'uuid'}
+
+
+def keys_as_text(data):
+    """Data with every key of a dictionary as text, as JSON writes a key (2026, true, false, null): what a hash is
+    made from, and what is printed, where keys of several kinds stand side by side (a year, yes / no beside words)."""
+    if isinstance(data, dict):
+        return {(k if isinstance(k, str) else 'true' if k is True else 'false' if k is False else 'null' if k is None else str(k)):
+                keys_as_text(v) for k, v in data.items()}
+    if isinstance(data, (list, tuple)):
+        return [keys_as_text(v) for v in data]
+    return data
+
+
+def _record_file(f, file):
+    if '~' in f and version_of(f):
+        f = version_of(f)[0]
+    if f.lower() in (MARKS, VERSIONS) or not f.endswith(('.yaml', '.yml', '.json')) or '/' in f:
+        return False
+    return not file or f == file or os.path.splitext(f)[0] == file
+
+
+# what is decided about one variable (the rules are above, with the others)
+
+def _content(rec):
+    """What a record says about its variable, as one text to compare: without who said it, when, and where from."""
+    return json.dumps(keys_as_text({k: v for k, v in rec.items() if k not in SAID and not str(k).startswith('_')}),
+                      sort_keys = True, default = str)
+
+
+def _numbers(x):
+    if isinstance(x, float) and x.is_integer():
+        return int(x)
+    if isinstance(x, dict):
+        return {k: _numbers(v) for k, v in x.items()}
+    return [_numbers(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
+def _says(rec):
+    """_content(), to compare two records: 100 and 100.0 say the same."""
+    text = _content(rec)
+    return _content(_numbers(rec)) if '.0' in text or 'e+' in text else text
+
+
+def record_id(entry, file, rec):
+    """The id of a record of a dated entry: the same in every copy of the repository, another one when anything that
+    the record says about its variable is another. `file`: the plain name of the file."""
+    said = json.dumps([entry, file, str(rec.get('name') or ''), str(rec.get('uuid') or ''), _content(rec)])
+    return hashlib.sha256(said.encode('utf-8')).hexdigest()[:16]
+
+
+def _candidate(e, f, v, rec, start, i, marks):
+    """One record that is in force and may be the value of its variable. v: the version of the file it is from
+    (version_of) or None."""
+    c = {'rec': rec, 'entry': e, 'file': f, 'v': v, 'start': start, 'i': i, 'said': isinstance(rec.get('saw'), list), '_id': None,
+         'over': bool(e.get('_over')) and str(rec.get('name') or rec.get('uuid') or '') in e['_over'].get((f, v), ())}
+    c['words'], words = _words_on(marks, e['name'], rec, lambda: _id_of(c))
+    c['wrong'], c['rights'] = [[w for w in words if w['mark'] == mark] for mark in ('skip', 'valid')]
+    # both: nobody has decided - the record stands, and so does what would stand without it
+    c['both'] = bool(c['wrong'] and c['rights'])
+    c['skip'] = c['wrong'][-1] if c['wrong'] and not c['both'] else None
+    c['right'] = c['rights'][-1] if c['rights'] and not c['both'] else None
+    return c
+
+
+def _id_of(c):
+    if c['_id'] is None:
+        c['_id'] = record_id(c['entry']['name'], c['file'], c['rec'])
+    return c['_id']
+
+
+def _rank(c):
+    # (of the versions of one file the one at the file's own place comes last: an exchange puts the later one there)
+    return (c['entry']['place'], c['entry']['written'], c['entry']['name'], (0, c['v'][1] + c['v'][2]) if c['v'] else (1, ''), c['start'], -c['i'])
+
+
+def _side_by_side(a, b):
+    """Whether two records without `saw` were written beside each other: in two versions of one file, or in two
+    entries of one moment."""
+    if a['entry']['name'] == b['entry']['name']:
+        return a['v'] != b['v']
+    return (a['entry']['place'], a['entry']['written']) == (b['entry']['place'], b['entry']['written'])
+
+
+def _own_time(c):
+    """The day from which a record holds when it names one of its own - other than the day it was written."""
+    if c['rec'].get('start_date') in (None, '') or c['start'][:8] == c['entry']['written'][:8]:
+        return None
+    return c['start']
+
+
+def _none_left(rs):
+    """Whoever says that a value is wrong leaves the others standing (`beside`). Where people who did not know that word
+    took out every one of those, nobody has decided: neither the one word nor the others count (nothing else was said
+    about them by somebody who knew it)."""
+    out = [c for c in rs if any(w['_beside'] for w in c['wrong'])]
+    if not out:
+        return
+    by_id, open_ = {}, set()
+    for c in rs:
+        by_id.setdefault(_id_of(c), []).append(c)
+    for c in out:
+        for w in c['wrong']:
+            left = [i for i in w['_beside'] if i in by_id and not any(_after(later, w) for later in by_id[i][0]['words'])]
+            if left and all(by_id[i][0]['skip'] for i in w['_beside'] if i in by_id):
+                open_.update([_id_of(c)], left)
+    for i in open_:
+        for c in by_id[i]:
+            c['skip'], c['both'] = None, True
+
+
+def _behind(starts, back):
+    """Every record that stands behind one of `starts` (their positions), by the links `back`."""
+    met, todo = set(), [x for s in starts for x in back[s]]
+    while todo:
+        x = todo.pop()
+        if x not in met:
+            met.add(x)
+            todo.extend(back[x])
+    return met
+
+
+def _decide(rs):
+    """(the record in force, the others that stand beside it and that nobody has decided on, {position in rs: why it is
+    set aside}, the ids of all that stand - None: the one in force and those beside it) of the records of one variable
+    - rs in the order of _rank(), at least one of them not skipped."""
+    live = [n for n, c in enumerate(rs) if not c['skip']]
+    if not any(c['said'] or c['v'] or c['rights'] or c['both'] for c in rs):
+        # nobody wrote here but imports and hands: the latest one, as ever
+        best = live[-1]
+        beside = [n for n in live[:-1] if _side_by_side(rs[n], rs[best])] if len(live) > 1 else []
+        return best, [n for n in beside if _says(rs[n]['rec']) != _says(rs[best]['rec'])], {}, None
+
+    # what stands right behind each one
+    at, back = {}, []
+    for n, c in enumerate(rs):
+        at.setdefault(_id_of(c), []).append(n)          # (two versions of a file may hold one and the same record)
+    for n, c in enumerate(rs):
+        links = set()
+        if c['said']:
+            # what its writer saw - without a value that begins on a later day: that one takes over then
+            till = max(c['start'], c['entry']['written'])
+            links = {m for i in c['rec']['saw'] for m in at.get(str(i), ())
+                     if not _own_time(rs[m]) or rs[m]['start'] <= till or rs[m]['entry']['name'] in c['entry']['_fixed']}
+            if c['entry']['_fixed']:
+                # the value that was said to be right, made better: what that word set aside stays aside
+                links.update(m for x in rs if x['right'] and x['entry']['name'] in c['entry']['_fixed']
+                             for w in x['rights'] for i in _ids(w.get('over')) for m in at.get(i, ()))
+        else:
+            last = None
+            for m in range(n - 1, -1, -1):
+                x = rs[m]
+                if x['said'] or x['rights'] or _side_by_side(x, c):
+                    continue
+                if last is not None and not _side_by_side(x, last):
+                    break
+                last = last or x
+                links.add(m)
+        back.append(links - {n})
+    # {a value that somebody said to be right: [(the entry of the word, what that person had before them)]} - of the words
+    # in force, and of those that they took the place of: such a word was said about a value that stood
+    right_of = {}
+    for m, c in enumerate(rs):
+        for w in c['words'] if c['rights'] else ():
+            if w['mark'] == 'valid' and w['_knew'] is not None and any(x is w or _after(x, w) for x in c['rights']):
+                had = [x for i in _ids(w.get('over')) for x in at.get(i, ())]
+                right_of.setdefault(m, []).append((w, set(had) | _behind(had, back)))
+
+    def apart(m, n):
+        """The words that say that the value m is right and that know nothing of the record n, nor its writer of them: n
+        does not replace m then. (A record of a person that does not say which words were there replaces what it saw.)"""
+        knew = rs[n]['rec'].get('knew') if rs[n]['said'] else []
+        return [w for w, had in right_of.get(m, ()) if n not in had and w['_entry'] not in _ids(knew)] if isinstance(knew, list) else []
+
+    for m in right_of:
+        name, id_ = rs[m]['entry']['name'], _id_of(rs[m])
+        for n, x in enumerate(rs):
+            fixed = x['entry']['_fixed']
+            if m in back[n] and name not in fixed and any(
+                    # (not a correction of a value that was said to be right instead of this one, by somebody who knew the word)
+                    not any(y['right'] and y['entry']['name'] in fixed and _after(z, w) and id_ in _ids(z.get('over')) for y in (rs if fixed else ()) for z in y['rights'])
+                    for w in apart(m, n)):
+                back[n].discard(m)
+
+    again = lambda h, seen: not rs[h]['said'] and (_says(rs[h]['rec']), _own_time(rs[h])) in seen
+    pairs = lambda ns: {(_says(rs[m]['rec']), x) for m in ns for x in (_own_time(rs[m]), None)}
+    names = {c['entry']['name'] for c in rs}
+    first = lambda n: (rs[n]['entry']['_fixed'] or (rs[n]['entry']['name'],))[-1]
+
+    def standing(live):
+        """(what nothing of `live` replaces, the same without the imports that say nothing new, why one was left out)."""
+        covered, why = _behind(live, back), {}
+        for n in live:
+            # of a file that lies there in two versions: a value that somebody wrote over later, where another one is left
+            c = rs[n]
+            if c['over'] and not c['rights'] and any(not rs[m]['over'] and rs[m]['file'] == c['file'] and rs[m]['entry']['name'] == c['entry']['name'] for m in live):
+                if n not in covered:
+                    why[n] = 'somebody wrote over it later'
+                covered.add(n)
+        after = {}
+        for n in live:
+            # a correction stands at the place of what it corrects, to the first: whoever came after that one came after it
+            fixed = rs[n]['entry']['_fixed']
+            if fixed and n not in covered:
+                if fixed[-1] not in after:
+                    others = [m for m in live if first(m) != fixed[-1]]
+                    after[fixed[-1]] = others, {(rs[m]['entry']['name']) for m in _behind(others, back)}
+                others, met = after[fixed[-1]]
+                known = not names.isdisjoint(fixed)
+                if met.intersection(fixed) if known else any(rs[m]['entry']['place'] > rs[n]['entry']['place'] for m in others):
+                    # (but for a correction that somebody said to be right, where none of those who came after knew that)
+                    if n not in right_of or not all(apart(n, m) for m in others if (
+                            any(rs[p]['entry']['name'] in fixed for p in _behind([m], back)) if known else rs[m]['entry']['place'] > rs[n]['entry']['place'])):
+                        covered.add(n)
+        there = [n for n in live if n not in covered] or live[-1:]
+        heads = list(there)
+        if len(heads) > 1:
+            # an import that says again what a person had seen and replaced
+            for g in [n for n in there if rs[n]['said']]:
+                old = pairs(m for p in {g} | _behind([g], back) if rs[p]['said'] for i in rs[p]['rec']['saw'] for m in at.get(str(i), ()))
+                for h in list(heads):
+                    if not rs[h]['rights'] and again(h, old):
+                        heads.remove(h)
+                        why[h] = 'says again what was replaced'
+        return there, heads, why
+
+    there, heads, why = standing(live)
+    without = [n for n in live if not rs[n]['both']]
+    if len(without) < len(live) and without and len({_says(rs[n]['rec']) for n in heads}) == 1 and any(rs[n]['both'] for n in heads):
+        # one value, and nobody has decided whether it is right or wrong: beside it stands what would stand without it
+        more = standing(without)
+        there, heads = (sorted(set(a) | set(b)) for a, b in zip((there, heads), more))
+        why = {n: x for n, x in why.items() if n not in heads}
+    stand = [_id_of(rs[n]) for n in there]
+
+    since = lambda n: (_own_time(rs[n]) or rs[n]['entry']['place'], n)
+    best = max(heads, key = since)
+    right = [n for n in heads if rs[n]['right']]
+    if right:
+        r = max(right, key = lambda n: rs[n]['right']['_turn'])
+        # what each of these words set aside, with all that stands behind it
+        aside = [(w, [m for i in _ids(w.get('over')) for m in at.get(i, ())]) for w in rs[r]['rights']]
+        aside = [(w, set(ns) | _behind(ns, back)) for w, ns in aside]
+        # (a value that begins on a later day than this one, and that was not there when the word was given, takes over on its day)
+        if not (_own_time(rs[best]) and since(best)[0][:8] > since(r)[0][:8] and not any(best in ns for w, ns in aside)):
+            best = r
+            for w, ns in aside:
+                old = pairs(ns)
+                for h in [h for h in heads if h != r and (h in ns or again(h, old))]:
+                    # (not where somebody said the same of that one, and neither knew of the other's word)
+                    if all(_after(w, x) for x in rs[h]['rights']):
+                        heads.remove(h)
+                        why[h] = 'set aside: the other value was said to be right' + (' by %s' % w['by'] if w.get('by') else '')
+    mine = _says(rs[best]['rec'])
+    # (a value of its own time takes over on its day from what was said before that day, and that is no question)
+    begins = (_own_time(rs[best]) or '')[:8]
+    beside = [h for h in heads if h != best and _says(rs[h]['rec']) != mine
+              and not begins > max(since(h)[0], rs[h]['entry']['written'])[:8]]
+    return best, beside, why, stand
+
+
+def _who(c):
+    """How an answer names a record among several: {'id', 'entry', 'file', 'value' (or the 'record'), 'by', 'at'}."""
+    e, rec = c['entry'], c['rec']
+    out = {'id': _id_of(c), 'entry': e['name'], 'file': version_name(c['file'], c['v'][1], c['v'][2]) if c['v'] else c['file']}
+    rest = {k: v for k, v in rec.items() if k not in SAID and k != 'name' and not str(k).startswith('_')}
+    out.update({'value': rec['value']} if list(rest) == ['value'] else {'value': None, 'gone': True} if rec.get('gone') is True else {'record': rest})
+    for k in ('by', 'source'):
+        if rec.get(k):
+            out[k] = rec[k]
+    w = c['v'][1] if c['v'] else e['written']
+    out['at'] = rec.get('at') or ('%s-%s-%sT%s:%s:%sZ' % (w[:4], w[4:6], w[6:8], w[8:10], w[10:12], w[12:14]) if c['v'] or _named(e['name'])[1]
+                                  else '%s-%s-%s' % (w[:4], w[4:6], w[6:8]))
+    return out
+
+
+def _others(rs, best, beside, f):
+    """What stands beside the record in use, as an answer names it (_who), the latest first. Where that record is the only
+    value there is, right for one person and wrong for another: that there would be none, with who said that it is wrong."""
+    if beside or not best['both'] or not all(c['both'] for c in rs if not c['skip']):
+        return [_who(rs[m]) for m in reversed(beside)]
+    words = {w['_entry']: w for c in rs for w in c['wrong'] if c['both']}
+    return [dict({'id': '', 'entry': k, 'file': f, 'value': None, 'gone': True, 'at': w.get('at') or k}, **({'by': w['by']} if w.get('by') else {}))
+            for k, w in sorted(words.items(), reverse = True)]
+
+
+def set_open(met):
+    """The open values that a call has met so far (None: none), set for this thread. -> what was there before."""
+    before = getattr(_tls, 'open', None)
+    _tls.open = met
+    return before
+
+
+def open_values(clear = False):
+    """The open values that the reads of this call met: [{'artifact': '<category>::<artifact>', 'record':
+    '<file>:<variable>', 'used', 'others'}] - each one once, in values that JSON can write. clear: forget them."""
+    met = getattr(_tls, 'open', None)
+    out = list(met.values()) if met else []
+    if clear:
+        _tls.open = None
+    return out
+
+
+_no_question = {}                                       # {_look_key(): the state of its files that holds no question}
+_nothing_open = {}                                      # the same for one day, learned by reading the records: in the memory of this process alone
+
+
+def _state_of(artifact_path, folder):
+    """(the state of the files of an artifact's dated entries - names, sizes, times -, [the files in clear], whether one is
+    sealed) - or None where the artifact has none."""
+    base = os.path.join(artifact_path, folder)
+    files, state_, sealed = [], [], False
+    try:
+        for e in os.scandir(base):
+            if not RE_DAY.match(e.name) or not e.is_dir():
+                continue
+            for f in os.scandir(e.path):
+                low = f.name.lower()
+                if low.endswith(('.yaml', '.yml', '.json', SUFFIX)):
+                    s = f.stat()
+                    state_.append((e.name, f.name, s.st_mtime_ns, s.st_size))
+                    if low.endswith(SUFFIX):
+                        sealed = True
+                    else:
+                        files.append(f)
+    except OSError:
+        if not os.path.isdir(base):
+            return None
+        raise
+    return hashlib.sha256(json.dumps(sorted(state_)).encode('utf-8', 'replace')).hexdigest()[:16], files, sealed
+
+
+def _look_key(artifact_path, folder):
+    """How an artifact is called where a look at it is kept: 24 digits of its path (a file of them names nothing)."""
+    return hashlib.sha256(('%s|%s' % (os.path.normcase(os.path.abspath(artifact_path)), folder)).encode('utf-8', 'surrogatepass')).hexdigest()[:24]
+
+
+def _remember(table, key, state_):
+    if len(table) > 100000:
+        table.clear()
+    table[key] = state_
+
+
+def open_of(artifact_path, folder = 'ck'):
+    """The values of one artifact that wait for a person's word, as everything stands today: [{'artifact', 'record',
+    'used', 'others'}] (state's `open`, without the imports of one moment that differ among themselves)."""
+    looked = _state_of(artifact_path, folder)
+    if looked is None:
+        return []
+    before, _tls.open = getattr(_tls, 'open', None), {}
+    try:
+        with one_pass():
+            state(artifact_path, moment(ck_day()), None, None, folder)
+        rows = list(_tls.open.values())
+    finally:
+        _tls.open = before
+    if not rows and run_known() in (None, ''):
+        _remember(_nothing_open, _look_key(artifact_path, folder), '%s|%s' % (looked[0], ck_day()))
+    return rows
+
+
+def may_wait(artifact_path, folder = 'ck'):
+    """A quick look at an artifact: False when none of its values can wait for a person's word - no record of it says
+    what its writer saw, and no file of it has a second version; or its records were read (open_of) and held no
+    question. The files are looked at, not parsed, and only again when one of them changed; a sealed file is not looked
+    into (True)."""
+    try:
+        looked = _state_of(artifact_path, folder)
+    except OSError:
+        return True
+    if looked is None:
+        return False
+    state_, files, sealed = looked
+    key = _look_key(artifact_path, folder)
+    if state_ == _no_question.get(key) or run_known() in (None, '') and _nothing_open.get(key) == '%s|%s' % (state_, ck_day()):
+        return False
+    if sealed or any('~' in f.name for f in files):
+        return True
+    for f in files:
+        with open(f.path, 'rb') as h:
+            text = h.read()
+        if b'saw' in text or b'knew' in text:
+            return True
+    _remember(_no_question, key, state_)
+    return False
+
+
+def look_over(artifact_paths, kept = None, folder = 'ck'):
+    """may_wait() over many artifacts, for a process that will ask for them again: what the looks found is kept in memory
+    and, with `kept` (a file), for the next process too - digits of the paths and of the state of their files, no name and
+    no value. A kept file that is gone or cannot be read costs one full look."""
+    if kept and os.path.isfile(kept):
+        try:
+            with open(kept, encoding = 'utf-8') as h:
+                known = json.load(h)
+            for k, v in (known.items() if isinstance(known, dict) else ()):
+                if isinstance(v, str):
+                    _no_question.setdefault(k, v)
+        except (OSError, ValueError):
+            pass
+    before = dict(_no_question)
+    for p in artifact_paths:
+        may_wait(p, folder)
+    if kept and _no_question != before or kept and not os.path.isfile(kept):
+        new = '%s.%s.tmp' % (kept, os.urandom(4).hex())
+        try:
+            with open(new, 'w', encoding = 'utf-8') as h:
+                json.dump(_no_question, h)
+            os.replace(new, kept)
+        except OSError:                                         # (kept for speed alone: a disk that refuses it stops nothing)
+            try:
+                os.remove(new)
+            except OSError:
+                pass
+
+
+def say_open(rows, most = 5, used = True):
+    """The open values said to a person at a console: which value is used, what else stands there, and how to decide.
+    used: a command has just computed with them (else: they are listed)."""
+    def say(line):
+        try:
+            print(line)
+        except UnicodeEncodeError:                      # (a console that does not know the letters of a name: no reason to stop)
+            to = getattr(sys.stdout, 'encoding', None) or 'ascii'
+            print(line.encode(to, 'backslashreplace').decode(to, 'replace'))
+    def text(x):
+        v = 'no longer there' if x.get('gone') else x['value'] if 'value' in x else x['record']
+        who = str(x.get('by') or x.get('source') or '').split(',')[0]
+        return '%s (%s%s)' % (v if isinstance(v, (str, int, float)) else json.dumps(v, default = str), who + ', ' if who else '', x['at'])
+    if used:
+        say('cMeta warning: %s used here, and nobody has decided yet:'
+              % ('a value with another one beside it is' if len(rows) == 1 else '%d values with others beside them are' % len(rows)))
+    else:
+        say('cMeta info: %d value(s) need a decision - the first one of each line is used until then:' % len(rows))
+    for o in rows[:most]:
+        category, artifact = o['artifact'].split('::', 1)
+        say('  %s %s, %s = %s - also %s' % (category, artifact, o['record'], text(o['used']), ', '.join(text(x) for x in o['others'])))
+        say('    the right one: cx %s ck_mark %s --id=%s --right   (%s)'
+              % (category, artifact, o['used']['id'], 'or --id=%s' % o['others'][0]['id'] if o['others'][0]['id'] else 'or --wrong'))
+    if len(rows) > most:
+        say('  ... and %d more' % (len(rows) - most))
+
+
+def _met_open(path, row):
+    met = getattr(_tls, 'open', None)
+    if met is None:
+        met = _tls.open = {}
+    if len(met) < 1000:
+        said = dict({'artifact': '::'.join(pathlib.PurePath(path).parts[-2:])}, **row)
+        met[(path, row['record'])] = json.loads(json.dumps(keys_as_text(said), default = str))
+
+
+def _ck_taken(c, f, name = None):
+    """How a read says a record (or a snapshot) that a skip took away: {'entry', 'file', 'name', 'by', 'reason'}."""
+    out = {'entry': c['entry']['name'], 'file': f}
+    if name is not None:
+        out['name'] = name
+    out['by'] = c['skip']['_entry']
+    if c['skip'].get('reason'):
+        out['reason'] = str(c['skip']['reason'])
+    return out
+
+
+def state(artifact_path, as_at_date = None, known_at = None, file = None, folder = 'ck', planned = False, strict = False,
+          pins = None, heads = None, extra = None):
+    """The records of an artifact in force at a moment, by the rules above, with what the read used:
+    {'records': [...each with _entry and _file], 'snapshots': {file: {'_entry', 'data', 'kept'}} (as snapshots() gives
+    them), 'used': {'<file>:<name>': '<entry>'}, 'alternatives': {...: [{'entry', 'why', 'record'}]}, 'open':
+    [{'record': '<file>:<name>', 'used', 'others'}: values that stand beside the one used, and nobody has decided -
+    each {'id', 'entry', 'file', 'value' (or 'record'), 'by', 'at'}; the only value there is, called right and wrong:
+    the other one is {'id': '', 'gone': True, ...} with who said wrong; the record used carries the others too, as
+    `_also`, where a person wrote one of them], 'repeats': [...], 'skipped': [{'entry', 'file', 'name', 'by', 'reason'}: what a skip took that would have
+    been in force], 'problems': [...], 'pins': {...}, 'as_at', 'known_at' (both as they resolved, to the second: given
+    back, they give this read again), 'hash'} - the hash is of what was used (the records, the snapshots, the pins),
+    not of the moments asked: two reads that used the same have the same hash. pins: {'<name>' | '<file>:<name>' |
+    '*': '<entry>'} - one that names nothing that is there raises Refused. A file that does not parse (or whose `list`
+    holds no records) raises Refused where the read goes by its entry, and is said under problems elsewhere. A strict
+    read with open values or problems raises Refused. heads: a dictionary that is filled for a writer - {'<file>:<name>':
+    {'stand': [the ids of the records that stand], 'used': the id of the one in force, 'ids': [(entry, id) of every one],
+    'says': {id: what it says}, 'place': {id: ...}}}. extra: an entry of marks that is not written yet (_not_yet)."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder, extra)
+    marks = _skips(vis)
+    cand, order, later, later_order, repeats, snaps, sets = {}, [], {}, [], [], [], []
+    for e in sorted(vis, key = lambda e: (e['place'], e['written'], e['name']), reverse = True):
+        aside = _skipped(marks, e['name'])
+        whole = []
+        if e['place'] <= asked:
+            sets.extend((e, i, m) for i, m in enumerate(e['marks']) if m['mark'] == 'set' and _record_file(str(m['file']), file))
+        for f in e['files']:
+            if not _record_file(f, file):
+                continue
+            v = version_of(f) if '~' in f else None
+            data, why = _entry_file(e, f, asked, aside or heads is not None)       # (a writer goes on past a broken file)
+            items = data.get('list') if isinstance(data, dict) else data if isinstance(data, list) else None
+            if why is None and items is not None and not isinstance(items, (list, str, dict)):
+                why = 'holds no list of records (its list is %s)' % ('a number' if isinstance(items, (int, float)) else 'no list')
+                if e['place'] <= asked and not aside and heads is None:
+                    raise Refused('%s/%s %s: the read goes by this entry and stops here - mend the file, or set the '
+                                  'entry aside (a skip)' % (e['name'], f, why))
+            if why is not None:
+                problems.append('%s/%s %s: the read went on without it' % (e['name'], f, why))
+                continue
+            if isinstance(data, dict) and not isinstance(items, list):
+                # a whole dictionary: a snapshot, in force by the place of its entry alone
+                if e['place'] <= asked:
+                    whole.append((v[0] if v else f, v, data))
+                continue
+            if v:
+                f = v[0]                                # (a version of a file: its records are records of that file)
+
+            seen = set()
+            for i, rec in enumerate(items or []):
+                if not isinstance(rec, dict):
+                    continue
+                name = str(rec.get('name') or rec.get('uuid') or '')
+                if not name:
+                    continue
+                sd = str(rec.get('start_date') or '')
+                start = _start(sd) if sd else e['place']
+                if start is None:
+                    # no date at all: read as it was before entries had times - held back while the first 8 digits
+                    # of the text are later than the day asked, else a record without a start_date - and said
+                    digits = re.sub(r'[^0-9]', '', sd)[:8]
+                    said = '%s/%s: the start_date of %s is no date (%r)' % (e['name'], f, name, sd[:40])
+                    if said not in problems:
+                        problems.append(said)
+                    if e['place'] <= asked and digits > asked[:8]:
+                        lk = (f, name, digits)
+                        if planned and lk not in later:
+                            later[lk] = dict(rec, _entry = e['name'], _file = f, _planned = True)
+                            later_order.append(lk)
+                        continue
+                    sd, start = '', e['place']
+                key = (f, name)
+                if start > asked:
+                    # planned: never the record in force; listed after the others with planned=True
+                    lk = (f, name, start[:8])
+                    if planned and sd and lk not in later:
+                        later[lk] = dict(rec, _entry = e['name'], _file = f, _planned = True)
+                        later_order.append(lk)
+                    continue
+                if key in seen and (e['name'], f, name) not in repeats:
+                    repeats.append((e['name'], f, name))
+                seen.add(key)
+                if key not in cand:
+                    cand[key] = []
+                    order.append(key)
+                cand[key].append(_candidate(e, f, v, rec, start, i, marks))
+        if whole:
+            snaps.append((e, aside, whole))
+    if asked == NOW:
+        asked = _as_of(vis, [c for rs in cand.values() for c in rs], sets, file)
+        for key in list(order) if asked != NOW else ():
+            for c in cand[key]:
+                if c['start'] > asked and planned and c['rec'].get('start_date'):
+                    lk = (key[0], key[1], c['start'][:8])
+                    if lk not in later:
+                        later[lk] = dict(c['rec'], _entry = c['entry']['name'], _file = key[0], _planned = True)
+                        later_order.append(lk)
+            cand[key] = [c for c in cand[key] if c['start'] <= asked]
+            if not cand[key]:
+                del cand[key]
+                order.remove(key)
+    for key, found in _into_dictionaries(cand, {f for e, aside, whole in snaps for f, v, data in whole if set(data) != {'list'}}):
+        sets.extend(found)
+        order.remove(key)
+
+    records_, used, alts, open_, pinned, taken, met = [], {}, {}, [], {}, [], set()
+    pins, by_people = dict(pins or {}), {}
+
+    def choose(label, name, f, rs):
+        """The record of one variable that is used (None: every one is skipped), with what is said about the others.
+        rs: in the order of _rank()."""
+        _none_left(rs)
+        live = [c for c in rs if not c['skip']]
+        taken.extend(_ck_taken(c, f, name) for c in rs if c['skip'] and (not live or _rank(c) > _rank(live[-1])))
+        pin = pins.get(label) or pins.get(name) or pins.get('*')
+        got = [n for n, c in enumerate(rs) if c['entry']['name'] == pin] if pin else []
+        if got:
+            pinned[label] = pin
+            met.add(label if pins.get(label) else name if pins.get(name) else '*')
+            n, beside, why, stand = got[-1], [], {}, None
+        elif pin and (pins.get(label) or pins.get(name)):
+            raise Refused('the pinned entry %s holds no record %s in force and known at these moments' % (pin, label))
+        elif live:
+            n, beside, why, stand = _decide(rs)         # ('*': the entry pins the names it holds, the others follow the rules)
+        else:
+            return None
+        best = rs[n]
+        if heads is not None:
+            heads[label] = {'stand': stand or [_id_of(rs[m]) for m in [n] + beside], 'ids': [(c['entry']['name'], _id_of(c)) for c in rs],
+                            'says': {_id_of(c): _says(c['rec']) for c in rs}, 'place': {_id_of(c): c['entry']['place'] for c in rs},
+                            'used': _id_of(best)}
+        others = _others(rs, best, beside, f) if stand is not None else [_who(rs[m]) for m in reversed(beside)]
+        if others:
+            row = {'record': label, 'used': _who(best), 'others': others}
+            open_.append(row)
+            if stand is not None:
+                # (two entries of one moment that hold no word of a person are said by this answer alone, as before)
+                by_people[label] = row['others']
+                if heads is None:                       # (a writer looks at what stands there: that is no use of it)
+                    _met_open(artifact_path, row)
+        used[label] = best['entry']['name']
+        a = []
+        for m, c in enumerate(rs):
+            if c is best:
+                continue
+            ahead = _rank(c) > _rank(best)
+            if c['skip']:
+                if ahead or c['entry']['place'] == best['entry']['place']:
+                    a.append((c, 'skipped by %s%s' % (c['skip']['_entry'], (': ' + str(c['skip']['reason'])) if c['skip'].get('reason') else '')))
+            elif m in beside:
+                a.append((c, 'says something else, and nobody has decided'))
+            elif m in why:
+                a.append((c, why[m]))
+            elif label in pinned and ahead:
+                a.append((c, 'the rules would choose it (pinned away)'))
+            elif c['entry']['place'] == best['entry']['place'] and c['entry']['name'] != best['entry']['name']:
+                a.append((c, 'written at the same moment, and says the same' if c['entry']['written'] == best['entry']['written']
+                          and _says(c['rec']) == _says(best['rec']) else 'corrected by %s' % best['entry']['name'] if best['entry']['corrects']
+                          else 'replaced by %s' % best['entry']['name']))
+        if a:
+            alts[label] = [{'entry': c['entry']['name'], 'record': c['rec'], 'why': said_} for c, said_ in a]
+        return best
+
+    for key in order:
+        f, name = key
+        label = '%s:%s' % (f, name)
+        best = choose(label, name, f, sorted(cand[key], key = _rank))
+        if best is None:
+            continue
+        out = dict(best['rec'], _entry = best['entry']['name'], _file = f)
+        if best['entry']['corrects']:
+            out['_corrects'] = best['entry']['corrects']
+        if label in by_people:
+            out['_also'] = by_people[label]
+        records_.append(out)
+
+    # the snapshots in force - and those that a skip took
+    snapshots_, passed = {}, {}
+    copies = [(e, aside, v, f, data) for e, aside, whole in reversed(snaps) for f, v, data in whole]
+    copies.sort(key = lambda x: (x[0]['place'], x[0]['written'], x[0]['name'], (0, x[2][1] + x[2][2]) if x[2] else (1, '')))
+    for f, value in _whole(copies, sets, marks, choose, asked, every = heads is not None).items():
+        snapshots_[f] = value
+    for e, aside, v, f, data in copies:
+        passed[f] = passed.get(f, []) + [{'entry': e, 'skip': aside}] if aside else []
+    for f in sorted(passed):
+        taken.extend(_ck_taken(c, f) for c in passed[f])
+
+    for what in pins:
+        if what not in met:
+            raise Refused('the pin %s@%s names nothing that is there: no record of that name in that entry is in force '
+                          'and known at these moments' % (what, pins[what]))
+
+    if strict and (open_ or problems):
+        said_ = []
+        if open_:
+            said_.append('values that nobody has decided on: ' + '; '.join(
+                '%s in %s' % (o['record'], ' and '.join(sorted(set(x['entry'] for x in [o['used']] + o['others'])))) for o in open_))
+        if problems:
+            said_.append('problems: ' + '; '.join(problems))
+        raise Refused(' - '.join(said_))
+    stamp = {'used': used, 'records': [_plain(r) for r in records_], 'pins': pinned}
+    if snapshots_:
+        stamp['snapshots'] = {f: {'_entry': s['_entry'], 'data': s['data']} for f, s in snapshots_.items()}
+    try:
+        stamp = json.dumps(stamp, sort_keys = True, default = str)
+    except TypeError:
+        stamp = json.dumps(keys_as_text(stamp), sort_keys = True, default = str)     # keys of several kinds side by side
+    return {'records': records_ + [later[k] for k in sorted(later_order, key = lambda k: (k[2], k[0], k[1]))],
+            'snapshots': snapshots_, 'used': used, 'alternatives': alts, 'open': open_,
+            'repeats': [{'entry': e, 'record': '%s:%s' % (f, n)} for e, f, n in repeats], 'skipped': taken,
+            'problems': problems, 'pins': pinned,
+            'as_at': asked, 'known_at': said, 'hash': hashlib.sha256(stamp.encode('utf-8')).hexdigest()[:16]}
+
+
+def _as_of(vis, found, sets, file):
+    """The moment of a read that names none: everything that is there (NOW) - and where a value begins later than today
+    in an artifact that people write about, the end of today, or the moment of the latest entry when a clock is ahead:
+    given back, it gives the same answer. found: the records read; sets: [(entry, position, mark)] (`set`); file: the
+    read was asked for this file alone."""
+    today = max([moment(ck_day())] + [e['_seen'] for e in vis])
+    starts = [c['start'] for c in found if 'start' in c] + [_start(str(m['start_date'])) or '' for e, i, m in sets if m.get('start_date')]
+    if not any(x > today for x in starts):
+        return NOW
+    people = any(c['said'] for c in found) or any(isinstance(m.get('saw'), list) for e, i, m in sets)
+    if not people and file:                             # (the answer is the same for every file of the artifact)
+        people = any(isinstance(rec.get('saw'), list) for e in vis for f, rec, i in _held(e))
+    return today if people else NOW
+
+
+def _into_dictionaries(cand, forms):
+    """[((file, name), [its records as marks `set`])] of the variables that people alone wrote as records in a file that
+    is a whole dictionary in another entry (the copy that they had did not hold that one yet): the same as setting them
+    there. cand: {(file, name): [records]}; forms: the files that are whole dictionaries."""
+    out = []
+    for key in [k for k in cand if k[0] in forms]:
+        found = [_as_set(c) for c in cand[key]]
+        if all(found):
+            out.append((key, found))
+    return out
+
+
+def _as_set(c):
+    """(entry, position, mark) of a record that a person wrote about one variable, as the mark `set` that says the same;
+    None for any other record."""
+    rec = c['rec']
+    if not c['said'] or 'value' not in rec or not rec.get('name') or set(rec) - {'name', 'value', 'by', 'at', 'saw', 'knew', 'uuid', 'start_date', 'source'}:
+        return None
+    return c['entry'], c['i'], dict(rec, mark = 'set', file = c['file'])
+
+
+def _whole(copies, sets, marks, choose, asked, every = False):
+    """{file: {'_entry', 'data', 'kept'}} - the whole dictionaries (snapshots) in force: of each file the latest copy
+    not set aside, with the variables that other copies of the same day hold, and those that a person set (_from: {the
+    variable: its entry}, for the ones that come from elsewhere). copies: [(entry, its skip, version, file, data)],
+    oldest first. sets: [(entry, position, mark)] - the marks `set`. choose: what decides one variable. every: each
+    variable goes through choose, also where one copy alone is there (for a writer)."""
+    out = {}
+    for f in dict.fromkeys([x[3] for x in copies] + [str(m['file']) for e, i, m in reversed(sets)]):
+        mine = [x for x in copies if x[3] == f]
+        live = [x for x in mine if not x[1]]
+        fixed = {x[0]['name']: x[0]['corrects'] for x in live if x[0]['corrects']}
+        gone = set()
+        for name in fixed:
+            # a correction stands for the whole of the copy that it corrects, and of what that one corrects (a ring of
+            # corrections corrects nothing)
+            way = [name]
+            while fixed.get(way[-1]) and fixed[way[-1]] not in way:
+                way.append(fixed[way[-1]])
+            if not fixed.get(way[-1]):
+                gone.update(way[1:])
+        live = [x for x in live if x[0]['name'] not in gone]
+        by_hand = sorted(((e, i, m) for e, i, m in sets if str(m['file']) == f), key = lambda x: (x[0]['place'], x[0]['written'], x[0]['name'], x[1]))
+        if not live and not by_hand:
+            continue
+        last = live[-1] if live else None
+        day = last[0]['place'][:8] if live else None
+        near = [x for x in live if x[0]['place'][:8] == day]
+        if len(near) < 2 and not by_hand and not every:
+            out[f] = {'_entry': last[0]['name'], 'data': last[4], 'kept': len(mine)}
+            continue
+
+        names = {str(m['name']) for e, i, m in by_hand}
+        data = dict(last[4]) if live else {}
+        text = {str(k): k for x in reversed(live) for k in x[4]}               # (a key may be a number: found by its text)
+        came = {}
+        for name in list(dict.fromkeys([str(k) for x in reversed(near) for k in x[4]] + [str(m['name']) for e, i, m in by_hand])):
+            k = text.get(name, name)
+            rs = []
+            for n, (e, aside, v, f_, d) in enumerate(live if name in names else near):
+                if k in d:
+                    rs.append(_candidate(e, f, v, {'name': name, 'value': d[k]}, e['place'], 0, marks))
+                elif rs and any(c['entry']['place'][:8] != e['place'][:8] for c in rs):
+                    # a copy of a later day that no longer holds the variable: it is gone from there on
+                    rs.append(_candidate(e, f, v, {'name': name, 'gone': True}, e['place'], 0, marks))
+            for e, i, m in by_hand:
+                if str(m['name']) == name:
+                    rec = {x: y for x, y in m.items() if x not in ('mark', 'file', 'reason')}
+                    rec['saw'] = m['saw'] if isinstance(m.get('saw'), list) else []
+                    start = _start(str(m['start_date'])) if m.get('start_date') else None
+                    rs.append(_candidate(e, f, None, rec, start or e['place'], i, marks))
+            rs = [c for c in rs if c['start'] <= asked]
+            best = choose('%s:%s' % (f, name), name, f, sorted(rs, key = _rank)) if rs else None
+            if best is None or best['rec'].get('gone'):
+                data.pop(k, None)
+                continue
+            data[k] = best['rec'].get('value')
+            if not live or best['entry']['name'] != last[0]['name'] or best['v'] != last[2]:
+                came[name] = best['entry']['name']
+        out[f] = {'_entry': last[0]['name'] if live else by_hand[-1][0]['name'], 'data': data, 'kept': len(mine)}
+        if came:
+            out[f]['_from'] = came
+    return out
+
+
+def records(artifact_path, as_at_date = None, file = None, folder = 'ck', planned = False, known_at = None, strict = False,
+            pins = None):
+    """The records of an artifact as of a date: from each YAML file of its dated entries (or only the files named
+    `file`), the record in force of each name by the rules above; a record whose start_date is later than the date
+    is left out (planned = True keeps them, after the others). Each record carries `_entry` (the folder it came
+    from) and `_file`. state() says more: what was used, what was set aside, conflicts, a hash."""
+    return state(artifact_path, as_at_date, known_at, file, folder, planned, strict, pins)['records']
+
+
+def snapshots(artifact_path, as_at_date = None, file = None, folder = 'ck', known_at = None):
+    """The snapshots of an artifact as of a date: for each YAML / JSON file name of its dated entries that holds a
+    whole dict (not a list of records), the one in force - {file: {'_entry', 'data', 'kept'}} (`kept`: how many dated
+    copies of that file there are up to the date; `_from`: the variables that come from another entry of the same day,
+    or that a person set, with their entry). An entry marked as skipped is passed over. A file that does not
+    parse raises Refused where the read goes by its entry, and is passed over elsewhere (state() says it)."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder)
+    marks = _skips(vis)
+    copies, sets, lists = [], [], {}
+    for e in sorted(vis, key = lambda e: (e['place'], e['written'], e['name'])):
+        if e['place'] > asked:
+            continue
+        aside = _skipped(marks, e['name'])
+        sets.extend((e, i, m) for i, m in enumerate(e['marks']) if m['mark'] == 'set' and _record_file(str(m['file']), file))
+        for f in e['files']:
+            if not _record_file(f, file):
+                continue
+            data, why = _entry_file(e, f, asked, aside)
+            v = version_of(f) if '~' in f else None
+            items = data.get('list') if isinstance(data, dict) else data
+            if why is None and isinstance(items, list):
+                for i, rec in enumerate(items):
+                    if isinstance(rec, dict) and ((_start(str(rec['start_date'])) if rec.get('start_date') else None) or '') <= asked:
+                        c = {'entry': e, 'file': v[0] if v else f, 'i': i, 'rec': rec, 'said': isinstance(rec.get('saw'), list)}
+                        lists.setdefault((c['file'], str(rec.get('name') or rec.get('uuid') or '')), []).append(c)
+            elif why is None and isinstance(data, dict):
+                copies.append((e, aside, v, v[0] if v else f, data))
+    for key, found in _into_dictionaries(lists, {x[3] for x in copies if set(x[4]) != {'list'}}):
+        sets.extend(found)
+    if asked == NOW:
+        asked = _as_of(vis, [c for rs in lists.values() for c in rs], sets, file)
+    copies.sort(key = lambda x: (x[0]['place'], x[0]['written'], x[0]['name'], (0, x[2][1] + x[2][2]) if x[2] else (1, '')))
+
+    def choose(label, name, f, rs):
+        _none_left(rs)
+        if all(c['skip'] for c in rs):
+            return None
+        n, beside, why, stand = _decide(rs)
+        others = _others(rs, rs[n], beside, f) if stand is not None else []
+        if others:
+            _met_open(artifact_path, {'record': label, 'used': _who(rs[n]), 'others': others})
+        return rs[n]
+
+    return _whole(copies, sets, marks, choose, asked)
+
+
+def timeline(artifact_path, known_at = None, folder = 'ck', as_at_date = None):
+    """The entries as they stand in the timeline, by place (what corrects an entry comes right after it):
+    [{'name', 'written', 'place', 'corrects', 'tag', 'files', 'marks'}] - every entry visible at known_at; with a
+    date (as_at) those that stand not later than it, and the word as_at for known_at is that moment: the chain as it
+    was known then."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date if as_at_date not in (None, '') else 'now', known_at, folder)
+    rows = sorted((e for e in vis if e['place'] <= asked), key = lambda e: (e['place'], e['written'], e['name']))
+    return [{k: e[k] for k in ('name', 'written', 'place', 'corrects', 'tag', 'files', 'marks')} for e in rows]
+
+
+def _held(e):
+    """[(the plain name of its file, record, its id)] of everything an entry holds: the records of its files, the
+    variables of its whole dictionaries, and those that a person set (its marks `set`)."""
+    out = []
+    for f in e['files']:
+        if not _record_file(f, None):
+            continue
+        data, why = _parsed(os.path.join(e['path'], f))
+        v = version_of(f) if '~' in f else None
+        items = data.get('list') if isinstance(data, dict) else data
+        if isinstance(data, dict) and not isinstance(items, list):
+            items = [{'name': str(k), 'value': x} for k, x in data.items()]
+        out.extend((v[0] if v else f, rec) for rec in (items if isinstance(items, list) else []) if isinstance(rec, dict))
+    out.extend((str(m['file']), {k: x for k, x in m.items() if k not in ('mark', 'file', 'reason')}) for m in e['marks'] if m['mark'] == 'set')
+    return [(f, rec, record_id(e['name'], f, rec)) for f, rec in out]
+
+
+def find_record(artifact_path, rid, folder = 'ck'):
+    """(the entry, the plain name of the file, the record) of an id (record_id), or None."""
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    return next(((e['name'], f, rec) for e in vis for f, rec, i in _held(e) if i == str(rid)), None)
+
+
+def mark_changes(artifact_path, mark, folder = 'ck', again = False):
+    """Why a mark would change nothing - None when it changes what is read. `mark`: {'mark': 'skip' | 'unskip' |
+    'valid', 'entry', 'id', 'uuid' or 'name' (one record of the entry)}. Nothing changes when the entry holds only
+    marks, when it holds no record of that id, name or uuid, when what is named is marked so already (again: that is not
+    asked), and when nothing of what an unskip names carries a mark."""
+    vis, asked, known, problems, said = _timeline(artifact_path, 'now', NOW, folder)      # (everything that is there)
+    e = next((x for x in vis if x['name'] == str(mark.get('entry'))), None)
+    if e is None:
+        return 'the entry is not there: %s' % mark.get('entry')
+    marks, held = _skips(vis), _held(e)
+    if not held and not any(_record_file(f, None) for f in e['files']):
+        return 'the entry %s holds only marks: there is nothing of it to %s' % (e['name'], mark['mark'])
+    one = next((k for k in ('id', 'uuid', 'name') if mark.get(k)), None)
+    if one:
+        held = [x for x in held if str((x[2] if one == 'id' else x[1].get(one)) or '') == str(mark[one])]
+        if not held:
+            return 'the entry %s holds no record with the %s %s' % (e['name'], one, mark[one])
+    words = [] if one else [_word_on(marks, e['name'])]
+    words += [_word_on(marks, e['name'], rec, rid) for f, rec, rid in held]
+    now = [w['mark'] if w is not None else 'unskip' for w in words]
+    if mark['mark'] in ('skip', 'valid') and not again and all(w == mark['mark'] for w in now):
+        return '%s of the entry %s %s already (by %s)' % ('that record' if one else 'everything', e['name'],
+                                                         'is set aside' if mark['mark'] == 'skip' else 'is said to be right',
+                                                         ', '.join(sorted(set(m['_entry'] for m in words))))
+    if mark['mark'] == 'unskip' and all(w == 'unskip' for w in now):
+        return 'nothing of %s is set aside: there is no skip to take back' % ('that record of the entry ' + e['name'] if one else 'the entry ' + e['name'])
+    return None
+
+
+def _corrects_of(base, entry):
+    """The entry that an entry says it corrects (in its marks.yaml), or None."""
+    data, why = _parsed(os.path.join(base, entry, MARKS))
+    items = data.get('list') if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return None
+    return next((str(m['entry']) for m in items if isinstance(m, dict) and m.get('mark') == 'corrects' and m.get('entry')), None)
+
+
+def _starts_of(folder, f):
+    """{the name of a record: its start_date} of a file of an entry: what a correction that names none takes over."""
+    out = {}
+    data, why = _parsed(os.path.join(folder, f))
+    items = data.get('list') if isinstance(data, dict) else data
+    for rec in items if isinstance(items, list) else []:
+        if isinstance(rec, dict) and rec.get('start_date') not in (None, ''):
+            name = str(rec.get('name') or rec.get('uuid') or '')
+            if name and name not in out and _start(str(rec['start_date'])) is not None:
+                out[name] = rec['start_date']
+    return out
+
+
+def _ck_put(target, text):
+    """One file of a new entry put in place whole: sealed for a call that holds the key of its repository (no clear
+    copy on any disk); else written beside its place - under the name that the writers of a protected repository
+    give a file on its way - and put there by one replace. A reader sees the file whole or not at all."""
+    row = row_of(target)
+    key = key_of(row) if row is not None else None
+    if key:
+        write_sealed(row, key, target, text.encode('utf-8'))
+        return
+    tmp = target + '.tmp-' + os.urandom(4).hex()
+    try:
+        with open(tmp, 'x', encoding = 'utf-8', newline = '\n') as h:
+            h.write(text)
+        _put(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _free_names(day, time_of_day, tag, day_alone):
+    """The names a new entry tries, in this order: the day alone (when asked, for the first entry of a day), the
+    moment, then the moment with a counter of three digits - so the order of the names is the order written."""
+    end = '-%s' % tag if tag else ''
+    if day_alone:
+        yield day + end
+    stem = '%s-%s%s' % (day, time_of_day, end)
+    yield stem
+    for n in range(1, CK_SAME_SECOND):
+        yield '%s-%03d' % (stem, n)
+
+
+def ck_write(artifact_path, files, folder = 'ck', tag = None, corrects = None, marks = None, at = None, precision = 'second'):
+    """A NEW entry of an artifact, never over one that is there: ck/<the moment written, UTC>[-<tag>]/ with `files`
+    ({name: a list of records | a whole dict}) and, when it corrects an entry or carries marks, its marks.yaml -
+    written FIRST: an entry that corrects is never seen as a plain new one (one that would correct an entry in a
+    ring of corrections is refused). The name is taken by making its folder;
+    where a writer of the same second has it, the next one is tried (-001, -002 ...; names that differ by the case
+    of their letters alone count as one). Every file is put in place whole. In a protected repository the files are
+    written sealed (the call holds the key, else it is refused). A record of a correction that names no start_date
+    takes the one of the record it corrects (same file and name); a start_date that is no date is refused.
+    precision 'day': the day alone when this is that day's first entry. -> the name of the entry."""
+    import yaml
+    now = at or _utc_now()
+    if not re.match(r'^\d{14}\Z', now):
+        raise Refused('the moment of an entry is YYYYMMDDHHMMSS: %r' % at)
+    if tag:
+        tag = str(tag)
+        if not RE_TAG.match(tag):
+            raise Refused('the tag of an entry is a short word of letters, digits, - _ . that does not end in a dot: %r' % tag)
+        if _named('20000101-' + tag)[1]:
+            raise Refused('the tag %r reads as a time of day, and the name of an entry says when it was written: '
+                          'choose another word' % tag)
+    base = ck_folder(artifact_path, folder)
+    names = os.listdir(base) if os.path.isdir(base) else []
+    there, taken = set(names), set(n.lower() for n in names)
+    all_marks = list(marks or [])
+    if corrects:
+        if str(corrects) not in there or entry_of(str(corrects)) is None:
+            raise Refused('the entry to correct is not there: %s' % corrects)
+        all_marks.insert(0, {'mark': 'corrects', 'entry': str(corrects)})
+    for m in all_marks:
+        if m.get('mark') not in MARK_WORDS:
+            raise Refused('a mark is skip, unskip, valid, set or corrects: %r' % m.get('mark'))
+        if m['mark'] == 'set':
+            if not m.get('name') or not _record_file(str(m.get('file') or ''), None):
+                raise Refused('a variable that is set names its file and itself: %r' % m.get('name'))
+            continue
+        if str(m.get('entry') or '') not in there or entry_of(str(m['entry'])) is None:
+            raise Refused('the entry to %s is not there: %s' % ('correct' if m['mark'] == 'corrects' else m['mark'], m.get('entry')))
+    if not files and not all_marks:
+        raise Refused('an entry with nothing in it is not written')
+    corrected = next((str(m['entry']) for m in all_marks if m['mark'] == 'corrects'), None)
+    if corrected:
+        # an entry that corrects itself, or stands in a ring of corrections (a hand made it), has no place of its
+        # own: nothing is put on top of it
+        chain, x = [], corrected
+        while x is not None and x not in chain:
+            chain.append(x)
+            x = _corrects_of(base, x) if x in there else None
+        if x is not None:
+            raise Refused('the entry to correct stands in a ring of corrections (%s): take the ring apart by hand first'
+                          % ', '.join(sorted(chain[chain.index(x):])))
+
+    written = {MARKS: {'list': all_marks}} if all_marks else {}
+    for f, data in (files or {}).items():
+        if f.lower() == MARKS or '/' in f or '\\' in f or not f.endswith(('.yaml', '.yml', '.json')):
+            raise Refused('a file of an entry is a YAML or JSON file by its name alone (%s is the engine\'s own): %r' % (MARKS, f))
+        if isinstance(data, list):
+            starts = _starts_of(os.path.join(base, corrected), f) if corrected else {}
+            recs = []
+            for rec in data:
+                if isinstance(rec, dict):
+                    name = str(rec.get('name') or rec.get('uuid') or '')
+                    if rec.get('start_date') in (None, '') and name in starts:
+                        rec = dict(rec, start_date = starts[name])      # a fix holds from when the record it corrects holds
+                    sd = rec.get('start_date')
+                    if sd not in (None, ''):
+                        try:
+                            ok = re.search(r'[0-9]', str(sd)) and moment(str(sd), end = False)
+                        except (ValueError, OverflowError):
+                            ok = None
+                        if not ok:
+                            raise Refused('the start_date of the record %s is no date: %r (YYYYMMDD, YYYYMM, YYYY, or a day '
+                                          'with a time: YYYYMMDD-HHMM)' % (name, sd))
+                recs.append(rec)
+            data = {'list': recs}
+        written[f] = data
+
+    day = now[:8]
+    day_alone = precision == 'day' and not any((entry_of(n) or {}).get('day') == day for n in names)
+    os.makedirs(base, exist_ok = True)
+    final = full = None
+    for name in _free_names(day, now[8:], tag, day_alone):
+        if name.lower() in taken:
+            continue
+        try:
+            os.mkdir(os.path.join(base, name))          # the name is TAKEN here: of two writers at once, one gets it
+        except FileExistsError:
+            continue
+        final, full = name, os.path.join(base, name)
+        break
+    if full is None:
+        raise Refused('no name is free for one more entry of the second %s-%s%s' % (day, now[8:], (' with the tag ' + tag) if tag else ''))
+
+    try:
+        for f, data in written.items():
+            text = json.dumps(data, indent = 2, ensure_ascii = False) + '\n' if f.endswith('.json') else \
+                yaml.safe_dump(data, sort_keys = False, allow_unicode = True, default_flow_style = False, width = 1000)
+            _ck_put(os.path.join(full, f), text)
+    except BaseException:
+        # nothing half written stays: an entry is there whole or not at all
+        try:
+            for n in os.listdir(full):
+                os.remove(os.path.join(full, n))
+            os.rmdir(full)
+        except OSError:
+            pass
+        raise
+    return final
+
+
+def _said_at(moment):
+    """A moment (YYYYMMDDHHMMSS, UTC) as a person's clock here shows it, with its time zone."""
+    m = datetime.datetime.strptime(moment, '%Y%m%d%H%M%S').replace(tzinfo = datetime.timezone.utc)
+    return m.astimezone().isoformat(timespec = 'seconds')
+
+
+def ck_file(artifact_path, file, folder = 'ck', corrects = None):
+    """The file of the dated entries that `file` names, with its ending: a name without one means the file that is there
+    (of the entry `corrects`, else of the newest entry that has one), and <file>.yaml where there is none. Refused: a
+    correction of an entry that does not hold this file."""
+    file, ends = str(file), ('.yaml', '.yml', '.json')
+    names = [file] if file.endswith(ends) else [file + x for x in ends]
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    fixed = [e for e in vis if e['name'] == str(corrects)] if corrects else []
+    # (an entry that sets one variable of a whole dictionary names the file of it in its mark)
+    files_of = lambda e: [f for f in e['files'] if _record_file(f, None) and '~' not in f] + [str(m['file']) for m in e['marks'] if m['mark'] == 'set']
+    for e in fixed or vis[::-1]:
+        for f in names:
+            if f in files_of(e):
+                return f
+    held = sorted(set(f for e in fixed for f in files_of(e)))
+    if held and not any(f.lower() == MARKS for f in names):
+        raise Refused('the entry %s holds no file %s to correct: it holds %s' % (corrects, file, ', '.join(held)))
+    return names[0]
+
+
+def _words_about(vis, marks, variables):
+    """The entries of all the words about the records of some variables: {(file, name)}. marks: _skips(vis)."""
+    if not marks:
+        return set()
+    return {w['_entry'] for e in vis for f, rec, rid in _held(e) if (f, str(rec.get('name') or rec.get('uuid') or '')) in variables
+            for w in _words_on(marks, e['name'], rec, rid)[0]}
+
+
+def ck_say(artifact_path, file, record, by = None, reason = None, corrects = None, folder = 'ck', tag = None,
+           precision = 'second', at = None):
+    """What a person says about ONE variable of an artifact, written as a new entry: `record` ({'name', 'value', ...})
+    with who (`by`: '<alias>,<UID>'), when, which values of the variable stood there (`saw`) and which words about them
+    (`knew`) - what a reader needs to know whether it replaces them. In a file that is a whole
+    dictionary the variable is set by a mark of the new entry. -> the name of the entry."""
+    day = moment(at[:8] if at else ck_day())
+    at = at or _utc_now()
+    heads = {}
+    # what stands there today - for a value that begins on a later day (or corrects one that does), what stands there then
+    since = begins = record.get('start_date')
+    if corrects and since in (None, ''):
+        since = begins = next((rec.get('start_date') for e in _timeline(artifact_path, 'now', NOW, folder)[0] if e['name'] == str(corrects)
+                      for f, rec, i in _held(e) if f == file and record.get('name') and rec.get('name') == record['name']), None)
+    since = _start(str(since)) if since not in (None, '') else None
+    st = state(artifact_path, max(day, since or day), 'now', file, folder, heads = heads)
+    if file not in st['snapshots'] and not any(r['_file'] == file for r in st['records']):
+        st['snapshots'] = snapshots(artifact_path, 'now', file, folder, 'now')         # (what a clock that is ahead wrote tells the form of the file)
+    there = heads.get('%s:%s' % (file, record.get('name') or record.get('uuid'))) or {'stand': [], 'ids': [], 'place': {}}
+    rec = dict(record)
+    if by:
+        rec.setdefault('by', by)
+    rec['at'] = _said_at(at)
+    rec['saw'] = there['stand']
+    if corrects:
+        # what the corrected entry said; where it did not say it (or its file does not parse), what stood there before it
+        at_ = (entry_of(str(corrects)) or {}).get('written', '')
+        rec['saw'] = [i for e, i in there['ids'] if e == str(corrects)] or [i for i in there['stand'] if there['place'][i] <= at_]
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    knew = _words_about(vis, _skips(vis), {(file, str(record.get('name') or record.get('uuid') or ''))})
+    rec['knew'] = sorted(knew)                          # (also where there were none: a record without the key does not say)
+    marks = []
+    if corrects:
+        marks.append({k: v for k, v in (('mark', 'corrects'), ('entry', str(corrects)), ('reason', reason), ('by', by)) if v})
+    called = str(record.get('name') or record.get('uuid') or '')
+    if set((st['snapshots'].get(file) or {'data': {'list': None}})['data']) != {'list'} \
+            and not any(r['_file'] == file and str(r.get('name') or r.get('uuid') or '') == called for r in st['records']):
+        more = set(rec) - {'name', 'value', 'uuid', 'by', 'at', 'saw', 'knew', 'start_date'}
+        if more or 'name' not in rec or 'value' not in rec:
+            raise Refused('%s is a whole dictionary here: a variable of it has a name and a value, and no more keys%s'
+                          % (file, (' (%s)' % ', '.join(sorted(map(str, more)))) if more else ''))
+        if corrects and since:
+            rec['start_date'] = begins                  # a fix holds from when the value that it corrects holds
+        marks.append(dict({'mark': 'set', 'file': file}, **dict(rec, **({'reason': reason} if reason else {}))))
+        return ck_write(artifact_path, {}, folder, tag, marks = marks, precision = precision, at = at)
+    return ck_write(artifact_path, {file: [rec]}, folder, tag, marks = marks, precision = precision, at = at)
+
+
+def ck_word(artifact_path, word, entry = None, id = None, uuid = None, name = None, by = None, reason = None, folder = 'ck',
+            tag = None, at = None):
+    """A person's word about a record of a dated entry (by its id, its uuid or its name), or about the whole entry,
+    written as a new entry: 'valid' (this one is right: what stands beside it now is set aside), 'skip' (it is wrong:
+    the records that stand beside it and say the same go with it) or 'unskip' (the word is taken back). A word that
+    would change nothing is refused. -> (the name of the new entry, the name of the entry it is about)."""
+    if word not in ('valid', 'skip', 'unskip'):
+        raise Refused('a word about a record is valid, skip or unskip: %r' % word)
+    if len([x for x in (id, uuid, name) if x]) > 1:
+        raise Refused('one record of the entry is named by its id, by its uuid or by its name, not by several of them')
+    if id:
+        found = find_record(artifact_path, id, folder)
+        if found is None or (entry and str(entry) != found[0]):
+            raise Refused('no record with the id %s%s' % (id, ' in the entry %s' % entry if entry else ''))
+        entry = found[0]
+    if not entry:
+        raise Refused('which entry is it about?')
+    if word == 'valid' and not (id or uuid or name):
+        raise Refused('which record of the entry is the right one?')
+    day = moment(at[:8] if at else ck_day())
+    at = at or _utc_now()
+    m = {k: v for k, v in (('mark', word), ('entry', str(entry)), ('id', id and str(id)), ('uuid', uuid), ('name', name),
+                           ('reason', reason), ('by', by), ('at', _said_at(at))) if v}
+    weighed = word in ('valid', 'skip')                 # (what such a word does is tried before it is written)
+    nothing = mark_changes(artifact_path, m, folder, again = weighed)
+    if nothing:
+        raise Refused(nothing)
+
+    # a word comes after the words that are there about the same variable, also where the clock of the machine that wrote
+    # those was ahead: the name of the entry says a second later than theirs (`at` says when it was said)
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    every = [(e['name'], f, rec, rid) for e in vis for f, rec, rid in _held(e)]
+    held = [x for x in every if x[0] == str(entry)]
+    if id or uuid or name:
+        held = [x for x in held if (x[3] == str(id) if id else str(x[2].get('uuid' if uuid else 'name') or '') == str(uuid or name))]
+    these = {(f, str(rec.get('name') or rec.get('uuid') or '')) for e, f, rec, rid in held}
+    marks, when = _skips(vis), {e['name']: e['written'] for e in vis}
+    known = {w['_entry'] for w in _words_on(marks, str(entry))[0]} | _words_about(vis, marks, these)
+    m['knew'] = sorted(known)
+    last = max([when[e] for e in known], default = '')
+    if last >= at:
+        at = (datetime.datetime.strptime(last, '%Y%m%d%H%M%S') + datetime.timedelta(seconds = 1)).strftime('%Y%m%d%H%M%S')
+
+    more, heads, then = [], {}, {}
+    if weighed:
+        begins = max([_start(str(rec['start_date'])) or '' for e, f, rec, rid in held if rec.get('start_date') not in (None, '')], default = '')
+        asked = max(day, begins)
+        before = state(artifact_path, asked, 'now', None, folder, heads = heads)
+    if word == 'skip':
+        mine, m['beside'] = {rid for e, f, rec, rid in held}, []
+        for x in heads.values():
+            if mine.intersection(x['stand']):
+                same = [(e, i) for e, i in dict.fromkeys(x['ids']) if id and i in x['stand'] and x['says'][i] == x['says'][str(id)]]
+                m['beside'] += [i for i in x['stand'] if i not in mine and i not in {i for e, i in same}]
+                more = [(e, i) for e, i in same if i != str(id)]
+        more = [dict(m, entry = e, id = i) for e, i in more]
+        after = state(artifact_path, asked, 'now', None, folder, heads = then, extra = _not_yet(at, [m] + more))
+    elif word == 'valid':
+        mine = {i for x in heads.values() for e, i in x['ids'] if e == str(entry)}
+        if id:
+            mine &= {str(id)}
+        about = {label for label, x in heads.items() if mine & {i for e, i in x['ids']} and (not name or label.partition(':')[2] == str(name))}
+        m['over'] = sorted({i for label in about for i in heads[label]['stand']} - mine)
+        after = state(artifact_path, asked, 'now', None, folder, heads = then, extra = _not_yet(at, [m]))
+        if about and not any(then[label]['used'] in mine for label in about if label in then):
+            best = [heads[label]['used'] for label in sorted(about)][0]
+            by_id = {i: rec for e, f, rec, i in every}
+            now, had_seen, todo = by_id.get(best, {}), set(), [best]
+            while todo:
+                for i in _ids(by_id.get(todo.pop(), {}).get('saw')):
+                    if i not in had_seen:
+                        had_seen.add(i)
+                        todo.append(i)
+            raise Refused('%s%s %s: to go back to this value, write it as a new one'
+                          % (json.dumps(now['value'], default = str) if 'value' in now else 'another value', (' (%s)' % str(now['by']).split(',')[0]) if now.get('by') else '',
+                             'was written later, by somebody who had seen this value' if mine & had_seen else 'is used here, whatever is said about this value'))
+    if weighed and (after['used'], after['open']) == (before['used'], before['open']):
+        nothing = mark_changes(artifact_path, m, folder)
+        if nothing:
+            raise Refused(nothing)
+    return ck_write(artifact_path, {}, folder, tag, marks = [m] + more, precision = 'second', at = at), str(entry)
+
+
+# the code of a category kept in dated entries (a category is an artifact: its code in time lies beside its records)
+
+CODE_IN_TIME = 'api_dated'                              # the word of a category's _cmeta that says so
+CODE_FOLDER = 'api'                                     # the folder of an entry that holds the code: ck/<day>[-tag]/api/v<N>.py
+
+
+def code_in_time(category_meta):
+    """Whether a category says that its code is kept in dated entries (`api_dated: yes` in its _cmeta). Said by the
+    category, never read off a folder that happens to be there."""
+    v = category_meta.get(CODE_IN_TIME) if isinstance(category_meta, dict) else None
+    return v is True or (v is not None and str(v).strip().lower() in ('yes', 'on', 'true', '1'))
+
+
+def code_entries(category_path, version, folder = 'ck', reader = None):
+    """The dated entries of a category that hold its code of one API version, oldest first: [{'name': the entry
+    (`<day>`, `<day>-<tag>`, `<day>.<source>`), 'day', 'folder': the entry's folder, 'path': its file
+    `api/v<version>.py`}]. Of two entries of one day the one whose name sorts last is the later one (a correction
+    made the same day: `<day>-fix`). Code is read from clear files alone: a sealed file is no code. `reader`: what
+    reads the code of a repository whose sealed list vouches for it (code_reader) - the entries are then the ones
+    that the LIST names, whatever lies in the folder: an entry that was taken away is not passed over for an older
+    one, and one that was put there is none."""
+    base = os.path.join(category_path, folder)
+    if reader is not None:
+        names = sorted(reader.names(base))
+    else:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            return []
+    out = []
+    for name in names:
         m = RE_DAY.match(name)
+        if not m:
+            continue
         full = os.path.join(base, name)
-        if not m or not os.path.isdir(full):
-            continue
-        if cut and m.group(1) > cut:
-            continue
-        files = []
-        for root, dirs, fs in walk(full):
-            dirs.sort()
-            rel = os.path.relpath(root, full)
-            for f in sorted(fs):
-                files.append(f if rel == '.' else os.path.join(rel, f).replace(os.sep, '/'))
-        out.append({'name': name, 'day': m.group(1), 'tag': m.group(3) or '', 'path': full, 'files': files})
+        path = os.path.join(full, CODE_FOLDER, 'v%s.py' % version)
+        if reader.isfile(path) if reader is not None else os.path.isfile(path):
+            out.append({'name': name, 'day': m.group(1), 'folder': full, 'path': path})
     out.sort(key = lambda e: (e['day'], e['name']))
     return out
 
 
-def records(artifact_path, as_at_date = None, file = None, folder = 'ck', planned = False):
-    """The records of an artifact as of a date: from each YAML file of its dated entries (or only the files named
-    `file`), the newest record of each name not later than the date; a record whose start_date is later than the
-    date is left out (planned = True keeps them). Each record carries `_entry` (the folder it came from)."""
-    cut = norm_date(as_at_date) if as_at_date not in (None, '') else as_at()
-    chosen, order = {}, []
-    later, later_order = {}, []                         # planned: true from a day after the date (listed apart)
-    for e in reversed(entries(artifact_path, cut, folder)):
-        for f in e['files']:
-            if not f.endswith(('.yaml', '.yml', '.json')) or '/' in f:
-                continue
-            if file and f != file and os.path.splitext(f)[0] != file:
-                continue
-            data = load(os.path.join(e['path'], f))
-            items = data.get('list') if isinstance(data, dict) else data if isinstance(data, list) else None
-            for rec in items or []:
-                if not isinstance(rec, dict):
-                    continue
-                sd = str(rec.get('start_date') or '')
-                name = str(rec.get('name') or rec.get('uuid') or '')
-                if cut and sd and re.sub(r'[^0-9]', '', sd)[:8] > cut:
-                    # planned: never the record in force; listed after the others with --planned
-                    lk = (f, name, re.sub(r'[^0-9]', '', sd)[:8])
-                    if planned and name and lk not in later:
-                        later[lk] = dict(rec, _entry = e['name'], _file = f, _planned = True)
-                        later_order.append(lk)
-                    continue
-                key = (f, name)
-                if not name or key in chosen:
-                    continue
-                chosen[key] = dict(rec, _entry = e['name'], _file = f)
-                order.append(key)
-    return [chosen[k] for k in order] + [later[k] for k in sorted(later_order, key = lambda k: (k[2], k[0], k[1]))]
+def code_at(category_path, version, day = None, folder = 'ck', reader = None):
+    """The code of a category's API version that was in force on a day (YYYYMMDD; None: today, or the date of the
+    run): {'entry': the newest dated entry not later than the day (as code_entries gives it) or None, 'first': the
+    oldest dated entry of that version or None, 'day': the day that was asked}. An entry of a later day is not in
+    force yet, whatever the day of the run. `reader`: as code_entries takes it."""
+    day = day or today()
+    found = code_entries(category_path, version, folder, reader)
+    in_force = [e for e in found if e['day'] <= day]
+    return {'entry': in_force[-1] if in_force else None, 'first': found[0] if found else None, 'day': day}
 
 
-def snapshots(artifact_path, as_at_date = None, file = None, folder = 'ck'):
-    """The snapshots of an artifact as of a date: for each YAML / JSON file name of its dated entries that holds a
-    whole dict (not a list of records), the newest one not later than the date - {file: {'_entry', 'data', 'kept'}}
-    (`kept`: how many dated copies of that file there are up to the date)."""
-    cut = norm_date(as_at_date) if as_at_date not in (None, '') else as_at()
-    out = {}
-    for e in entries(artifact_path, cut, folder):
-        for f in e['files']:
-            if not f.endswith(('.yaml', '.yml', '.json')) or '/' in f:
-                continue
-            if file and f != file and os.path.splitext(f)[0] != file:
-                continue
-            data = load(os.path.join(e['path'], f))
-            if not isinstance(data, dict) or isinstance(data.get('list'), list):
-                continue
-            kept = out.get(f, {}).get('kept', 0) + 1
-            out[f] = {'_entry': e['name'], 'data': data, 'kept': kept}
+# the code of a SEALED-ONLY repository that its sealed list vouches for. The category definitions of a protected
+# repository are clear files (code is never read from a sealed file) that no line of the list names: whoever writes
+# the folder writes them, and a sealed-only repository therefore defines no category that counts (unlisted). A
+# holder of the key may give their word for the code as it lies there (vouch_code: the list names every file of
+# the code folders with the hash of its bytes). From then on a category of that repository counts as the list names
+# it - its meta, its API files, their helper modules -, for a call that holds the key: a file that the list does
+# not name is no code, and one with other bytes is not run. For a call that cannot open the list nothing of the
+# repository counts, its categories as little as its artifacts.
+
+CODE_LIST = 'code'                                      # the list's own part: {place: sha256 of the file's bytes}
+
+
+def in_code_folder(row, path):
+    """Whether `path` lies in one of the repository's code folders (category/...)."""
+    return place_of(row, path).split('/', 1)[0] in CODE_FOLDERS
+
+
+def code_vouched(row, L, folder):
+    """Whether the list `L` vouches for the category definition in `folder`: it names code, and every meta file
+    that lies in the folder (at least one) at its place with the bytes that the file holds now."""
+    named = L.get(CODE_LIST) if L else None
+    if not isinstance(named, dict):
+        return False
+    found = False
+    for name in META_NAMES:
+        p = os.path.join(folder, name)
+        if not os.path.isfile(p):
+            continue
+        try:
+            if named.get(place_of(row, p)) != _hash_file(p):
+                return False
+        except OSError:
+            return False
+        found = True
+    return found
+
+
+def code_files(root):
+    """The files of a repository's code folders (category/...), as [(path, place)]: every file but what Python
+    leaves beside code that ran (__pycache__, *.pyc) and the engine's locks of files that are being written. A code
+    folder that is a link is not followed."""
+    from .utils.files import is_lock_file
+    out = []
+    for cf in sorted(CODE_FOLDERS):
+        base = os.path.join(root, cf)
+        if not os.path.isdir(base) or os.path.islink(base):
+            continue
+        for r, dirs, fs in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d != '__pycache__')
+            for f in sorted(fs):
+                p = os.path.join(r, f)
+                if f.endswith(('.pyc', '.pyo')) or (f.endswith('.lock') and is_lock_file(p)):
+                    continue
+                out.append((p, os.path.relpath(p, root).replace(os.sep, '/')))
     return out
+
+
+def _drop_compiled(root, sources):
+    """The compiled copies of a repository's code taken away - code as good as in clear: all that lie in its code
+    folders, and those of `sources` (the files) where this Python keeps such copies elsewhere."""
+    for p in sources:
+        try:
+            _drop(importlib.util.cache_from_source(p))
+        except (NotImplementedError, ValueError):
+            pass
+    for base in [os.path.join(root, cf) for cf in sorted(CODE_FOLDERS)]:
+        if os.path.islink(base):
+            continue                                    # (as code_files: a code folder that is a link is not followed)
+        for r, dirs, files in os.walk(base, topdown = False):
+            for f in files:
+                if f.endswith(('.pyc', '.pyo')):
+                    os.remove(os.path.join(r, f))
+            if os.path.basename(r) == '__pycache__' and not os.listdir(r):
+                os.rmdir(r)
+
+
+def resealed_code(row, key, path, to):
+    """The sealed Python file path + .fpk of a repository's code sealed for ANOTHER place of it, `to` (a sealed file is
+    bound to its place): the bytes to write to `to` + .fpk. In memory alone."""
+    S = sodium()
+    data = P().unseal(_read(path + SUFFIX), key, place = place_of(row, path), sodium = S)
+    return P().seal(data, key, place = place_of(row, to), sodium = S)
+
+
+@_one_writer
+def vouch_code(root, key, withdraw = False, sealed = None, said = None, row = None):
+    """A holder's word for the code of a sealed-only repository AS IT LIES THERE NOW: every file of its code folders
+    named in the sealed list with the hash of its bytes (the holder looked at the code first: nobody looks at it
+    afterwards). `withdraw`: the list names no code any more. `sealed`: True - every Python file of the code folders
+    that lies there in clear is sealed first (one beside a sealed file takes its place: the holder's new version), and
+    what is left of it in clear goes after the list was written: the file and its compiled copies; False - every
+    sealed one is written back in clear; None - each stays as it is. `said`: a dictionary that gets what the word is new
+    for, as places - 'changed' (other bytes than the list named until now), 'new', 'gone'. One writer among the
+    others (_one_writer). Returns the list as it was written."""
+    if row is None or not strict(row):
+        raise Refused('%s: not a sealed-only protected repository (protected: {sealed_only: yes} in _cmr.yaml)' % root)
+    L = _list_to_write(row, key)
+    if L is None:
+        raise Refused(MOVE_NO_LIST % root)
+    if L.get('open'):
+        raise Refused('the sealed list of this sealed-only repository says that a holder wrote it back in clear '
+                      '(unprotect): nothing is vouched for in it - cx protection protect seals it again first')
+    _no_rekey(root, key)                                # (a new repository key is being taken: the word for the code goes on with it, as it is)
+    files = code_files(root)
+    there = set(place for _p, place in files)
+    clear = [(p, place) for p, place in files if place.endswith('.py')]
+    beside = sorted(place for _p, place in clear if place + SUFFIX in there)
+    if beside and not withdraw and sealed is not True:
+        raise Refused('%d Python file(s) of the code lie in clear beside their sealed files (%s): nothing says which of the two '
+                      'is the code - "--sealed" seals the clear ones in the place of the sealed ones, or remove one of each'
+                      % (len(beside), ', '.join(beside[:4]) + (' ...' if len(beside) > 4 else '')))
+    S = sodium()
+    gone, made = [], {}
+    tmp = None
+    try:
+        if sealed is True and not withdraw:
+            for p, place in clear:
+                data = _read(p)
+                blob = P().seal(data, key, place = place, sodium = S)
+                if P().unseal(blob, key, place = place, sodium = S) != data:
+                    raise Refused('%r did not open back to the same bytes: this file is left as it was' % place)
+                tmp = p + SUFFIX + '.tmp-' + os.urandom(4).hex()
+                with builtins.open(tmp, 'xb') as h:
+                    h.write(blob)
+                _put(tmp, p + SUFFIX)
+                gone.append(p)
+                made[place + SUFFIX] = hashlib.sha256(blob).hexdigest()
+        elif sealed is False and not withdraw:
+            for p, place in files:
+                if place.endswith('.py' + SUFFIX):
+                    data = P().unseal(_read(p), key, place = place[:-len(SUFFIX)], sodium = S)
+                    tmp = p[:-len(SUFFIX)] + '.tmp-' + os.urandom(4).hex()
+                    with builtins.open(tmp, 'xb') as h:
+                        h.write(data)
+                    _put(tmp, p[:-len(SUFFIX)])
+                    gone.append(p)
+                    made[place[:-len(SUFFIX)]] = hashlib.sha256(data).hexdigest()
+    except BaseException:
+        _drop(tmp)
+        raise
+    if withdraw:
+        L.pop(CODE_LIST, None)
+    else:
+        # (what this call wrote is named with the bytes that it wrote - whatever lies there a moment later)
+        named = {place: made.get(place) or _hash_file(p) for p, place in code_files(root) if p not in gone}
+        if said is not None:
+            before = L.get(CODE_LIST) if isinstance(L.get(CODE_LIST), dict) else {}
+            said.update(changed = sorted(pl for pl in named if pl in before and before[pl] != named[pl]),
+                        new = sorted(pl for pl in named if pl not in before), gone = sorted(pl for pl in before if pl not in named))
+        L[CODE_LIST] = named
+        # (a sealed file of the code is named among the sealed files too, as every sealed file of the repository is)
+        for place in [pl for pl in L['files'] if pl.split('/', 1)[0] in CODE_FOLDERS and pl.endswith('.py') and pl + SUFFIX not in named]:
+            del L['files'][place]
+        L['files'].update((place[:-len(SUFFIX)], digest) for place, digest in named.items() if place.endswith('.py' + SUFFIX))
+    L = _write_list(row, key, L)
+    # (after the list: a word that could not be written leaves the code of before in place, which the list names)
+    for p in gone:
+        os.remove(p)
+    if sealed is True and not withdraw:
+        _drop_compiled(root, gone)
+    return L
+
+
+class VouchedCode:
+    """What reads the code of a sealed-only repository (code_reader), for the current call: the bytes of a file as the
+    list names them, or a refusal that says why. Nothing is kept from one read to the next: every read looks at the
+    list (which is kept per its file's stamp) and at the file. The loader of modules (utils.sys.load_module) asks it."""
+
+    def __init__(self, row):
+        self.row = row
+
+    def _named(self):
+        """(the list's part for code, None) - or (None, why the call has none)."""
+        row = self.row
+        key = key_of(row)
+        if not key:
+            return None, ("locked: the code of the sealed-only repository at '%s' counts as its sealed list names "
+                          "it, and this call holds no key of it" % row['root'])
+        L = sealed_list(row, key) or sealed_list(row, key, 'again')
+        if L is None:
+            return None, ("locked: the code of the sealed-only repository at '%s' counts as its sealed list names "
+                          "it, and the list does not open for this call (cx protection status says why)" % row['root'])
+        named = L.get(CODE_LIST)
+        if not isinstance(named, dict):
+            return None, ("the sealed list of the sealed-only repository at '%s' names no code: a category of such a "
+                          "repository counts after a holder of its key looked at the code and gave their word for "
+                          "it (cx protection vouch <repository>)" % row['root'])
+        return named, None
+
+    def open_for_this_call(self):
+        """None when this call can ask the list about code - else why not, as a sentence."""
+        return self._named()[1]
+
+    def _lies(self, named, path):
+        """(the file that the list names for `path`, its place): a Python file that the list names sealed (vouch_code) is
+        the sealed file, under its plain name - whatever lies beside it in clear."""
+        place = place_of(self.row, path)
+        if place.endswith('.py') and place + SUFFIX in named:
+            return path + SUFFIX, place + SUFFIX
+        return path, place
+
+    def isfile(self, path):
+        """Whether the list names a file at the place of `path` (what lies in the folder decides nothing)."""
+        named = self._named()[0]
+        return bool(named) and self._lies(named, path)[1] in named
+
+    def names(self, folder):
+        """The names directly under `folder` that the list names something in - a sealed Python file's plain name."""
+        named = self._named()[0] or {}
+        under = place_of(self.row, folder).rstrip('/') + '/'
+        names = set(pl[len(under):].split('/', 1)[0] for pl in named if pl.startswith(under))
+        return sorted(set(n[:-len(SUFFIX)] if n.endswith('.py' + SUFFIX) else n for n in names))
+
+    def mark(self, path):
+        """What changes when the file at `path`, or what the list says of it, changes: loaded code is weighed by it."""
+        named = self._named()[0] or {}
+        file, place = self._lies(named, path)
+        st = os.stat(file)
+        return st.st_mtime_ns, st.st_size, named.get(place)
+
+    def meta(self, path):
+        """The bytes of the _cmeta at `path` - the whole of it where a holder's command of the engine wrote it: the
+        clear part in the file, the whole sealed beside it (write_meta) -, each file as the list names it."""
+        data = self.read(path)
+        ms = _meta_sealed(path)
+        if not self.isfile(ms + SUFFIX) and not os.path.isfile(ms + SUFFIX):
+            return data
+        blob = self.read(ms + SUFFIX)
+        try:
+            return P().unseal(blob, key_of(self.row), place = place_of(self.row, ms), sodium = sodium())
+        except P().Refused as e:
+            raise Refused('%s does not open with the key of its repository: %s' % (ms + SUFFIX, e)) from None
+
+    def read(self, path):
+        """The bytes of the file at `path` where the list names them - Refused with the reason otherwise. A Python file
+        that the list names sealed is opened in memory."""
+        named, why = self._named()
+        if named is None:
+            raise Refused(why)
+        plain, (path, place) = path, self._lies(named, path)
+        try:
+            with builtins.open(path, 'rb') as h:
+                data = h.read()
+        except OSError as e:
+            if place in named:
+                raise Refused("'%s' is code that the sealed list of its repository names, and it cannot be read (%s): "
+                              "taken away, or held by another program - nothing is run in its place"
+                              % (path, e.__class__.__name__)) from None
+            raise
+        digest = hashlib.sha256(data).hexdigest()
+        if named.get(place) != digest:
+            # (a holder may have given their word since this process kept the list: one more look before a refusal)
+            again = sealed_list(self.row, key_of(self.row), 'again')
+            named = (again or {}).get(CODE_LIST) if again else named
+            named = named if isinstance(named, dict) else {}
+        if named.get(place) != digest and place.endswith(SUFFIX):
+            # (while a new repository key is in force and this file is not in its place yet, the list names the one that
+            # waits for it: _opened - read there, or in its place where it was put a moment ago)
+            twin = _rekey_twin(self.row, path[:-len(SUFFIX)])
+            for lies in (twin, path) if twin is not None else ():
+                try:
+                    waits = _read(lies)
+                except OSError:
+                    continue
+                if hashlib.sha256(waits).hexdigest() == named.get(place):
+                    data, digest = waits, named[place]
+                    break
+        if named.get(place) == digest:
+            if path == plain:
+                return data
+            try:
+                return P().unseal(data, key_of(self.row), place = place_of(self.row, plain), sodium = sodium())
+            except P().Refused as e:
+                raise Refused('%s does not open with the key of its repository: %s' % (path, e)) from None
+        raise Refused("'%s' is not code that the sealed list of its repository vouches for (%s): it is not run. A "
+                      "holder of the key looks at it and gives their word (cx protection vouch <repository>), or puts "
+                      "the file back as it was"
+                      % (path, 'the list names other bytes at its place - it was changed' if place in named
+                         else 'the list does not name it - it was put there'))
+
+
+def code_reader(path):
+    """None where the code under `path` is read as any file - everywhere but in a sealed-only repository, whose
+    code counts as its sealed list names it alone (VouchedCode). Fast where the home has no protected repository."""
+    row = row_of(path)
+    if row is None or not strict(row) or not in_code_folder(row, path):
+        return None
+    return VouchedCode(row)
+
+
+def vouched_meta(reader, folder):
+    """The _cmeta of a category's folder as its reader hands it (VouchedCode): a dictionary. Refused where the list
+    does not name it, names other bytes, or what it holds is no meta."""
+    for name in META_NAMES:
+        p = os.path.join(folder, name)
+        if reader.isfile(p) or os.path.isfile(p):
+            data = reader.meta(p)
+            try:
+                m = _parse_meta(name, data)
+            except Exception as e:
+                raise Refused("'%s' cannot be read as a meta (%s)" % (p, e.__class__.__name__)) from None
+            if not isinstance(m, dict):
+                raise Refused("'%s' holds no meta" % p)
+            return m
+    raise Refused("no _cmeta in '%s'" % folder)
+
+
+def vouched_code_report(root, row, key):
+    """What the list says of the repository's code against what lies there: {'vouched': how many files it names,
+    'changed': [places with other bytes], 'not_named': [places that the list does not name], 'gone': [places that
+    it names and that are not there]} - None where the list names no code."""
+    L = sealed_list(row, key, 'again') if key else None
+    named = L.get(CODE_LIST) if L else None
+    if not isinstance(named, dict):
+        return None
+    # (while a new repository key is in force: a file that waits for its place is looked at where it waits)
+    waits = {place + SUFFIX: p for p, place in _rekey_twins(root)} if rekey_state(root) == 'in force' else {}
+    there = {}
+    for p, place in code_files(root):
+        try:
+            there[place] = _hash_file(waits.get(place, p))
+        except OSError:
+            there[place] = None
+    return {'vouched': len(named),
+            'changed': sorted(pl for pl in named if pl in there and there[pl] != named[pl]),
+            'not_named': sorted(pl for pl in there if pl not in named),
+            'gone': sorted(pl for pl in named if pl not in there)}
 
 
 ###########################################################################################################
@@ -3133,6 +5561,8 @@ def status(root, key = None, row = False):
     that are gone, the artifacts whose _cmeta it does not vouch for or vouched for otherwise (the clear files that wait
     there are never read). And how many of the sealed files are Python files (code_sealed): code is not loaded from a
     sealed file."""
+    if row is False:                                    # (`row`: the look of a caller that has one - a command's, or the one of what seals or writes back)
+        row = _row_at(root)
     sealed, waiting, both, broken, code = 0, [], [], [], 0
     for p, place in plan(root):
         if os.path.isfile(p + SUFFIX):
@@ -3141,13 +5571,16 @@ def status(root, key = None, row = False):
             waiting.append(place)
     found = {}
     for r, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d != '.git')    # (the names of not_opening: in one order on every system)
+        # (the names of not_opening: in one order on every system; what a new key seals again and keeps in the
+        # folder of its work until it is in place is counted apart - below)
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
         for f in sorted(files):
             if f.endswith(SUFFIX) and f not in HIDDEN_FILES:
                 sealed += 1
-                code += f.endswith('.py' + SUFFIX)
                 p = os.path.join(r, f)[:-len(SUFFIX)]
                 place = os.path.relpath(p, root).replace(os.sep, '/')
+                # (the sealed code of a category of a sealed-only repository is run, from memory: vouch_code)
+                code += f.endswith('.py' + SUFFIX) and not (strict(row) and place.split('/', 1)[0] in CODE_FOLDERS)
                 found[place] = p
                 if key:
                     try:
@@ -3159,13 +5592,25 @@ def status(root, key = None, row = False):
     out = {'sealed': sealed, 'waiting': waiting, 'clear_beside_sealed': both, 'not_opening': broken, 'code_sealed': code,
            'meta_sealed': sum(1 for p in metas if os.path.isfile(_meta_sealed(p) + SUFFIX)),
            'meta_waiting': [os.path.relpath(p, root).replace(os.sep, '/') for p in metas if _meta_waiting(p)]}
-    if row is False:                                    # (`row`: the look of a caller that has one - a command's, or the one of what seals or writes back)
-        row = _row_at(root)
+    # A NEW repository key that is being taken (nothing is said of it at rest: one look at one name): which key is
+    # in force - 'staging': the key of before, 'in force': the new one -, and how many files lie sealed again in the
+    # folder of that work. While the new key is in force, a file that waits there for its place is read there: it
+    # is not counted as one that does not open.
+    rekey = rekey_state(root)
+    twins = set(place for _, place in _rekey_twins(root)) if rekey in ('staging', 'in force') else set()
+    if rekey:
+        out['rekey'], out['rekey_waiting'] = rekey, len(twins)
+        if rekey == 'in force':
+            out['not_opening'] = [p for p in broken if p not in twins]
+    if rekey_leftovers(root):
+        out['rekey_left_behind'] = rekey_leftovers(root)
     if row is not None and strict(row):
         out['sealed_only'] = True
         if key:
             L, why = _look_at_list(row, key, None)
             out.update(_list_report(row, L, found))
+            if rekey == 'in force' and out.get('other_bytes'):
+                out['other_bytes'] = [p for p in out['other_bytes'] if p not in twins]
             if why == 'unread':
                 out['list_unread'] = True               # (the list cannot be read at this moment: that is not "no list")
             older = _older.get(row['uid']) if L is None and why == 'closed' else None
@@ -3247,6 +5692,7 @@ def seal_repository(root, key, remove_plain = True, progress = None, take_clear 
     wait, or say that they did nothing. `row`: the one look at the folder's _cmr.yaml (_one_writer)."""
     S = sodium()
     done = 0
+    _no_rekey(root, key)                                # (a new repository key is being taken: no file is sealed with the key of before meanwhile - nor after it)
     items = plan(root)
     _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
@@ -3419,6 +5865,7 @@ def unseal_repository(root, key, asked = None, row = None):
     key, no clear file stands in its place. A sealed-only repository is written back inside ONE turn of a writer, to
     the list that says "written back". `row`: the one look at the folder's _cmr.yaml (_one_writer)."""
     S = sodium()
+    _no_rekey(root, key)                                # (a new repository key is being taken: nothing is written back meanwhile)
     _as_asked(row, asked)                               # (`asked`: what the command went by; from here on THIS look alone)
     st = row is not None and strict(row)
     first = None
@@ -3441,7 +5888,7 @@ def unseal_repository(root, key, asked = None, row = None):
     for r, dirs, files in os.walk(root):
         # (in the order of the names, on every system: how far a writing back that stops has come - what it wrote
         # back, the file that it was at - does not depend on the order in which a system lists a folder)
-        dirs[:] = sorted(d for d in dirs if d != '.git')
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
         for f in sorted(files):
             if not f.endswith(SUFFIX) or f in HIDDEN_FILES:
                 continue
@@ -3539,6 +5986,9 @@ def move_refused(src, dst):
     - dst in a repository that is not protected: refused - the files would be written in clear there, which is a
       holder's own decision (unprotect), never the side effect of a move."""
     row = row_of(src)
+    for r in (row, row_of(dst)):
+        if r is not None and rekey_state(r['root']):
+            return rekey_said(r['root'])                # (a new repository key is being taken there: nothing moves in or out meanwhile)
     if row is None:
         return None
     sealed = _sealed_under(src)
@@ -3558,6 +6008,9 @@ def move_refused(src, dst):
         # (a folder that is not as the home registered it, or as this machine remembers it: no call holds its key - _key)
         return ('"%s" goes into the protected repository %s, and this call does not hold its key'
                 % (os.path.basename(src), to['alias']))
+    for r, held in ((row, key), (to, _key(k, to))):
+        if held and key_of_before_said(r['root'], held):
+            return key_of_before_said(r['root'], held)  # (a new repository key was taken since this call's key was opened)
     L = None
     if strict(row):
         L, why = _look_at_list(row, key, None)
@@ -3688,6 +6141,8 @@ def _moved(src, dst, copy, row, to):
     same = to['uid'] == row['uid']
     # the lists first - read from their files, inside the turn, before a file is sealed again
     try:
+        _no_rekey(row['root'], key)                     # (asked again: a repository that is not sealed-only gives a move no turn)
+        _no_rekey(to['root'], key_to)
         L_to, L_from = _lists_of_move(dst, row, to, key, key_to)
     except (ValueError, OSError) as e:
         e.nothing_sealed_again = True                   # (for the caller: the folder can go back where it was)
@@ -3851,10 +6306,11 @@ def readers_differ(described, sealed):
     return [n[1] for n in said if n not in inside], [n[1] for n in inside if n not in said]
 
 
-def write_key_file(root, readers, key, uid):
+def write_key_file(root, readers, key, uid, said = None):
     """The repository key sealed FOR readers into _cmr.protected.fpk (a file sealed for keys, CMLOCK1) - and with
     it, inside what is sealed, the UID of the repository whose key it is and the readers that it is sealed for
-    (key_in_file)."""
+    (key_in_file). `said`: what the description of the file says of the key in clear (KEY_SAID: which key of the
+    repository it is, since when, its pin - key_said reads it; a change of the readers hands it on as it was)."""
     if not (len(str(key or '')) == 43 and GENERATED.match(str(key))) or not UID.match(str(uid or '')):
         raise Refused('a key file is written for a repository key and for the UID of its repository')
     lines, seen = [], set()
@@ -3870,13 +6326,19 @@ def write_key_file(root, readers, key, uid):
     if lines and key_in_file(content, uid) != key:          # (never a key file that this code would not read)
         raise Refused('the key file was not written: what it would seal does not read back')
     out = io.BytesIO()
-    P().seal_for_stream(io.BytesIO(content).read, out.write, readers,
-                        {'name': KEY_FILE, 'kind': 'repository key'}, sodium())
+    head = {'name': KEY_FILE, 'kind': 'repository key'}
+    head.update({w: said[w] for w in KEY_SAID if (said or {}).get(w) not in (None, '')})
+    P().seal_for_stream(io.BytesIO(content).read, out.write, readers, head, sodium())
     path = os.path.join(root, KEY_FILE)
     tmp = path + '.tmp-' + os.urandom(4).hex()
-    with builtins.open(tmp, 'xb') as h:
-        h.write(out.getvalue())
-    os.replace(tmp, path)
+    try:
+        with builtins.open(tmp, 'xb') as h:
+            h.write(out.getvalue())
+            _onto_the_disk(h)                           # (the one file that every other one opens by: on the disk before it takes its name)
+        _put(tmp, path)
+    except BaseException:
+        _drop(tmp)
+        raise
 
 
 def key_file_readers(root):
@@ -3905,6 +6367,781 @@ def open_key_file_with_team(root, team_key, uid = None, readers = None):
             P().open_stream(stream.read, out.write, fkey, None, S)
             return key_in_file(out.getvalue(), uid if uid is not None else (_row_at(root) or {}).get('uid'), readers)
     return None
+
+
+###########################################################################################################
+# a NEW repository key: every sealed file sealed again under it, beside the files of before until it is in force
+
+REKEY_FOLDER = '.cmr-rekey'                             # in the repository's own folder, while a new key is taken: what is sealed with the new key - each file at its place -, the key file that seals the new key until it is in force
+REKEY_LEFT = re.compile('^' + re.escape(REKEY_FOLDER) + r'\.(tmp|undo)-[0-9a-f]{8}\Z')     # the names of what a cut begin or undo leaves beside it
+REKEY_PLAN = '_cmr.rekey'                               # + SUFFIX, in that folder: what was sealed again ({place: the hash of before, the hash under the new key}), sealed with the NEW key
+REKEY_BEFORE = '_cmr.before'                            # + SUFFIX, in that folder: the key file of before as it lay in the repository's folder, kept until every file is in its place
+REKEY_FORMAT = 'cmeta-rekey-1'
+REKEY_LOOKS = 4                                         # how often the sealed files are looked at before "they change while they are sealed again" counts
+REKEY_PATIENCE = 10.0                                   # seconds, for one run: how long a file that another program has open (Windows) is waited for before it is named and left for the next run
+REKEY_OWN = frozenset([KEY_FILE[:-len(SUFFIX)], LIST_PLACE, REKEY_PLAN, REKEY_BEFORE])    # the places of that folder's own files
+NEW_KEY = 'new-key-'                                    # + the repository's UID, in the artifact of the pins: the pin of the key that a command of THIS machine made for the repository, until that key is in force and every file is in its place
+KEY_SAID = ('key_number', 'key_since', 'key_pin')       # what the description of a key file says of the key in clear: which key of the repository it is (the first: no word), since when, and what an opener keeps of it to know it again (pin_of: a hash)
+
+
+def _plain_folder(path):
+    """Whether a plain folder lies under a name - itself: no link, and on Windows no junction either (what such a
+    name leads to is not this folder's)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    tags = (getattr(_stat, 'IO_REPARSE_TAG_SYMLINK', None), getattr(_stat, 'IO_REPARSE_TAG_MOUNT_POINT', None))
+    return _stat.S_ISDIR(st.st_mode) and getattr(st, 'st_reparse_tag', 0) not in [t for t in tags if t is not None]
+
+
+def _lies(path):
+    """The bytes of a file - None where nothing lies under the name, NOT_READ where something does and it cannot be
+    read at this moment."""
+    try:
+        return _read(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return NOT_READ
+
+
+def _lies_hash(path):
+    """The sha256 of the bytes of a file - None, NOT_READ: as _lies says it."""
+    data = _lies(path)
+    return hashlib.sha256(data).hexdigest() if isinstance(data, bytes) else data
+
+
+def rekey_state(root):
+    """How far a NEW repository key is for the repository in the folder `root`, read from the folder alone (no key):
+    '' - none is being taken (every repository at rest: ONE look at one name); 'staging' - a command seals the
+    files again under a new key, or was cut while it did: THE KEY OF BEFORE IS IN FORCE, every file in place is as
+    it was, and what was sealed again lies in the folder REKEY_FOLDER beside the key file of the new key; 'in
+    force' - the key file of the new key was put in the place of the one of before (one replace): THE NEW KEY IS IN
+    FORCE, and what is still in that folder waits for its place - a reader reads it there meanwhile (_opened,
+    _look_at_list); 'odd' - something lies under the name of that folder that is no plain folder (a file, a link:
+    somebody put it there), or the name cannot be looked at: nothing is written into the repository until it is
+    gone. The folder appears with the new key file inside it (one rename) and loses it by the replace that puts
+    the key in force: no moment reads as the wrong one. WHICH KEY FILE LIES IN PLACE decides, not a name alone: a
+    program that brings the new key file back into that folder (a sync) after it was put in force does not make the
+    key of before the one in force, and one that takes it away before does not make the new key it."""
+    d = os.path.join(root, REKEY_FOLDER)
+    try:
+        os.lstat(d)
+    except (FileNotFoundError, NotADirectoryError):
+        return ''
+    except OSError:
+        return 'odd'
+    if not _plain_folder(d):
+        return 'odd'
+    staged = _lies(os.path.join(d, KEY_FILE))           # (looked at BEFORE the one in place: the replace goes that way)
+    placed = _lies(os.path.join(root, KEY_FILE))
+    if staged is not None:
+        return 'in force' if staged is not NOT_READ and staged == placed else 'staging'
+    before = _lies(os.path.join(d, REKEY_BEFORE + SUFFIX))
+    return 'staging' if isinstance(before, bytes) and before == placed else 'in force'
+
+
+def rekey_said(root):
+    """Why nothing is written into the repository in `root` at this moment - a new repository key is being taken
+    for it (rekey_state) -, as the words of a refusal; '' while none is."""
+    state = rekey_state(root)
+    if not state:
+        return ''
+    if state == 'odd':
+        return ("'%s' is no plain folder (a file, or a link - somebody put it there): it is the name of the folder in "
+                "which a new repository key is prepared, and nothing is written into this repository while it lies "
+                "there: remove it" % os.path.join(root, REKEY_FOLDER))
+    return ('a new repository key is being taken for the repository at \'%s\' (%s): nothing else is written into it '
+            'until that has ended - cx protection rekey "%s" goes on with it%s; cx protection status says how far it is'
+            % (root, 'the key of before is still in force' if state == 'staging' else
+               'the new key is in force, and files wait for their place', root,
+               ', and with --undo takes it back' if state == 'staging' else ''))
+
+
+def key_of_before_said(root, key):
+    """Why a writer that holds `key` writes nothing into the repository in `root`: the description of its key file says
+    the pin of ANOTHER key (KEY_SAID) - a new repository key was taken since this key was opened, and what is sealed
+    with the key of before would open for nobody. '' where the description says this key, or no pin: the first key of
+    a repository, and a key file that an engine of before this wrote, say none. The description is in clear: whoever
+    writes the folder can make a writer refuse by it, and never make one write."""
+    said = key_said(root).get('key_pin')
+    if not said or said == pin_of(key):
+        return ''
+    return ('the key that is held here for the protected repository at \'%s\' is not the one in force any more - a new '
+            'repository key was taken since it was opened (cx protection status says which key it is, and since when), '
+            'and what is sealed with the key of before opens for nobody: nothing is written. Open the repository again '
+            '(a program that was unlocked: lock it and unlock it), then write again' % root)
+
+
+def _no_rekey(root, key = None):
+    """A writer's question before it writes: refused while a new repository key is being taken (rekey_said) and -
+    with the `key` that it seals with - where another key is in force by now (key_of_before_said)."""
+    said = rekey_said(root) or (key_of_before_said(root, key) if key else '')
+    if said:
+        raise Refused(said)
+
+
+def _rekey_name(name):
+    """Whether a name at the top of a repository's folder is the folder of a new key, or what a cut begin or undo of
+    one left (REKEY_LEFT) - and no other name: a copy of that folder that somebody kept under a name of their own is a
+    folder like any other."""
+    return name == REKEY_FOLDER or bool(REKEY_LEFT.match(name))
+
+
+def rekey_leftovers(root):
+    """The names, at the top of the repository's folder, of what a begin or an undo of a new key that was cut left
+    behind (folders REKEY_FOLDER + '.tmp-...' / '.undo-...'): no part of the repository, and of no key that is or
+    will be in force - the next `cx protection rekey` takes them away."""
+    try:
+        return sorted(n for n in os.listdir(root) if REKEY_LEFT.match(n))
+    except OSError:
+        return []
+
+
+def _rekey_walk(folder):
+    """[(file, its place under `folder`)] of every file under a folder of this work, in the order of the names -
+    through plain folders alone (_plain_folder): what a link or a junction leads to is never walked."""
+    out, todo = [], ['']
+    while todo:
+        rel = todo.pop()
+        here = os.path.join(folder, *rel.split('/')) if rel else folder
+        try:
+            names = sorted(os.listdir(here))
+        except OSError:
+            continue
+        for n in names:
+            p, place = os.path.join(here, n), (rel + '/' + n if rel else n)
+            if _plain_folder(p):
+                todo.append(place)
+            elif os.path.isfile(p) and not os.path.islink(p):
+                out.append((p, place))
+    return sorted(out, key = lambda x: x[1])
+
+
+def _rekey_twins(root):
+    """[(file, place)]: the files that were sealed again under the new key and lie in the folder of that work, each
+    for the place that it has there - the folder's own files (the key file, the list, the plan) are none."""
+    out = []
+    for p, name in _rekey_walk(os.path.join(root, REKEY_FOLDER)):
+        if name.endswith(SUFFIX) and name[:-len(SUFFIX)] not in REKEY_OWN:
+            out.append((p, name[:-len(SUFFIX)]))
+    return out
+
+
+def _rekey_twin(row, plain_path):
+    """For a reader: where the file of plain_path lies while a new key is IN FORCE and the file is not in its place
+    yet - None while no new key is in force (at rest, and while the key of before still is)."""
+    if rekey_state(row['root']) != 'in force':
+        return None
+    return os.path.join(row['root'], REKEY_FOLDER, *place_of(row, plain_path).split('/')) + SUFFIX
+
+
+def _rekey_list(row):
+    """For a reader: the sealed list of the new key where it waits for its place (a new key is IN FORCE) - None
+    where there is none."""
+    p = os.path.join(row['root'], REKEY_FOLDER, LIST_FILE)
+    return p if os.path.isfile(p) and rekey_state(row['root']) == 'in force' else None
+
+
+def _rekey_items(root):
+    """[(sealed file, place)] of every sealed file of a repository, in the order of the names: what a new key seals
+    again (as a writing back walks the folder - without what git keeps, and without the folders of this work). A
+    folder that cannot be listed RAISES (an OSError): the sealed files in it would be left out in silence, and nobody
+    would open them under the new key."""
+    def not_listed(e):
+        if not isinstance(e, FileNotFoundError):        # (one that went away since the folder above it was listed is not there)
+            raise e
+    out = []
+    for r, dirs, files in os.walk(root, onerror = not_listed):
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (r == root and _rekey_name(d)))
+        for f in sorted(files):
+            if f.endswith(SUFFIX) and f not in HIDDEN_FILES:
+                s = os.path.join(r, f)
+                out.append((s, os.path.relpath(s[:-len(SUFFIX)], root).replace(os.sep, '/')))
+    return out
+
+
+def _rekey_move(src, dst, what):
+    """ONE step of a new key that changes what lies in the repository's folder - a file, or the folder of the work,
+    put under its name by one replace. `what` names the step: 'begin' (the folder appears, with the new key file
+    in it), 'twin' (a file sealed again, into that folder), 'list', 'plan', 'flip' (THE NEW KEY IS IN FORCE),
+    'place_list', 'place' (a file into its place), 'undo' (the folder leaves its name)."""
+    _put(src, dst)
+
+
+def _rekey_move_waiting(src, dst, what, patience):
+    """_rekey_move() that waits for another program to let the file go (Windows: a file that somebody has open is not
+    replaced). `patience`: a list of one number, the seconds that are left for that - shared by the steps of a run."""
+    while True:
+        try:
+            return _rekey_move(src, dst, what)
+        except PermissionError:
+            if sys.platform != 'win32' or patience[0] <= 0:
+                raise
+            nap = min(0.2, patience[0])
+            time.sleep(nap)
+            patience[0] -= nap
+
+
+def _rekey_remove(path, what):
+    """ONE step of a new key that takes a file of the work away ('twin', 'before', 'plan'); nothing where it is gone."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def _onto_the_disk(h):
+    """An open file that was written, asked onto the disk. A drive that does not know the question is no error; one
+    that answers that the bytes could not be written (full, a fault) is: nothing goes on over them."""
+    h.flush()
+    try:
+        os.fsync(h.fileno())
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, getattr(errno, 'ENOTSUP', None), getattr(errno, 'EOPNOTSUPP', None)):
+            raise
+
+
+def _names_onto_the_disk(folders):
+    """The names in these folders asked onto the disk (a rename is a change of its folder), where the system has that
+    question - Windows has none. Nothing is refused by it."""
+    if sys.platform == 'win32':
+        return
+    for folder in folders:
+        try:
+            fd = os.open(folder, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+def _rekey_written(path, data, what):
+    """Bytes written under a name of the work by one replace, asked onto the disk first, and read back: what a new
+    key is put in force over lies there whole."""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok = True)
+    tmp = path + '.tmp-' + os.urandom(4).hex()
+    try:
+        with builtins.open(tmp, 'xb') as h:
+            h.write(data)
+            _onto_the_disk(h)
+        if _read(tmp) != data:
+            raise OSError(errno.EIO, 'what was written does not read back', tmp)
+        _rekey_move(tmp, path, what)
+    except BaseException:
+        _drop(tmp)
+        raise
+
+
+def _rekey_cleared(folder, own_only = False):
+    """A folder of this work taken away with what it holds - a key file first: never left behind where the rest
+    cannot go. Through plain folders alone (_rekey_walk). `own_only`: only what the work itself leaves at its end -
+    the files that it began and did not finish (`.tmp-` + 8 hex), empty folders - is taken; anything else stays, and
+    the folder with it. True when the folder is gone."""
+    if not own_only:
+        for name in (KEY_FILE, REKEY_BEFORE + SUFFIX):
+            _drop(os.path.join(folder, name))
+    for p, place in _rekey_walk(folder):
+        if not own_only or re.search(r'\.tmp-[0-9a-f]{8}\Z', p):
+            _drop(p)
+    folders = [folder]
+    for here in folders:
+        try:
+            folders.extend(os.path.join(here, n) for n in sorted(os.listdir(here)) if _plain_folder(os.path.join(here, n)))
+        except OSError:
+            pass
+    for here in reversed(folders):
+        try:
+            os.rmdir(here)
+        except OSError:
+            pass
+    return not os.path.lexists(folder)
+
+
+def rekey_swept(root):
+    """What a begin or an undo of a new key that was cut left at the top of the repository's folder
+    (rekey_leftovers), taken away. Returns the names that could not be."""
+    return [n for n in rekey_leftovers(root)
+            if not (_plain_folder(os.path.join(root, n)) and _rekey_cleared(os.path.join(root, n)))]
+
+
+def key_file_mark(root):
+    """The sha256 of the repository's key file as it lies there now - '' where it is not there or cannot be read. A
+    command that opened a key asks it before it opens the file and again inside its turn, before it writes by that
+    key: another key file by then is another command's work, and is not written over."""
+    now = _lies_hash(os.path.join(root, KEY_FILE))
+    return now if isinstance(now, str) else ''
+
+
+def key_said(root, folder = None):
+    """What the description of the repository's key file says of the key in clear (KEY_SAID): {'key_number': which
+    key of the repository it is - 2 after the first new key -, 'key_since': when it was made, 'key_pin': its pin
+    (pin_of)} - {} for the first key of a repository, and where the file is not there or says nothing that reads. In
+    clear: anybody who writes the folder can change it, and nothing is opened or taken by it (a writer asks the pin
+    before it writes: key_of_before_said). `folder`: where the key file lies (the repository's own folder)."""
+    try:
+        d = key_file_readers(folder or root)[0]
+    except Exception:
+        return {}
+    c = d.get('content') if isinstance(d.get('content'), dict) else {}
+    out = {}
+    if isinstance(c.get('key_number'), int) and not isinstance(c.get('key_number'), bool) and 1 < c['key_number'] < 10 ** 9:
+        out['key_number'] = c['key_number']
+    if isinstance(c.get('key_since'), str) and re.match(r'^[0-9T:Z+-]{8,32}\Z', c['key_since']):
+        out['key_since'] = c['key_since']
+    if isinstance(c.get('key_pin'), str) and re.match(r'^[0-9a-f]{64}\Z', c['key_pin']):
+        out['key_pin'] = c['key_pin']
+    return out
+
+
+def keep_new_key(cm, uid, pin):
+    """This machine keeps, beside its pins, the pin of the key that a command of this machine has just made for the
+    repository `uid` on its holder's word (NEW_KEY): written BEFORE anything of that key is in the repository's
+    folder, taken away (pin '') when the key is in force with every file in its place, or when the work was taken
+    back. While the line is there, the key of that pin is this machine's own for the repository: where it is found
+    in force - the command was cut after it put the key file in place -, its pin takes the place of the pin of the
+    key of before (_machine_pin). The line is the machine's: no file of the repository's folder writes it. True
+    when the config artifact took it."""
+    if not UID.match(str(uid or '')):
+        return False
+    prev = set_keys({})
+    _tls.opening = True
+    try:
+        r = cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {NEW_KEY + uid: str(pin or '')}, 'con': False})
+        return r.get('return') == 0
+    finally:
+        _tls.opening = False
+        set_keys(prev)
+
+
+def rekey_begin(root, readers, new_key, uid, said = None):
+    """Inside the writers' turn: the folder of a new key appears in the repository's folder - by ONE rename, with the
+    key file of the new key in it (sealed for `readers`, naming the repository `uid`; `said`: what its description
+    says of the key - KEY_SAID; its pin is said always) and a copy of the key file of before as it lies there. From
+    that moment the repository reads as 'staging' (rekey_state): no other writer writes into it. Nothing in place is
+    touched."""
+    if rekey_state(root):
+        raise Refused(rekey_said(root))
+    d = os.path.join(root, REKEY_FOLDER)
+    tmp = d + '.tmp-' + os.urandom(4).hex()
+    os.mkdir(tmp)
+    try:
+        write_key_file(tmp, readers, new_key, uid, dict(said or {}, key_pin = pin_of(new_key)))
+        _rekey_written(os.path.join(tmp, REKEY_BEFORE + SUFFIX), _read(os.path.join(root, KEY_FILE)), 'before')
+        _rekey_move(tmp, d, 'begin')
+    except BaseException:
+        _rekey_cleared(tmp)
+        raise
+
+
+def _rekey_room(root, items):
+    """Whether the drive has the room for what a new key seals again beside the files of before - asked first: hours of
+    sealing do not end at a full drive. Raises Refused."""
+    import shutil
+    need = 0
+    for s, place in items:
+        try:
+            if not os.path.isfile(os.path.join(root, REKEY_FOLDER, *place.split('/')) + SUFFIX):
+                need += os.path.getsize(s) + 4096
+        except OSError:
+            pass
+    try:
+        free = shutil.disk_usage(root).free
+    except OSError:
+        return
+    if need > free:
+        raise Refused('the drive of the repository has %d MB free, and a new key seals every file again beside the one of '
+                      'before - %d MB until they are in their place: no new key is taken' % (free // 10 ** 6, need // 10 ** 6 + 1))
+
+
+def _rekey_one(root, place, blob, key, new_key, S):
+    """ONE sealed file (its bytes: `blob`) opened with the key in force and sealed again with the new one, bound to
+    the same place, into the folder of the work: (the hash of what lies there for it, whether this call sealed it -
+    False: what lay there from a run that was cut opens with the new key to the very same bytes, and stays)."""
+    try:
+        data = P().unseal(blob, key, place = place, sodium = S)
+    except Exception as e:
+        raise Refused("'%s' does not open with the key of the repository (%s): no new key is taken, and nothing is "
+                      "changed - cx protection status with the key says what does not open" % (place + SUFFIX, e))
+    twin = os.path.join(root, REKEY_FOLDER, *place.split('/')) + SUFFIX
+    try:
+        have = _read(twin)
+        if P().unseal(have, new_key, place = place, sodium = S) == data:
+            return hashlib.sha256(have).hexdigest(), False
+    except Exception:
+        pass
+    new = P().seal(data, new_key, place = place, sodium = S)
+    if P().unseal(new, new_key, place = place, sodium = S) != data:
+        raise Refused("'%s' did not open back to the same bytes under the new key: no new key is taken" % place)
+    _rekey_written(twin, new, 'twin')
+    return hashlib.sha256(new).hexdigest(), True
+
+
+def rekey_plan(root, row, key):
+    """What a new key sealed again, as the work wrote it down when everything was sealed (REKEY_PLAN, sealed with the
+    NEW key): {'files': {place: {'was': the hash of the sealed file of before, 'now': the hash of the one under the
+    new key}}, 'from': the pin of the key of before, 'to': the pin of the new key, 'sealed_only': whether the
+    repository is, 'staged': when} - None where it is not there, does not open with `key`, or is not of this
+    repository and this key."""
+    try:
+        raw = _read(os.path.join(root, REKEY_FOLDER, REKEY_PLAN + SUFFIX))
+        d = json.loads(P().unseal(raw, key, place = REKEY_PLAN, sodium = sodium()).decode('utf-8'))
+    except Exception:
+        return None
+    if not isinstance(d, dict) or d.get('format') != REKEY_FORMAT or str(d.get('repo') or '') != row['uid'] \
+            or d.get('to') != pin_of(key) or not isinstance(d.get('files'), dict):
+        return None
+    hexes = re.compile(r'^[0-9a-f]{64}\Z')
+    for line in d['files'].values():
+        if not (isinstance(line, dict) and hexes.match(str(line.get('was') or '')) and hexes.match(str(line.get('now') or ''))):
+            return None
+    return d
+
+
+def rekey_stage(root, row, key, new_key, progress = None):
+    """Inside the writers' turn, while the key of before is in force (rekey_state: 'staging'): EVERY sealed file of
+    the repository opened with the key in force (`key`) and sealed again with the new one (`new_key`), bound to its
+    place, INTO THE FOLDER OF THE WORK - nothing in place is touched, and every reader reads on as before. Then all
+    of it is looked at again: the files in place (one that changed is sealed again as it is now) and, read back from
+    the drive, what was sealed again - until a look finds nothing changed. Then,
+    for a sealed-only repository, its sealed list under the new key (the same artifacts, the same places, the
+    hashes of the files as the new key seals them; its number one more); then the plan (rekey_plan) - written last:
+    where it lies and opens, everything is sealed again. A run that was cut is taken up: what lies there for a file
+    and opens with the new key to the same bytes stays.
+    Refused - nothing in place was touched - where a sealed file does not open with the key in force; where a
+    sealed-only repository has no list that opens, a list that says "written back", a write that is not settled,
+    a sealed file that its list does not name or names with other bytes, or a place that the list names and where
+    nothing lies; where a folder cannot be listed; where the drive has no room for the files beside those of before;
+    where the files go on changing while they are sealed again. `progress`: asked with (how many, of how many) after
+    each file that was sealed. Returns {'files', 'sealed', 'kept'}."""
+    if rekey_state(root) != 'staging':
+        raise Refused("no new key is prepared in '%s' (or one is in force already): nothing is sealed again" % root)
+    S = sodium()
+    d = os.path.join(root, REKEY_FOLDER)
+    st = strict(row)
+    L = None
+    if st:
+        _still(row)
+        L = _list_to_write(row, key)
+        if L is None:
+            raise Refused('the sealed list of this sealed-only repository is not there or does not open with its key: '
+                          'nothing of it counts, and no new key is taken - cx protection status says how it is put right')
+        if L.get('open'):
+            raise Refused('the sealed list of this sealed-only repository says that a holder wrote it back in clear '
+                          '(unprotect): no new key is taken - cx protection protect seals it again first')
+        if any(_was(L)):
+            raise Refused('a write into this repository was cut, and what it left cannot be settled at this moment (what '
+                          'lies at one of its places cannot be read): no new key is taken - again in a moment; cx '
+                          'protection status with the key names the places')
+    files, made, kept = {}, 0, 0
+    for again in range(REKEY_LOOKS):
+        items = _rekey_items(root)
+        if not again:
+            _rekey_room(root, items)
+        places = set(place for _, place in items)
+        own = sorted(places & REKEY_OWN)
+        if own:
+            raise Refused("a sealed file of the repository has a name that the work of a new key keeps for itself ('%s'): "
+                          "no new key is taken" % (own[0] + SUFFIX))
+        if st:
+            odd = sorted(p for p in places if p not in L['files']) + sorted(p for p in L['files'] if p not in places)
+            if odd:
+                raise Refused("this sealed-only repository holds a sealed file that its sealed list does not name, or the "
+                              "list names a place where nothing lies ('%s'%s): no new key is taken, and nothing is "
+                              "changed - cx protection status with the key says each; cx protection protect puts it right"
+                              % (odd[0] + SUFFIX, '' if len(odd) == 1 else ', and %d more' % (len(odd) - 1)))
+        moved = 0
+        for s, place in items:
+            try:
+                blob = _read(s)
+            except FileNotFoundError:
+                moved += 1                              # (went away since the folder was listed: the next look says what is there)
+                continue
+            digest = hashlib.sha256(blob).hexdigest()
+            if st and L['files'].get(place) != digest:
+                raise Refused("'%s' holds other bytes than the sealed list of this sealed-only repository names: no new "
+                              "key is taken, and nothing is changed - cx protection status with the key says each"
+                              % (place + SUFFIX))
+            if place in files and files[place]['was'] == digest and \
+                    _lies_hash(os.path.join(d, *place.split('/')) + SUFFIX) == files[place]['now']:
+                continue                                # (as it was sealed again, and that lies on the drive whole)
+            moved += bool(again)
+            now, sealed = _rekey_one(root, place, blob, key, new_key, S)
+            files[place] = {'was': digest, 'now': now}
+            made, kept = made + bool(sealed), kept + (not sealed)
+            if progress is not None:
+                progress(len(files), len(items))
+        for place in sorted(p for p in files if p not in places):
+            # (gone from its place since it was sealed again: nothing of it waits for a place)
+            _rekey_remove(os.path.join(d, *place.split('/')) + SUFFIX, 'twin')
+            del files[place]
+            moved += 1
+        if again and not moved:
+            break
+    else:
+        raise Refused('the sealed files of this repository changed while they were sealed again, at %d looks in a row - '
+                      'a program writes the folder without the engine (a sync?): no new key is in force; let it end, '
+                      'then again (or take the work back: --undo)' % REKEY_LOOKS)
+    for p, place in _rekey_twins(root):
+        if place not in files:
+            _rekey_remove(p, 'twin')                    # (left by a run that was cut, for a file that is no longer there)
+    if st:
+        L1 = dict(L, files = {place: files[place]['now'] for place in L['files']}, artifacts = dict(L['artifacts']))
+        L1.pop('was', None)
+        if isinstance(L.get(CODE_LIST), dict):
+            # (a holder's word for the code goes on: a sealed file of the code that is the very one of that word is named as
+            # the new key seals it. Every other line stays as it is: what was changed since the word is not vouched for)
+            def as_sealed_again(place, digest):
+                line = files.get(place[:-len(SUFFIX)]) if place.endswith(SUFFIX) else None
+                return line['now'] if line and line['was'] == digest else digest
+            L1[CODE_LIST] = {place: as_sealed_again(place, digest) for place, digest in L[CODE_LIST].items()}
+        L1['format'], L1['repo'] = LIST_FORMAT, row['uid']
+        L1['serial'] = max(int(L.get('serial') or 0), _serials.get(row['uid'], 0) or 0) + 1
+        L1['made'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        data = json.dumps(L1, sort_keys = True, separators = (',', ':')).encode('utf-8')
+        _rekey_written(os.path.join(d, LIST_FILE), P().seal(data, new_key, place = LIST_PLACE, sodium = S), 'list')
+    else:
+        _rekey_remove(os.path.join(d, LIST_FILE), 'twin')    # (of a run that was cut while the repository was sealed-only: it is none now)
+    doc = {'format': REKEY_FORMAT, 'repo': row['uid'], 'from': pin_of(key), 'to': pin_of(new_key), 'files': files, 'sealed_only': st,
+           'staged': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    data = json.dumps(doc, sort_keys = True, separators = (',', ':')).encode('utf-8')
+    _rekey_written(os.path.join(d, REKEY_PLAN + SUFFIX), P().seal(data, new_key, place = REKEY_PLAN, sodium = S), 'plan')
+    return {'files': len(files), 'sealed': made, 'kept': kept}
+
+
+def rekey_flip(root, row, new_key):
+    """Inside the writers' turn: THE NEW KEY IS PUT IN FORCE - the key file of the new key takes the place of the key
+    file of before, by ONE replace; before it and after it every file of the repository opens for a holder of the
+    key that the key file in place seals. Only where everything was sealed again: the plan lies in the folder of
+    the work and opens with the new key; a sealed-only repository has its list there, which opens with it and names
+    the very files of the plan. And only over the key file that lay there when the work began: another one - its
+    readers were changed meanwhile, by an engine of before this or on another machine - is not written over."""
+    d = os.path.join(root, REKEY_FOLDER)
+    if rekey_state(root) != 'staging':
+        raise Refused("no new key is prepared in '%s' (or one is in force already)" % root)
+    plan = rekey_plan(root, row, new_key)
+    whole = plan is not None and bool(plan.get('sealed_only')) == strict(row)
+    if whole and strict(row):
+        # (opened here, and not through _look_at_list: this process, and the machine after it, would take the number
+        # of a list that is not in force as seen - and the list in place for an older one if the work is taken back)
+        try:
+            L = json.loads(P().unseal(_read(os.path.join(d, LIST_FILE)), new_key, place = LIST_PLACE, sodium = sodium()).decode('utf-8'))
+            whole = L.get('repo') == row['uid'] and L.get('files') == {p: x['now'] for p, x in plan['files'].items()}
+        except Exception:
+            whole = False
+    if not whole:
+        raise Refused('not everything was sealed again under the new key: it is not put in force')
+    if not isinstance(_lies(os.path.join(root, KEY_FILE)), bytes) or \
+            _lies(os.path.join(root, KEY_FILE)) != _lies(os.path.join(d, REKEY_BEFORE + SUFFIX)):
+        raise Refused('the key file of the repository (%s) is not the one that lay there when this work began, or cannot be '
+                      'read at this moment - its readers were changed meanwhile?: the new key was sealed for the readers of '
+                      'then, and is not put in force. Take it back (--undo), then again' % KEY_FILE)
+    _names_onto_the_disk([d] + sorted(set(os.path.dirname(p) for p, _ in _rekey_twins(root))))
+    _rekey_move_waiting(os.path.join(d, KEY_FILE), os.path.join(root, KEY_FILE), 'flip', [REKEY_PATIENCE])
+    _names_onto_the_disk([root, d])
+    _machine.pop(row['uid'], None)                      # (what this process opened by itself for the repository was the key of before)
+    refresh()
+
+
+def _rekey_late(root, row, key, place, data, S):
+    """While a new key is in force: the clear bytes of ONE file whose sealed file in place is still one of the key of
+    before, sealed with the key in force into its place - in a sealed-only repository with the list first, as every
+    write (_put_listed)."""
+    new = P().seal(data, key, place = place, sodium = S)
+    if P().unseal(new, key, place = place, sodium = S) != data:
+        raise Refused("'%s' did not open back to the same bytes under the new key" % place)
+    dst = os.path.join(root, *place.split('/'))
+    if strict(row):
+        _put_listed(row, key, dst, new, rekey = True)
+    else:
+        _rekey_written(dst + SUFFIX, new, 'place')
+
+
+def _opens_there(path, key, place, S):
+    """Whether a sealed file opens with a key at a place."""
+    try:
+        P().unseal(_read(path), key, place = place, sodium = S)
+        return True
+    except Exception:
+        return False
+
+
+def rekey_finish(root, row, key, old_key = None):
+    """Inside the writers' turn, while a new key is in force (rekey_state: 'in force'; `key`: the key in force):
+
+    (1) the sealed list of the new key into its place (a sealed-only repository);
+    (2) every file that was sealed again into its place - each by one replace, only what the plan names, read back
+        from the drive first, and only over the sealed file of before (its hash as the plan kept it) or where
+        nothing lies by now ('back': the places). A file that lies in place under the new key already is left, and
+        what waited for it is taken away;
+    (3) EVERY sealed file of the repository is looked at in its place: it is the one that the plan names, or it opens
+        with the key in force. With `old_key` (the key of before - taken only where its pin is the one that the plan
+        names) a file that opens with THAT is sealed again as it is now ('late'): one written into the folder of a
+        repository that is not sealed-only while the work ran, or one whose sealed-again file was damaged or taken
+        away since. In a sealed-only repository only the very file of before is taken so: another one, though it
+        opened with the key of before, is not what the list named;
+    (4) where nothing is left to do, and not before: the copy of the key file of before and the plan are taken away,
+        and the folder of the work - the repository is at rest, under the new key.
+
+    A place that none of this settles is LEFT as it is, with what waits for it, and named ('left': {place: why -
+    'held': another program has the file open; 'not read'; 'changed': what lies there is not what was sealed again and
+    opens with no key that is held here; 'damaged': what waited for it is, and what lies there opens with none; 'not
+    planned'}): the key file of before is kept as long as there is one, and the next run goes on. 'not_opening': the
+    places of sealed files that open with neither key and that the plan does not name - no files of the repository;
+    'missing': places of the plan where nothing lies and nothing waits. Returns {'placed', 'in_place', 'back',
+    'late', 'left', 'not_opening', 'missing', 'sealed_only', 'planned', 'ended'}."""
+    if rekey_state(root) != 'in force':
+        raise Refused("no new key waits for its files in '%s'" % root)
+    S = sodium()
+    d = os.path.join(root, REKEY_FOLDER)
+    waits = _rekey_twins(root)
+    staged = os.path.join(d, LIST_FILE)
+    plan = rekey_plan(root, row, key)
+    if plan is None and (waits or os.path.lexists(staged)):
+        # (the plan was written before the key came into force, and opened then: it was damaged or taken away since - or
+        # this folder is nobody's work. What waits here and opens with the key in force is the ONLY file that does)
+        theirs = [place for twin, place in waits if _opens_there(twin, key, place, S)]
+        raise Refused("the folder '%s' holds files that wait for a place, and no plan that opens with the key in force "
+                      "(%s): nothing is moved. %s"
+                      % (d, REKEY_PLAN + SUFFIX,
+                         "%d of them open with the key in force and are read where they wait: that folder is NOT to be removed - "
+                         "it may hold the only files that open. Put the plan back from a copy; or move each file of the folder "
+                         "into its place in the repository by hand (%s too, where it is there; not %s), then again: the "
+                         "command looks at every file in its place before it ends"
+                         % (len(theirs), LIST_FILE, REKEY_BEFORE + SUFFIX) if theirs else
+                         "None of them opens with the key in force: they are not of this key's work - look at what lies there, and "
+                         "remove that folder"))
+    files = plan['files'] if plan else {}
+    if plan and plan.get('sealed_only') and not strict(row):
+        # (the plan is sealed with the new key: a holder's word. The word taken out of _cmr.yaml meanwhile - whoever writes
+        # the folder writes that file - does not make the end of the work less strict than its beginning)
+        row = dict(row, block = dict(row.get('block') or {}, sealed_only = True))
+    if old_key and (plan is None or pin_of(old_key) != plan.get('from')):
+        old_key = None
+    out = {'placed': 0, 'in_place': 0, 'back': [], 'late': 0, 'left': {}, 'not_opening': [], 'missing': [],
+           'sealed_only': strict(row), 'planned': plan is not None, 'ended': False}
+    left, patience = out['left'], [REKEY_PATIENCE]
+
+    def opened(blob, k, place):
+        # (the clear bytes, or None: they do not open with that key at that place)
+        try:
+            return P().unseal(blob, k, place = place, sodium = S) if k else None
+        except Exception:
+            return None
+
+    if os.path.lexists(staged):
+        if _look_at_list_at(row, key, 'file', staged)[0] is None:
+            left[LIST_PLACE] = 'not read'
+        else:
+            try:
+                _rekey_move_waiting(staged, os.path.join(root, LIST_FILE), 'place_list', patience)
+            except OSError:
+                left[LIST_PLACE] = 'held'
+            with _list_lock:
+                for ck in [c for c in _lists if c[0] in (_norm(staged), _norm(os.path.join(root, LIST_FILE)))]:
+                    del _lists[ck]
+
+    for twin, place in waits:
+        line, dst = files.get(place), os.path.join(root, *place.split('/')) + SUFFIX
+        if line is None:
+            left[place] = 'not planned'
+            continue
+        lies = _lies_hash(dst)
+        if lies is NOT_READ:
+            left[place] = 'not read'
+            continue
+        if lies in (None, line['was']) and _lies_hash(twin) == line['now']:
+            try:
+                if lies is None:
+                    os.makedirs(os.path.dirname(dst), exist_ok = True)
+                _rekey_move_waiting(twin, dst, 'place', patience)
+            except OSError:
+                left[place] = 'held'
+                continue
+            out['placed'] += 1
+            if lies is None:
+                out['back'].append(place)
+            continue
+        if lies is None:
+            left[place] = 'damaged'
+            continue
+        blob = _lies(dst)
+        if isinstance(blob, bytes) and (hashlib.sha256(blob).hexdigest() == line['now'] or opened(blob, key, place) is not None):
+            _rekey_remove(twin, 'twin')                 # (under the new key already: what lies in place counts)
+            out['in_place'] += 1
+        elif lies != line['was'] and (strict(row) or opened(blob, old_key, place) is None):
+            left[place] = 'changed'
+        elif not old_key:
+            left[place] = 'damaged'
+        # (else: a file of the key of before, and the key is held - sealed again as it is now: below)
+
+    there = set()
+    for s, place in _rekey_items(root):
+        there.add(place)
+        if place in left:
+            continue
+        blob = _lies(s)
+        if not isinstance(blob, bytes):
+            left[place] = 'not read'
+            continue
+        digest, line = hashlib.sha256(blob).hexdigest(), files.get(place)
+        if (line and digest == line['now']) or opened(blob, key, place) is not None:
+            continue
+        data = opened(blob, old_key, place)
+        if data is None:
+            if old_key and line is None:
+                out['not_opening'].append(place)
+            else:
+                left[place] = 'changed'
+            continue
+        if (strict(row) and (line is None or digest != line['was'])) or LIST_PLACE in left:
+            left[place] = 'changed'
+            continue
+        try:
+            _rekey_late(root, row, key, place, data, S)
+        except OSError:
+            left[place] = 'held'
+            continue
+        _rekey_remove(os.path.join(d, *place.split('/')) + SUFFIX, 'twin')
+        out['late'] += 1
+    out['missing'] = sorted(p for p in files if p not in there and p not in left)
+    if left:
+        return out
+    _names_onto_the_disk([root] + sorted(set(os.path.dirname(os.path.join(root, *p.split('/'))) for p in files)))
+    _rekey_remove(os.path.join(d, REKEY_BEFORE + SUFFIX), 'before')
+    _rekey_remove(os.path.join(d, REKEY_PLAN + SUFFIX), 'plan')
+    if _lies(os.path.join(d, KEY_FILE)) == _lies(os.path.join(root, KEY_FILE)):
+        _drop(os.path.join(d, KEY_FILE))                # (the key file in place, brought back into this folder by another program)
+    out['ended'] = _rekey_cleared(d, own_only = True)
+    return out
+
+
+def rekey_undo(root):
+    """Inside the writers' turn, while the key of before is still in force (rekey_state: 'staging'): the work of a
+    new key TAKEN BACK - the folder of the work leaves its name by one rename (the repository is at rest from that
+    moment, as it was: nothing in place was ever touched), and is then taken away, the key file of the new key
+    first. True when nothing of it is left. Refused once the new key is in force: there is no way back to a key
+    whose key file is no longer in place - and refused where the key files cannot be read at this moment: which key
+    is in force is not guessed."""
+    d = os.path.join(root, REKEY_FOLDER)
+    if NOT_READ in [_lies(p) for p in (os.path.join(d, KEY_FILE), os.path.join(root, KEY_FILE))]:
+        raise Refused('the key file of the repository, or the one of the new key, cannot be read at this moment (another '
+                      'program has it for itself?): which key is in force is not known, and nothing is taken back - '
+                      'again in a moment')
+    state = rekey_state(root)
+    if state != 'staging':
+        raise Refused('the new key is in force already: it is not taken back - cx protection rekey goes on with it'
+                      if state == 'in force' else "no new key is prepared in '%s': nothing to take back" % root)
+    gone = d + '.undo-' + os.urandom(4).hex()
+    _rekey_move(d, gone, 'undo')
+    return _rekey_cleared(gone)
 
 
 ###########################################################################################################
@@ -3962,13 +7199,29 @@ def _machine_pin(cm, row, key):
         v = check_pin(pins, row['uid'], key)
         if v == 'kept':
             cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {row['uid']: pins[row['uid']]}, 'con': False})
+        elif v == 'same' and pins.get(NEW_KEY + row['uid']) == pin_of(key) and not rekey_state(row['root']):
+            # (the line of a key that was in force already when its command was cut: it has done its work. Left there,
+            # it would take the key back by itself when a later key replaced it and somebody put this one's files back)
+            cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'meta': {NEW_KEY + row['uid']: ''}, 'con': False})
+        elif v == 'other' and pins.get(NEW_KEY + row['uid']) == pin_of(key):
+            # (the key that a command of THIS machine made for the repository on its holder's word - cx protection
+            # rekey - and put in force before it was cut: its pin takes the place of the pin of the key of before.
+            # The line that says so is the machine's own, beside its pins: no file of the repository's folder
+            # writes it)
+            pins[row['uid']] = pin_of(key)
+            cm.access({'category': 'config', 'command': 'set', 'arg1': _pins_ref(cm), 'con': False,
+                       'meta': {row['uid']: pins[row['uid']], NEW_KEY + row['uid']: ''}})
+            v = 'same'
     finally:
         _tls.opening = False
         set_keys(prev)
     if v == 'other':
         print('cMeta warning: the key of the protected repository %s is not the one this machine kept when it first opened '
               'it - the repository stays locked (put in place by a writer of another key?); a new key is taken after its '
-              'line is removed from the config artifact %s' % (row['alias'], PINS), flush = True)
+              'line is removed from the config artifact %s. A holder who took a new key for the repository on another '
+              'machine (cx protection rekey) gives you the line that takes it here, with the whole fingerprint of that key '
+              '(cx protection status %s --open says it there): cx protection take_key %s --pin=<fingerprint>'
+              % (row['alias'], PINS, row['alias'], row['alias']), flush = True)
         return False
     # (the highest number of its sealed list that this machine saw, read with the pin: a list of a lower number that
     # lies in the folder is an older one for this process from here on)

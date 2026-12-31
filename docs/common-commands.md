@@ -185,6 +185,8 @@ cx repo unplug <alias>                           # detach without deleting
 cx repo reindex <alias>                          # re-read its _cmr.yaml and rescan its artifacts; other repos untouched
 cx repo links [<alias>]                          # the links the index left out: a link is not followed out of its repository
 cx repo space                                    # disk usage
+cx repo exchange <alias> --with=<folder> [--dry_run]   # two copies of one repository give each other what each lacks, without git
+cx repo entries <alias> [--check]                # the list of what this copy held (--check: what changed behind its back)
 ```
 
 ---
@@ -349,6 +351,7 @@ cx cserver.projects pages
 cx cserver.browse query "tag:report after:2026-09-01"
 cx cserver.browse query "" --repos=myorg@my-repo --cats=task --sort=updated
 cx cserver.browse query "_desc:mlperf has:_desc.connections"   # words and _desc: qualifiers read every _desc
+cx cserver.browse query "tag:report" --as_at=2026-06-30         # what was known on that day (dated records, else created)
 
 # Serve it to your own devices, behind one shared password
 cx config set cserver --meta.password="a passphrase of your own"

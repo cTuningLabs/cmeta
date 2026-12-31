@@ -1,6 +1,7 @@
 /* Licensed under the Apache License, Version 2.0. See the COPYRIGHT and LICENSE files in the project root for details.
  *
- * cserver.browse - the graph: a force layout in SVG, with no third-party libraries.
+ * cserver.browse - the graph: a force layout in SVG, with no third-party libraries. More than LARGE artifacts are
+ * drawn by graph_large.js on a canvas, from the same data and with the same options and methods.
  *
  * The layout is category membership alone: each artifact hangs off its category node on a spring, categories
  * push each other apart, and the connections between artifacts are never springs - as springs they pulled every
@@ -17,9 +18,24 @@
  *   click          select: its connections stay drawn, opts.onSelect(node)
  *   double-click   opts.onFocus(node); on the background: fit
  *
- * CBRGraph.create(svg, {nodes, links}, opts) -> {stop, fit, reset, relayout, setLabels, setLinks, setDark,
- * select, resize, layoutMs, buildMs}. A node: {id, kind: artifact|category|core, label, cat, deg, n, hop, added};
- * a link: {s, t, k: member|core|link|uses}.
+ * Groups (the page's "group by"): a group node stands for every result of one category, repository or tag, with
+ * its count in its name; an opened one keeps its artifacts on springs, as a category does. A line between two
+ * groups is always drawn, thicker the more pairs of artifacts connect across it (beyond GROUP_LINES_MAX of them:
+ * as connections are); the lines of a drawn artifact to other groups show as its connections do - for the node under
+ * the pointer, for the selected one, or all at once. Where the server said how a group and its lines grew (ds, ws:
+ * [[day, how many up to it], ...]), they grow with the page's Play. A grouped graph is fitted at FIT_MAX_GROUPS at most: a handful
+ * of nodes must not fill the canvas with their names.
+ *
+ * Lit (data.lit: the page's "whole graph, matches lit"): a node without m - it does not match the words - is pale and
+ * keeps its name to itself until the pointer comes; what matches wears a ring and its name.
+ *
+ * Ways in (the page's switch): nodes of the kind way, squares on a ring around everything else; they take no part in the
+ * layout. Their lines (reads) are drawn, those of a way that reads every category (all) as connections are.
+ *
+ * CBRGraph.create(svg, {nodes, links, lit}, opts) -> {stop, fit, reset, relayout, setLabels, setLinks, setDark, setAsAt,
+ * select, resize, layoutMs, buildMs}. A node: {id, kind: artifact|category|group|core|way, label, cat, deg, n, hop,
+ * added, open, rest, tint: the slot of its colour (tints), m: matches (of a group or a category: how many of its artifacts), d: the day it is known from
+ * (YYYYMMDD)}; a link: {s, t, k: member|core|link|uses|ai|glink|reads, w}.
  */
 (function () {
   'use strict';
@@ -31,12 +47,25 @@
   var PALETTE_LIGHT = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948'];
   var PALETTE_DARK = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
 
-  function colour(cat, dark) {
+  function slotOf(cat) {
     var h = 0, s = String(cat || '');
     for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-    var pal = dark ? PALETTE_DARK : PALETTE_LIGHT;
-    return pal[h % pal.length];
+    return h % PALETTE_LIGHT.length;
   }
+  function colour(cat, dark) { return (dark ? PALETTE_DARK : PALETTE_LIGHT)[slotOf(cat)]; }
+  // the colours of a few names side by side (the groups of a graph): each its own slot, or the next free one, so that
+  // no two are alike while there are as many colours as names
+  function tints(names) {
+    var out = {}, used = {}, n = 0;
+    names.slice().sort().forEach(function (s) {
+      var k = slotOf(s);
+      if (n < PALETTE_LIGHT.length) while (used[k]) k = (k + 1) % PALETTE_LIGHT.length;
+      used[k] = 1; n++;
+      out[s] = k;
+    });
+    return out;
+  }
+  function nodeColour(n, dark) { return n.tint === undefined ? colour(n.cat, dark) : (dark ? PALETTE_DARK : PALETTE_LIGHT)[n.tint]; }
 
   // Pointing tolerances
   var HIT_PAD = 5;        // world units of room around a dot and its label
@@ -44,6 +73,12 @@
   var MIN_HIT_PX = 20;    // a box is never thinner than this on screen ...
   var MIN_HIT_MAX = 34;   // ... but that must not run away when zoomed far out
   var DRAG_TOL_PX = 7;    // grabbing a dot to move it is fussier: the rest of the canvas pans
+
+  var GROUP_LINES_MAX = 150;   // the lines between groups always drawn; more of them show as connections do
+  var FIT_MAX = 2.5, FIT_MAX_GROUPS = 1.4;      // how far a fit zooms in
+  var GROUP_ROOM = 250;        // world units between two groups that connect, at least
+
+  var LARGE = 1000;            // more artifacts than this: graph_large.js draws them
 
   var DECAY = 0.985;      // the layout cools by this per step and stops below ALPHA_MIN (~350 steps)
   var ALPHA_MIN = 0.005;
@@ -56,16 +91,24 @@
   function now() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
   function create(svg, data, opts) {
+    if (window.CBRGraphLarge && (data.nodes || []).filter(function (n) { return n.kind === 'artifact'; }).length > api.large) {
+      return window.CBRGraphLarge.create(svg, data, opts);
+    }
     var tStart = now();
     opts = opts || {};
     if (svg._cbrStop) svg._cbrStop();
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     var W = svg.clientWidth || 900, H = svg.clientHeight || 600;
-    var nodes = (data.nodes || []).slice();
+    var nodes = (data.nodes || []).filter(notWay);
+    var P = nodes.length;                      // the nodes of the layout; the ways in come after them
+    nodes = nodes.concat((data.nodes || []).filter(function (n) { return !notWay(n); }));
     var N = nodes.length;
     var byId = {};
     nodes.forEach(function (n, i) { n.i = i; byId[n.id] = n; });
     var links = (data.links || []).filter(function (l) { return byId[l.s] && byId[l.t] && l.s !== l.t; });
+    var lit = !!data.lit;
+    function pale(n) { return lit && !n.m && n.kind !== 'core' && n.kind !== 'way'; }
+    var hitsN = lit ? nodes.filter(function (n) { return n.kind === 'artifact' && n.m; }).length : 0;
     var nbr = {};
     nodes.forEach(function (n) { nbr[n.id] = {}; });
     links.forEach(function (l) { l.a = byId[l.s]; l.b = byId[l.t]; nbr[l.s][l.t] = 1; nbr[l.t][l.s] = 1; });
@@ -74,16 +117,25 @@
     var namesAll = !!opts.labelsAll;           // every artifact's name, even where names overlap
     var showLinks = !!opts.showLinks;
 
+    // a group's dot by its share of the biggest one, a line between two groups by its share of the thickest
+    var groupTop = 1, lineTop = 1;
+    nodes.forEach(function (n) { if (n.kind === 'group') groupTop = Math.max(groupTop, n.n || 1); });
+    links.forEach(function (l) { if (l.k === 'glink') lineTop = Math.max(lineTop, l.w || 1); });
+    // how many artifacts a group holds: all of them, or while the view grows those known by then
+    function held(n) { return n.now === undefined ? (n.n || 0) : n.now; }
+    var gone = new Array(N);                   // while the view grows: the nodes that are not there yet
     function radius(n) {
       if (n.kind === 'core') return 15;
+      if (n.kind === 'way') return 9;
       if (n.kind === 'category') return 8 + Math.min(9, Math.sqrt(n.n || 1));
+      if (n.kind === 'group') return 8 + Math.min(32, 4 + Math.sqrt(groupTop) * 1.7) * Math.sqrt(held(n) / groupTop);
       return 4 + Math.min(6, n.deg || 0) + (n.hop === 0 ? 3 : 0);
     }
 
     /* -------------------------------------------------------------- layout */
     // The forces scale with N: what looks right for 50 nodes collapses into a blob at 600 unless repulsion grows
     // and the pull to the centre weakens.
-    var scale = Math.sqrt(Math.max(N, 1) / 50);
+    var scale = Math.sqrt(Math.max(P, 1) / 50);
     var REPEL = 6000 * scale, SPRING = 0.035, CENTER = 0.010 / scale, DAMP = 0.84;
     var CUT2 = Math.pow(700 * scale, 2), SPREAD = 260 * scale;
     var seed = 7;
@@ -91,7 +143,7 @@
 
     // A seeded start, so the same data lays out the same way: the categories on a ring, every artifact near its
     // category, the cMeta node in the middle. Starting near the answer also settles in far fewer steps.
-    var hubs = nodes.filter(function (n) { return n.kind === 'category'; });
+    var hubs = nodes.filter(function (n) { return n.kind === 'category' || n.kind === 'group'; });
     var hubOf = {};
     links.forEach(function (l) { if (l.k === 'member') hubOf[l.t] = l.a; });
     function seedLayout() {
@@ -117,18 +169,23 @@
     // With category nodes, membership is the only spring and a connection is an annotation. Without them there
     // is nothing else to give the picture a shape: the connections become (weaker) springs and are always drawn.
     var linksShape = !hubs.length;
+    // Two groups that connect pull each other a little: connected groups end up side by side.
     var springs = links.filter(function (l) {
-      return l.k === 'member' || l.k === 'core' || (linksShape && (l.k === 'link' || l.k === 'uses' || l.k === 'ai'));
+      return l.k === 'member' || l.k === 'core' || (linksShape && (l.k === 'link' || l.k === 'uses' || l.k === 'ai')) ||
+             (l.k === 'glink' && l.a.kind === 'group' && l.b.kind === 'group');
     });
-    function restLen(l) { return (l.k === 'core' ? 170 : (l.k === 'member' ? 80 : 60)) * scale; }
-    function stiffness(l) { return l.k === 'member' || l.k === 'core' ? SPRING : SPRING * 0.5; }
+    // (two groups keep room for their names whatever the size of the graph)
+    function restLen(l) {
+      return l.k === 'glink' ? Math.max(GROUP_ROOM, 230 * scale) : (l.k === 'core' ? 170 : (l.k === 'member' ? 80 : 60)) * scale;
+    }
+    function stiffness(l) { return l.k === 'member' || l.k === 'core' ? SPRING : (l.k === 'glink' ? SPRING * 0.12 : SPRING * 0.5); }
 
     var alpha = 1;
     function step() {
       var i, j, n, m, dx, dy, d2, d, f;
-      for (i = 0; i < N; i++) {
+      for (i = 0; i < P; i++) {
         n = nodes[i];
-        for (j = i + 1; j < N; j++) {
+        for (j = i + 1; j < P; j++) {
           m = nodes[j];
           dx = n.x - m.x; dy = n.y - m.y;
           d2 = dx * dx + dy * dy || 0.01;
@@ -136,6 +193,7 @@
           f = REPEL / Math.max(d2, 25);          // no explosion when two dots start on top of each other
           if (n.kind !== 'artifact') f *= 2.2;
           if (m.kind !== 'artifact') f *= 2.2;
+          if (n.kind === 'group' && m.kind === 'group' && scale < 1) f /= scale * scale;    // a few groups: as far apart as many
           d = Math.sqrt(d2); dx /= d; dy /= d;
           n.vx += dx * f; n.vy += dy * f;
           m.vx -= dx * f; m.vy -= dy * f;
@@ -150,7 +208,7 @@
         a.vx += dx * f; a.vy += dy * f;
         b.vx -= dx * f; b.vy -= dy * f;
       }
-      for (i = 0; i < N; i++) {
+      for (i = 0; i < P; i++) {
         n = nodes[i];
         if (n.fixed) { n.vx = n.vy = 0; continue; }
         var pull = n.kind === 'core' ? CENTER * 8 : CENTER;
@@ -161,6 +219,32 @@
       }
       alpha *= DECAY;
     }
+
+    // the ways in on their ring, where the layout stands now (one that was moved by hand stays where it was put)
+    var ringed = [];
+    function placeWays() {
+      if (N === P) return;
+      var b = {x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity}, i, wants = [];
+      for (i = 0; i < P; i++) {
+        var r = radius(nodes[i]);
+        b.x0 = Math.min(b.x0, nodes[i].x - r); b.x1 = Math.max(b.x1, nodes[i].x + r);
+        b.y0 = Math.min(b.y0, nodes[i].y - r); b.y1 = Math.max(b.y1, nodes[i].y + r);
+      }
+      if (!P) b = {x0: W / 2 - 60, y0: H / 2 - 40, x1: W / 2 + 60, y1: H / 2 + 40};
+      for (i = P; i < N; i++) {
+        var x = 0, y = 0, n = 0;
+        links.forEach(function (l) { if (l.k === 'reads' && !l.all && l.a === nodes[i] && l.b.kind !== 'way') { x += l.b.x; y += l.b.y; n++; } });
+        wants.push(n ? Math.atan2(y / n - (b.y0 + b.y1) / 2, x / n - (b.x0 + b.x1) / 2) : null);
+      }
+      links.forEach(function (l) {             // one that works through another stands beside it
+        if (l.k === 'reads' && l.b.kind === 'way' && wants[l.a.i - P] === null) wants[l.a.i - P] = wants[l.b.i - P];
+      });
+      ringOf(b, wants, hubs.some(function (h) { return h.kind === 'group'; }) ? 160 : 80).forEach(function (p, k) {
+        if (ringed[k]) return;
+        nodes[P + k].x = p.x; nodes[P + k].y = p.y;
+      });
+    }
+    placeWays();
 
     /* -------------------------------------------------------------- render */
     var defs = el('defs');
@@ -176,25 +260,42 @@
     gRoot.appendChild(gE); gRoot.appendChild(hoverBox); gRoot.appendChild(gN); gRoot.appendChild(gL);
     svg.appendChild(gRoot);
 
+    // a line across groups shows as a connection does unless both its ends are groups (and those are not too many)
+    var groupLines = links.filter(function (l) { return l.k === 'glink' && l.a.kind === 'group' && l.b.kind === 'group'; }).length;
+    links.forEach(function (l) {
+      l.ghost = (l.k === 'link' && !linksShape) || (l.k === 'reads' && !!l.all) ||
+                (l.k === 'glink' && (l.a.kind !== 'group' || l.b.kind !== 'group' || groupLines > GROUP_LINES_MAX));
+    });
     var edgeEls = links.map(function (l) {
-      var e = el('line', 'edge ' + l.k + (l.k === 'link' && !linksShape ? ' ghost' : ''));
+      var e = el('line', 'edge ' + l.k + (l.ghost ? ' ghost' : ''));
       if (l.k === 'uses' || l.k === 'ai') e.setAttribute('marker-end', 'url(#cbr-arrow)');
+      if (l.k === 'member' ? pale(l.b) : pale(l.a) || pale(l.b)) e.classList.add('pale');
+      if (l.k === 'glink') e.style.strokeWidth = (1 + 5 * Math.sqrt((l.w || 1) / lineTop)).toFixed(1) + 'px';
       gE.appendChild(e);
       return e;
     });
+    // a group says how many it holds (and how many of them match, where the words light up)
+    function groupName(n) {
+      return (n.label.length > 48 ? n.label.slice(0, 46) + '…' : n.label) +
+        ' (' + (lit && n.now === undefined ? (n.m || 0) + ' of ' : '') + held(n) + ')';
+    }
     var labelEls = [];
     var nodeEls = nodes.map(function (n) {
-      var c = el('circle', 'node ' + n.kind + (n.added ? ' added' : '') + (n.hop === 0 ? ' focus' : ''));
-      if (n.kind !== 'core') c.setAttribute('fill', colour(n.cat, dark));
+      var c = el(n.kind === 'way' ? 'rect' : 'circle', 'node ' + n.kind + (n.added ? ' added' : '') + (n.hop === 0 ? ' focus' : '') +
+                           (n.open ? ' open' : '') + (n.rest ? ' rest' : '') +
+                           (pale(n) ? ' pale' : (lit && n.kind === 'artifact' ? ' lit' : '')));
+      if (n.kind === 'way') c.setAttribute('rx', '3');
+      else if (n.kind !== 'core') c.setAttribute('fill', nodeColour(n, dark));
       gN.appendChild(c);
-      var t = el('text', 'lbl ' + n.kind + (n.hop === 0 ? ' focus' : ''));
-      t.textContent = n.label.length > 48 ? n.label.slice(0, 46) + '…' : n.label;
+      var t = el('text', 'lbl ' + n.kind + (n.hop === 0 ? ' focus' : '') + (pale(n) ? ' pale' : ''));
+      var name = n.label.length > 48 ? n.label.slice(0, 46) + '…' : n.label;
+      t.textContent = n.kind === 'group' ? groupName(n) : name;
       gL.appendChild(t);
       labelEls.push(t);
       return c;
     });
     var circles = nodeEls;
-    function fontPx(n) { return n.kind === 'core' ? 14 : (n.kind === 'category' ? 12 : 10.5); }
+    function fontPx(n) { return n.kind === 'core' ? 14 : (n.kind === 'category' || n.kind === 'group' || n.kind === 'way' ? 12 : 10.5); }
 
     // Label widths at the nominal size, measured once while every label shows
     var labelW = labelEls.map(function (t) {
@@ -210,7 +311,18 @@
       gRoot.style.setProperty('--cbr-ts', String(tsText));
       arrow.setAttribute('markerWidth', String(8 * tsText));
       arrow.setAttribute('markerHeight', String(8 * tsText));
-      for (var i = 0; i < N; i++) circles[i].setAttribute('r', String(radius(nodes[i]) * tsDot));
+      for (var i = 0; i < N; i++) sizeNode(i);
+    }
+    // a dot - or the square of a way in - at its size and in its place
+    function sizeNode(i) {
+      var r = radius(nodes[i]) * tsDot, e = nodeEls[i];
+      if (nodes[i].kind !== 'way') { e.setAttribute('r', String(r)); return; }
+      e.setAttribute('width', String(2 * r)); e.setAttribute('height', String(2 * r));
+      moveNode(i);
+    }
+    function moveNode(i) {
+      var n = nodes[i], e = nodeEls[i], r = n.kind === 'way' ? radius(n) * tsDot : 0;
+      e.setAttribute(r ? 'x' : 'cx', String(n.x - r)); e.setAttribute(r ? 'y' : 'cy', String(n.y - r));
     }
     function placeLabel(i) {                   // a name sits right of its dot, in world units
       var n = nodes[i];
@@ -237,9 +349,10 @@
     // first, and the artifacts of a small graph, the best connected first. Checked on screen, in 64 px cells.
     var placeOrder = nodes.map(function (n, i) { return i; }).sort(function (a, b) {
       var A = nodes[a], B = nodes[b];
-      var ka = A.kind === 'core' ? 0 : (A.kind === 'category' ? 1 : 2);
-      var kb = B.kind === 'core' ? 0 : (B.kind === 'category' ? 1 : 2);
+      var ka = A.kind === 'core' || A.kind === 'way' ? 0 : (A.kind === 'category' || A.kind === 'group' ? 1 : 2);
+      var kb = B.kind === 'core' || B.kind === 'way' ? 0 : (B.kind === 'category' || B.kind === 'group' ? 1 : 2);
       if (ka !== kb) return ka - kb;
+      if (lit && !A.m !== !B.m) return A.m ? -1 : 1;           // what matches keeps its name
       return ka === 1 ? (B.n || 0) - (A.n || 0) : (B.deg || 0) - (A.deg || 0);
     });
     function placeLabels() {
@@ -271,9 +384,10 @@
       function take(r) { each(r, function (key) { (grid[key] = grid[key] || []).push(r); return false; }); }
       var want = new Array(N), force = new Array(N);
       for (i = 0; i < N; i++) {
+        if (gone[i]) continue;
         var n = nodes[i], near = !!id && (id === n.id || !!nbr[id][n.id]);
         force[i] = near || (n.kind === 'artifact' && namesAll);
-        want[i] = force[i] || n.kind !== 'artifact' || N <= 90;
+        want[i] = force[i] || n.kind !== 'artifact' || (lit ? !!n.m && hitsN <= 120 : N <= 90);
       }
       var on = new Array(N);
       for (i = 0; i < N; i++) if (force[i]) { on[i] = true; take(rectOf(i)); }
@@ -318,7 +432,7 @@
     function nodeAt(wx, wy) {
       var tol = HIT_TOL_PX / view.k, best = null, bestS = Infinity;
       for (var i = 0; i < N; i++) {
-        if (boxDist(i, wx, wy) > tol) continue;
+        if (gone[i] || boxDist(i, wx, wy) > tol) continue;
         var n = nodes[i], dx = wx - n.x, dy = wy - n.y, r = radius(n) * tsDot;
         var s = Math.sqrt(dx * dx + dy * dy) - r;
         if (shownLabel[i] && dx > r && dx < r + (4 + labelW[i]) * tsText &&
@@ -330,6 +444,7 @@
     function dotAt(wx, wy) {
       var tol = DRAG_TOL_PX / view.k, best = null, bestD = Infinity;
       for (var i = 0; i < N; i++) {
+        if (gone[i]) continue;
         var n = nodes[i];
         var d = Math.sqrt((n.x - wx) * (n.x - wx) + (n.y - wy) * (n.y - wy)) - radius(n) * tsDot;
         if (d <= tol && d < bestD) { best = n; bestD = d; }
@@ -348,6 +463,7 @@
     }
 
     function draw() {
+      placeWays();
       for (var i = 0; i < links.length; i++) {
         var l = links[i], a = l.a, b = l.b, e = edgeEls[i], x2 = b.x, y2 = b.y;
         if (l.k === 'uses' || l.k === 'ai') {  // stop at the target's edge, so the arrowhead shows
@@ -359,8 +475,7 @@
         e.setAttribute('x2', x2); e.setAttribute('y2', y2);
       }
       for (var j = 0; j < N; j++) {
-        nodeEls[j].setAttribute('cx', nodes[j].x);
-        nodeEls[j].setAttribute('cy', nodes[j].y);
+        moveNode(j);
         if (shownLabel[j]) placeLabel(j);
       }
       if (hover) showHover(hover);
@@ -377,6 +492,10 @@
         var near = !!id && (id === n.id || !!nbr[id][n.id]);
         nodeEls[i].classList.toggle('dim', !!id && !near);
         labelEls[i].classList.toggle('dim', !!id && !near);
+        if (lit) {                               // what the pointer shows is not pale
+          nodeEls[i].classList.toggle('pale', pale(n) && !near);
+          labelEls[i].classList.toggle('pale', pale(n) && !near);
+        }
         nodeEls[i].classList.toggle('pinned', !!pinned && pinned.id === n.id);
       }
       placeLabels();
@@ -385,12 +504,12 @@
         var e = edgeEls[k];
         e.classList.toggle('hi', on);
         e.classList.toggle('dim', !!id && !on);
-        if (l.k === 'link' && !linksShape) {
+        if (l.ghost) {
           var shown = showLinks || on;
           e.classList.toggle('on', shown);
           // the category colour only when every connection is drawn: there a hundred identical dashes say
           // nothing, and the colour says where each one leads; one revealed line reads best in plain ink
-          e.style.stroke = (shown && showLinks && !on) ? colour(l.a.cat, dark) : '';
+          e.style.stroke = (shown && showLinks && !on && l.k === 'link') ? colour(l.a.cat, dark) : '';
         }
       }
     }
@@ -423,6 +542,7 @@
         if (Math.abs(ev.clientX - drag.x) + Math.abs(ev.clientY - drag.y) > 3) moved = true;
         var w = toWorld(ev);
         drag.node.x = w.x; drag.node.y = w.y;
+        if (drag.node.i >= P) ringed[drag.node.i - P] = true;
         draw();
         showHover(drag.node);
       } else if (pan) {
@@ -439,7 +559,7 @@
     svg.onpointerup = svg.onpointercancel = function () {
       if (drag) {
         drag.node.fixed = false;
-        if (moved) kick(0.25);
+        if (moved && drag.node.i < P) kick(0.25);
       }
       drag = null; pan = null;
       svg.classList.remove('dragging'); svg.classList.remove('panning');
@@ -502,7 +622,7 @@
       });
       var pad = 70;
       var k = Math.min((W - pad) / Math.max(x1 - x0, 1), (H - pad) / Math.max(y1 - y0, 1));
-      view.k = Math.max(0.05, Math.min(2.5, k));
+      view.k = Math.max(0.05, Math.min(hubs.some(function (n) { return n.kind === 'group'; }) ? FIT_MAX_GROUPS : FIT_MAX, k));
       view.x = W / 2 - (x0 + x1) / 2 * view.k;
       view.y = H / 2 - (y0 + y1) / 2 * view.k;
       applyView();
@@ -581,6 +701,7 @@
       reset: reset,
       relayout: function () {                  // from the seeded start again: undoes every node you moved
         seedLayout();
+        ringed = [];
         alpha = 1; settled = false; userView = false; t0 = now();
         conceal(true);                         // out of sight until it settles, then fitted once
         kick(1);
@@ -589,18 +710,101 @@
       setLinks: function (on) { showLinks = !!on; highlight(); },
       setDark: function (on) {
         dark = !!on;
-        nodes.forEach(function (n, i) { if (n.kind !== 'core') circles[i].setAttribute('fill', colour(n.cat, dark)); });
+        nodes.forEach(function (n, i) { if (n.kind !== 'core') circles[i].setAttribute('fill', nodeColour(n, dark)); });
         highlight();
       },
       select: function (id) { pinned = byId[id] || null; highlight(); },
+      // as at a day (YYYYMMDD; '' = today): the nodes known later than it fade - while the page's slider moves,
+      // before the view is read again. grow (the page's Play): they are not there, a category comes with its first
+      // artifact, a group grows. Returns how many artifacts are known that day
+      setAsAt: function (day, grow) {
+        var i, n, late, count = 0, first = {};
+        for (i = 0; i < N; i++) {
+          n = nodes[i];
+          late = !!day && !!n.d && n.d > day;
+          if (n.kind === 'group') {
+            var had = held(n);
+            if (day && grow && n.ds) n.now = countAt(n.ds, day); else delete n.now;
+            late = n.now === 0;
+            count += held(n);
+            if (held(n) !== had) {
+              labelEls[i].textContent = groupName(n);
+              sizeNode(i);
+              try { labelW[i] = labelEls[i].getComputedTextLength() / tsText || labelW[i]; } catch (e) { /* as it was */ }
+            }
+          } else if (n.kind === 'artifact' && !late && hubOf[n.id]) first[hubOf[n.id].id] = 1;
+          if (n.kind === 'artifact' && !late && !(hubOf[n.id] && hubOf[n.id].kind === 'group')) count++;
+          gone[i] = !!grow && late;
+        }
+        for (i = 0; i < N; i++) {
+          n = nodes[i];
+          if (grow && day && n.kind === 'category') gone[i] = !first[n.id];
+          late = !!day && !grow && !!n.d && n.d > day;
+          nodeEls[i].classList.toggle('later', late);
+          labelEls[i].classList.toggle('later', late);
+          nodeEls[i].classList.toggle('unborn', gone[i]);
+        }
+        for (i = 0; i < links.length; i++) {
+          var l = links[i];
+          edgeEls[i].classList.toggle('unborn', !!(gone[l.a.i] || gone[l.b.i]) || !!(grow && day && l.ws && !countAt(l.ws, day)));
+        }
+        if (hover && gone[hover.i]) hover = null;
+        placeLabels();
+        return count;
+      },
       resize: function () {
         W = svg.clientWidth || W; H = svg.clientHeight || H;
         kick(0.05);
       },
+      // for flow.js: the lines drawn that lead somewhere (an artifact to its hub, a hub to the ways in that read it, a use
+      // in its direction), and where the drawing stands
+      flowLines: function () {
+        var out = [];
+        links.forEach(function (l) {
+          var from = l.k === 'uses' || l.k === 'ai' ? l.a : l.b, to = from === l.a ? l.b : l.a;
+          if (['member', 'reads', 'uses', 'ai'].indexOf(l.k) < 0 || l.all || gone[l.a.i] || gone[l.b.i] || pale(from)) return;
+          out.push([from.x, from.y, to.x, to.y, from.kind === 'way' ? '#888888' : nodeColour(from, dark), to.id, from.id]);
+        });
+        return out;
+      },
+      flowView: function () { return hidden ? null : view; },
       layoutMs: function () { return settled ? tLayout : null; },
       buildMs: function () { return tBuild; }       // the SVG elements and the label measurement
     };
   }
 
-  window.CBRGraph = {create: create, colour: colour};
+  function notWay(n) { return n.kind !== 'way'; }
+  // The places of n things on a ring around a box, evenly spread, each as near as it gets to the direction it wants (an
+  // angle, or null: anywhere) - for the ways in
+  function ringOf(b, wants, least) {
+    var n = wants.length, w = Math.max(b.x1 - b.x0, 1), h = Math.max(b.y1 - b.y0, 1), room = Math.max(least || 80, 0.08 * Math.max(w, h));
+    var first = wants.filter(function (a) { return a !== null; })[0], turn = first === undefined ? -Math.PI / 2 : first;
+    var taken = {}, slot = [], out = [], k;
+    function away(i, j) { return Math.acos(Math.max(-1, Math.min(1, Math.cos(wants[i] - turn - j / n * 2 * Math.PI)))); }
+    wants.forEach(function (a, i) {            // the ones that want a side first, each on the free place nearest to it
+      if (a === null) return;
+      for (var j = 0, best = -1; j < n; j++) if (!taken[j] && (best < 0 || away(i, j) < away(i, best))) best = j;
+      slot[i] = best; taken[best] = 1;
+    });
+    k = 0;
+    wants.forEach(function (a, i) {            // then the others, in their order
+      if (a !== null) return;
+      while (taken[k]) k++;
+      slot[i] = k; taken[k] = 1;
+    });
+    slot.forEach(function (j, i) {
+      var a = turn + j / n * 2 * Math.PI;
+      out[i] = {x: (b.x0 + b.x1) / 2 + Math.cos(a) * (w / 2 * 1.08 + room), y: (b.y0 + b.y1) / 2 + Math.sin(a) * (h / 2 * 1.08 + room)};
+    });
+    return out;
+  }
+  // How many of a [[day, n], ...] list, ascending, are known on a day (n: how many are from that day on)
+  function countAt(list, day) {
+    var n = 0;
+    for (var i = 0; i < list.length && list[i][0] <= day; i++) n = list[i][1];
+    return n;
+  }
+
+  var api = {create: create, colour: colour, nodeColour: nodeColour, tints: tints, countAt: countAt, ringOf: ringOf, large: LARGE};
+  window.CBRGraph = api;
 })();

@@ -2,6 +2,185 @@
 
 All notable changes to cMeta are documented here, newest first.
 
+## 0.51.0
+- **Several people may write about one artifact, and nothing stops.** Dated records (`ck/`) are read variable by
+  variable: two people who wrote different ones are put together. Where both wrote about the same one and neither had
+  seen the other's value, both are kept, the later one is used, and every command that computes with it says so (a
+  warning on the console, `open_values` in the answer, `open` in the answer of `ck`). A person decides when they like:
+  `cx <category> ck_open` lists what waits, `ck_mark --id=<id> --right`, `--wrong` or `--undecided` says the word - as
+  a new entry; nothing is written over. What a person writes with `ck_add` or `ck_fix` carries who (`by`, or the new
+  key `person` of the default config), when (`at`, with the time zone), which values stood there (`saw`) and which
+  words about them (`knew`). Records without them (imports, files written by hand) are read as before. A word takes the
+  place of the words that its writer knew, and all that are left count together: words that contradict each other
+  decide nothing, and the question stays. Two things are new for existing data: copies of one day of a whole dictionary
+  are put together, variable by variable (before, the last entry of the day stood for the whole); and where people
+  wrote into an artifact, a read that names no day is as of today and does not use a value before the day on which it
+  begins (`start_date`) - where imports alone wrote, such a read takes everything that is there, as before. On Windows
+  a file of an entry that another process puts in place at the same moment is waited for (before: `Permission denied`
+  now and then when many wrote at once). New page: `docs/dated-records.md`. Tests:
+  `tests/core_tests/test_ck_several_people.py`, `test_ck_people_at_the_edges.py`, `test_ck_several_people_commands.py`.
+- **Two copies of one repository that both changed a file of a dated entry are read together.** Where `cx repo exchange`
+  keeps such a file in two versions, a reader puts them together variable by variable: what one side changed counts, and
+  only a variable that both sides changed is a question. `_versions.yaml` of the entry, written by the exchange alone, says
+  which values somebody wrote over (12 digits of each, no value); where it is lost, a person is asked about more, and no
+  value goes. Either of the two files may be deleted. Tests: `tests/core_tests/test_exchange_and_people.py`.
+- **The knowledge browser shows the values that wait for a decision.** `/browse` says how many there are and how many are
+  about a value of the person who looks, with the buttons "This one is right" and "This one is wrong", a reason and an
+  undo; the page of an artifact shows its own. Each click writes one small entry (who, when, why); nothing is deleted. In a
+  protected repository a person who holds the key decides too, and the word is written sealed. A
+  host that signs its readers in says who the person is (`misc.person`, `<alias>,<UID>`), never the request. The first look
+  over a home runs in the background; what it found is kept without values in `cache::cserver--browse`. Tests:
+  `tests/internal_repo_tests/test_cserver_browse_decisions.py`.
+- **A moment may name any time zone.** `--as_at` and `--known_at` take `2026-12-29T14:30+05:30`, `Z` or `-05:00`; a time
+  without a zone is UTC, and one that could be read in two ways is refused. A time of day in `--as_at` counts for every
+  command that reads dated records, in the commands that it calls too.
+- **Dated records are read as of a moment, and as known at a moment.** `cx <category> ck` takes `--as_at` to the second
+  and `--known_at` (what was written by then; `as_at`: what a read at that moment gave), `--explain`, `--timeline`,
+  `--pin` and `--strict`; a value entered later with an earlier `start_date` counts for that earlier day, unless
+  `--known_at` says otherwise. New commands write without writing over: `ck_add`, `ck_fix` (a past entry corrected by a
+  new one), `ck_mark`. The outermost call of a run may name `known_at` as it names `as_at`. Tests: `test_ck_*.py`.
+- **A clear Python file in an artifact of a sealed-only repository is not run.** Such a repository counts no clear file of
+  an artifact, but the two loaders of code (`utils.sys.load_module`, and `select_artifact` with `load_api`) looked at the
+  disk alone: a file `api_v1.py` that somebody with the right to write the folder put there was run by a holder of the
+  key whose program loads the code of that artifact. Both ask now what the repository counts
+  (`protected.may_run`): the file is not there, alone or beside a sealed one, also for a process that loaded the code
+  before the repository was protected. Everywhere else code runs as before. Tests:
+  `tests/core_tests/test_protected_artifact_code.py`.
+- **The knowledge browser reads a view as at a day.** Where artifacts in view keep dated records
+  (`ck/<YYYYMMDD>[-<tag>]/`), `/browse` has a slider over the days of those records and a date field (`as_at=` in the
+  address, `--as_at` of `cx cserver.browse query`): Browse, Search and Graph show what was known on that day - an
+  artifact from the first day of its dated records, or from the day it was created -, the detail and the page of an
+  artifact (`cserver.cref`) its records up to it, with the copy of each file in force then. A home without dated
+  records sees nothing new. **play** beside the slider lets the view grow from its first day to today - the Graph from
+  one answer of the server, Browse and Search day by day. Tests:
+  `tests/internal_repo_tests/test_cserver_browse_as_at.py`.
+- **The Graph of the knowledge browser groups.** `group by` category, repository or tag (`group=` in the address) draws
+  each group as one node with its count, a line between two groups with how many pairs of their artifacts connect; a
+  click opens a group (`open=`): its artifacts are drawn. Also by the keys of the artifacts' own meta that
+  `browse_group_keys` (or a host's call) names: `source, generator.method: made by` - and by sensitivity label, as the
+  engine weighs it, where `browse_group_sensitivity` (or a host's call) switches it on; an artifact of a repository
+  that declares none stands under `public (no label)`. The rarer switches of the Graph (cMeta, isolated, all names)
+  stand behind **more**.
+- **The Graph of the knowledge browser draws thousands of artifacts.** `all` beside `nodes` (`max_nodes=all`) draws
+  every artifact that matches, up to 20,000 (before: 1,000 at most); 300 stays the number for who does not ask. More
+  than a thousand are drawn on a canvas (`graph_large.js`, no library): each category a disc of its artifacts, the best
+  connected in the middle, or - without categories - the connections as springs over a quadtree. Up to a thousand the
+  graph is drawn as before. Tests: `tests/internal_repo_tests/test_cserver_browse_graph.py`.
+- **Ways in: how people and programs reach the knowledge, around the Graph.** The switch `ways in` (`ways=1`) draws the
+  pages of this server, the command line, Python, the JSON of the page and an AI agent that uses them on a ring around
+  the artifacts, each joined to the categories it reads where that is known (`uses_categories`, or what
+  `browse_ways_in` or a host's call names); where it is not, its card says so. A click tells what one is and opens it.
+  `flow` (`flow=1`) lets small dots move from the artifacts to their categories and to the ways in, and along the
+  connections with a direction - not where the system asks for less motion, nor while the tab is hidden.
+- **Slides: views of the knowledge browser, one after the other.** An artifact may hold a list in its `_desc`
+  (`slides: [{title, text, view: "<the words of an address of /browse>"}]`); its page offers to present them in the full
+  window (`slides=<cRef>&slide=<n>`): the arrow keys and Page Up / Page Down turn them, Esc leaves. `This view as a
+  slide: copy` gives the entry of the view on the screen.
+- **Focus graph: one action wherever artifacts are listed or shown.** Above a list of `/browse`, in the detail and on the
+  page of an artifact, **Focus graph** draws exactly those artifacts in the full window (`full=1`; Esc or Back returns);
+  it takes the place of the links "graph" and "Focus the graph here". There - and on the Graph tab, in the place of
+  "+ connected" - **show** chooses what stands around them (`around=`): only these, with what connects to them (of any
+  category), or within the whole cloud, these lit and the rest pale. An address with `neighbors=1` still opens.
+
+- **A category may keep its code in dated entries (`api_dated: yes`).** Beside the versions by date (`api_versions`),
+  a category that says `api_dated: yes` in its `_cmeta` keeps its code as it keeps dated records:
+  `ck/<YYYYMMDD>[-<tag>]/api/v<N>.py`, with the helper modules of that code in the same folder. The API version is
+  chosen as before; the date of the run (`as_at` of the outermost call; today without one) then says which file of
+  that version runs - the newest entry not later than it; before the first entry the folder `api`; where there is
+  none, an error that names the first entry (later code is never run in its place). One process runs the code of
+  several dates side by side; `self.code_entry` and `self.code_path` say the entry to the code, `--repro` keeps it
+  (`api_code`). New commands of the category `category`: `code` (what is in force on a day) and `code_add` (a new
+  entry, a copy of the code in force on its day; an entry is never written over, and one that would never run - of
+  the entries of one day the name that sorts last is in force - is refused). The page that lists the web categories
+  counts a page in an entry that has begun. A category that does not say the word is run exactly as before.
+  Experimental, as `as_at`. Tests: `tests/core_tests/test_code_in_time.py`, `test_code_in_time_lives_on.py`;
+  `docs/protected-repositories.md`, section 8.
+- **A sealed-only repository may define categories: `cx protection vouch <repository>`.** A category definition is a
+  clear file that no sealed list names, so a category that lies in a sealed-only repository was never found, and it
+  still is not - until a holder of the key gives their word for the repository's code: `vouch` names every file under
+  `category/` in the sealed list with the hash of its bytes (`--withdraw` takes the word back). For a call that holds
+  the key such a category then counts as the list names it: its `_cmeta`, its API file, the helper modules that it
+  imports and its dated entries are read through the list and run from the bytes that were compared (no compiled copy
+  is read or written); a file that was changed is not run and the error names it, a file or a category that was put
+  there is passed over, a file that is gone is not passed over for other code. A call without the key finds none of
+  the repository's categories, as before. `status` with the key says `code_vouched` / `code_changed` /
+  `code_not_named` / `code_gone` / `code_not_vouched`; a category or a dated entry that the engine's commands make
+  there says `waits_for_vouch`. Nothing changes for a home without such a repository, and for every other repository.
+  Tests: `tests/core_tests/test_protected_code_vouched.py`, `test_protected_code_vouched_lives_on.py`;
+  `docs/protected-repositories.md`, section 4.
+- **... and that code may be sealed: `cx protection vouch <repository> --sealed`.** Every Python file of the category
+  definitions becomes a sealed file (its clear file and its compiled copies go), and a call that holds the key runs it
+  from memory - helper modules, dated entries, `--help`, reload and the lines of errors included; nothing of it is
+  written to a disk in clear. `--clear` (and `unprotect`) write it back; `cx category code_add` makes a sealed entry
+  of a sealed one. The code of an artifact (`api_v<N>.py`) that is sealed is not run, as before. Tests:
+  `tests/core_tests/test_protected_code_sealed.py`.
+
+- **A new repository key: `cx protection rekey <repository>`.** `readers --remove` takes a reader off, but a reader who
+  kept the repository key still opened what lies in the folder. `rekey` seals every file again under a NEW repository
+  key, for the readers of today (`--remove`, `--add`) or those that `--for` names; the clear bytes of every file stay
+  the same, and the key of before opens nothing that lies there afterwards. The files are sealed again beside those of
+  before (the folder `.cmr-rekey`), the new key comes into force by one replace of the key file, and the files then go
+  into their places: at every moment, and after a kill between any two files, every file opens for the readers. A
+  second run goes on where the first was cut and says so, `--undo` takes back what is not in force yet, `status` says
+  which key is in force (its number, since when, the first letters of its pin) and how many files wait. Every other
+  writer of the engine is refused while a new key is being taken, and so is one that still holds the key of before
+  after it (the key file says a fingerprint of the key in force, in clear; a key file without it - every one written
+  before this - is asked nothing). The machine that took the key replaces its pin; another machine stays locked until
+  its owner takes the new key there, by the line that `rekey` and `status --open` say: `cx protection take_key
+  <repository> --pin=<its whole fingerprint>`. What a new key does not reach - copies, backups, a git history - is said
+  by the command and in `docs/protected-repositories.md` (section 6). **`cx protection rekey_all <key>
+  [--instead=<key>]`** does it for every protected repository of the home that a key reads, each asked: a person who
+  leaves, a team that lost a member. Also: `readers --add / --remove` writes the key file only over the very file that
+  it opened, inside the writers' turn; a sealing and a writing back of a protected repository that is not sealed-only
+  take the writers' turn too; a key file that cannot be put in place leaves no temporary file. A repository that is not
+  protected, and a home without one, are asked nothing more. Tests: `tests/core_tests/test_protected_rekey.py`,
+  `test_protected_rekey_core.py`, `test_protected_rekey_cut.py`, `test_protected_rekey_all.py`.
+- **Two copies of a repository exchange what each lacks, without git.** `cx repo exchange <repository> --with=<the
+  folder of its other copy>` (`--dry_run` says what would move): a file that one side lacks is copied; a file that
+  differs moves only where the lists of the two copies prove that one version follows the other, else it is a conflict
+  that is said and left. Of a data file of a dated entry (`ck/<day>/`) that both sides changed both versions are kept, on
+  both sides: one at its path, the other one beside it (`facts~20261230-161000-3f9a12bc45de.yaml`: the file, when it was
+  written, 12 digits of its content), and `cx <category> ck <artifact>` says what differs. Where the two sides changed
+  different values of the file nobody is asked: `_versions.yaml` of that entry says which values somebody wrote over.
+  Removals are said, and move on a word (`--take_removals`). So does everything that is not
+  known as plain data - programs, notebooks, pages with scripts, files that a tool goes by, lines that say what runs
+  (`--take_code`). What is replaced or removed goes into a lasting artifact of the home first (`cmeta-exchange-kept`,
+  category `result`). A protected repository travels sealed, by a machine that needs no key; a sealed-only one as a
+  whole, or - where its key opens - with its two sealed lists made one, a holder's word for the code included; a
+  repository that is taking a new key is refused. `cx repo entries <repository>` keeps the list that this goes by,
+  `.cmeta-entries.jsonl` in the folder of each copy (every version of every file: hash, size, first seen, on which
+  machine; `--check` names what changed behind its back). A home that uses neither is as before. New modules
+  `cmeta/exchange.py`, `cmeta/exchange_data.py`; docs: `docs/using-cmeta.md` §7.12, `docs/protected-repositories.md`
+  section 10. Tests: `tests/core_tests/test_exchange_*.py`.
+- **GitHub's tests are a small second look; the whole suite runs on the maintainers' machines before a release**
+  (`docs/releasing.md`), on Windows, macOS and Linux, the tests of protected repositories included. `test-core.yml`
+  runs on Linux and Windows with Python 3.9 and 3.15 (before: nine jobs, three of them on macOS, for which GitHub
+  often had no machine) and leaves out `tests/core_tests/test_protected_*`: they need libsodium, and took that run from
+  about 35 minutes to about 2.5 hours where it is there. `test-protection.yml` runs those on Linux and Windows with
+  PyNaCl (the extra `secure`, Python 3.14), on request.
+  `test-core.yml` starts by itself for a pull request to `main`, with the test files shared out over four machines for
+  each system and Python (`tests/share_out.py`): about a quarter of the time. Before a push the same tests run on the
+  maintainers' machines as on a fresh one: a new container, or a new Python with an empty user folder.
+- **`cx --version` says in one short line that the latest version could not be asked for.** Without a connection, or
+  when the site does not answer, the whole error of the network library was printed. Now: `cMeta warning: the latest
+  version of cMeta could not be asked for - use -v to see more info`; the reason is printed with `-v` (or
+  `CMETA_VERBOSE`), and is in the answer (`last_cmeta_version_error`) and in the log as before. Tests:
+  `tests/core_tests/test_version_when_the_site_is_down.py`.
+- **A request to cMeta is a dictionary.** `access()` reads a mapping of another kind (`collections.UserDict`, a
+  `ChainMap`, a class with `keys()`) as a dictionary, as before; anything else - a list, a text, `None`, a number, an
+  object without `keys()` - is refused at once with one error (`a request to cMeta is a dictionary - this one is ...:
+  nothing was done`), before any word of it is read: such a request would have run without the scope and the keys that
+  it names, which are taken out of a dictionary alone (before, each kind failed further down with an error of its own,
+  or ran). Tests: `tests/core_tests/test_request_is_a_dictionary.py`.
+- **The knowledge browser (`cserver.browse`) follows a host's list of repositories.** A host that lets the page search
+  only some repositories (or categories) for a viewer says them in the page's `misc` (`allowed: {repos: [...], cats:
+  [...]}`, a list or a text with commas; the page's config `offered`): the picker offers those alone and says how many
+  of them are ticked (`9 of 10`), the whole list stays out of the address, a choice is written by the names ticked,
+  and a line under the bar names the repositories of the list that are not ticked, with **search all**. Before, the
+  page wrote the host's list into its address, and a reload, a bookmark or a link kept that list: a repository the
+  host added to it later (one unlocked later) was not searched there. Without that word the page is as before.
+  Tests: `tests/internal_repo_tests/test_cserver_browse.py`.
+
 ## 0.50.0
 - **`utils.sys.run`: a script for a person, and a shell instead of the commands.** `save_script` writes each variable
   with its value quoted for its shell (`set "K=V"` with `%` doubled in a .bat, `export K='V'` in a .sh): a value with a

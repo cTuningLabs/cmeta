@@ -29,6 +29,7 @@ ALLOWED = (
     ('internal-repo/app/cserver/src/app.py', 'return time.time() + float(seconds)'),               # the time written down for that
     ('protected.py', 'age = time.time() - int(at)'),              # a machine's note of an unprotect: the time written in it, read by a later process
     ('protected.py', 'young = abs(time.time() - st.st_mtime) < YOUNG'),   # the sealed list of a sealed-only repository: the time the file system gave its file, written by whoever wrote the list last - another process too
+    ('protected.py', 'return abs(time.time() - os.stat(path).st_mtime)'),   # a file of a dated entry that cannot be opened: the time the file system gave it, put there by another process a moment ago or long ago
     ('internal-repo/category/cserver.browse/api/files_index.py', 'time.time() - os.path.getmtime(p) > LOCK_STALE'),   # the file index's build lock: the time the file system gave it (its builder touches it), read by another process
 )
 

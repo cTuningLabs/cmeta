@@ -57,6 +57,16 @@
       <button type="button" id="cbr-files-refresh" class="cbr-link" title="Look for files added, removed or changed outside cMeta (every folder's time, every text file's size and time)" hidden>refresh</button>
       <button type="button" id="cbr-files-stats" class="cbr-link" title="What the index holds: the categories, the kinds of files, the biggest folders">statistics</button>
     </div>
+    <!-- as at a day: the three views as they were known then. Shown when the artifacts in view keep dated records
+         (ck/<YYYYMMDD>... folders of their own), or a day is set; the slider stops at the days of those records -->
+    <div class="cbr-row2 cbr-asat-row" id="cbr-asat-row" hidden>
+      <label class="cbr-asat-label" for="cbr-asat-range" title="What was known on a day: an artifact from the first day of its dated records, or from the day it was created when that is earlier or it has none">as at:</label>
+      <input id="cbr-asat-range" type="range" min="0" max="1" step="1" value="1" aria-label="As at: the days of the dated records, then today">
+      <button type="button" id="cbr-asat-play" class="cbr-link" aria-pressed="false" title="Watch the view grow from its first day to today; another click stops it at the day it reached">&#9654; play</button>
+      <input id="cbr-asat-date" type="date" title="Any day: what was known then" aria-label="As at this day">
+      <button type="button" id="cbr-asat-now" class="cbr-link" title="Back to today: everything that is known" hidden>today</button>
+      <span id="cbr-asat-note" class="cbr-files-state"></span>
+    </div>
   </form>
 
   <div id="cbr-files-dialog" class="cbr-files-dialog" hidden></div>
@@ -97,12 +107,35 @@
       <tr><td>Browse</td><td>the categories on the left, with how many artifacts of each the query keeps; a category opens to its
         artifacts; the words, the repositories and the dates prune them</td></tr>
       <tr><td>Graph</td><td>the same query, joined by the connections in each <code>_desc</code>; <b>focus</b> (from the page of an
-        artifact, or double-click it) shows everything within N connections of it - the pickers still apply, the words do not</td></tr>
+        artifact, or double-click it) shows everything within N connections of it - the pickers still apply, the words do not;
+        <b>group by</b> category, repository or tag draws each group as one node with its count - a click opens it, a line between
+        two groups says how many pairs of their artifacts connect; <b>all</b> draws every artifact that matches, thousands too;
+        <b>show</b> draws only these artifacts, adds what connects to them, or lights them up within the whole cloud;
+        <b>more</b> holds the rarer switches</td></tr>
+      <tr><td>ways in</td><td>on the Graph: how people and programs reach the artifacts - the pages, the command line, Python, an API, an AI
+        agent; a click on one says what it is, what it reads (or that nothing says so) and opens it</td></tr>
+      <tr><td>slides</td><td>an artifact may hold views of this page as slides (<code>slides:</code> in its <code>_desc</code>, each a title, a few words
+        and the words of an address): its page offers <b>Present</b>. The arrow keys and Page Up / Page Down turn them, Esc leaves; the copy
+        button at the foot of the page gives the view on the screen as one</td></tr>
+      <tr><td>flow</td><td>on the Graph: small dots move from the artifacts to their categories and to the ways in that read them, and along
+        the connections that have a direction; not shown to a reader whose system asks for less motion</td></tr>
+      <tr><td>values that need a decision</td><td>two people wrote about one variable of an artifact, and neither had seen the other's value: both are kept, the
+        later one is used, and a line above the views says how many such values there are. <b>This one is right</b> or <b>This one is wrong</b> settles
+        it, there or on the page of the artifact; the word can be taken back</td></tr>
+      <tr><td>Focus graph</td><td>beside a list, in the detail and on the page of an artifact: exactly those artifacts drawn in the full
+        window; <b>Esc</b> or <b>Back</b> returns</td></tr>
+      <tr><td>as at</td><td>shown when the artifacts in view keep dated records (<code>ck/YYYYMMDD/</code> folders): the slider stops at
+        the days of those records, the field beside it takes any day. The three views then show what was known on that day - an
+        artifact from the first day of its dated records, or from the day it was created when that is earlier or it has none - and
+        the page of an artifact lists its records up to that day; <b>today</b> shows everything again, <b>play</b> lets the view
+        grow from its first day to today (another click stops it there)</td></tr>
     </table>
   </div>
 
   <div id="cbr-status" class="cbr-status" aria-live="polite"></div>
   <div id="cbr-notices" class="cbr-notices" aria-live="polite"></div>
+  <!-- the values that wait for a person's word: two people wrote about one thing (files/js/words.js) -->
+  <div id="cbr-waiting" class="cbr-waiting" hidden></div>
   <div id="cbr-error" class="cbr-error" hidden></div>
 
   <section id="cbr-view-browse" class="cbr-view" hidden>
@@ -136,25 +169,42 @@
 
   <section id="cbr-view-search" class="cbr-view" hidden>
     <div id="cbr-search-hint" class="cbr-intro" hidden></div>
+    <p id="cbr-list-acts" class="cbr-list-acts" hidden></p>
     <ol id="cbr-list" class="cbr-list"></ol>
     <div class="cbr-pager" data-pager="search"></div>
   </section>
 
   <section id="cbr-view-graph" class="cbr-view" hidden>
     <div class="cbr-gbar">
+      <span id="cbr-g-what" class="cbr-g-what" hidden></span>
       <label title="Each artifact hangs off its category node: that is the layout"><input id="cbr-g-categories" type="checkbox"> categories</label>
-      <label title="The cMeta node in the middle, joined to every category"><input id="cbr-g-core" type="checkbox"> cMeta</label>
-      <label title="With categories off, also draw the artifacts that connect to nothing drawn"><input id="cbr-g-isolated" type="checkbox"> isolated</label>
-      <label title="Add what the results connect to, and what connects to them (one hop)"><input id="cbr-g-neighbors" type="checkbox"> + connected</label>
+      <label title="What stands around these artifacts: nothing, what they connect to and what connects to them, or everything here - all of it pale, these lit">show
+        <select id="cbr-g-around" aria-label="What the graph shows">
+          <option value="only">only these</option><option value="linked">with what connects to them</option><option value="all">within the whole cloud</option>
+        </select></label>
       <label title="At most this many artifacts; over it, a sample spread across categories, the best connected first">nodes
         <input id="cbr-g-max" type="number" min="10" step="10" inputmode="numeric"></label>
-      <label title="Every artifact's name, not only around the node under the pointer"><input id="cbr-g-labels" type="checkbox"> all names</label>
+      <label title="Every artifact that matches, no sample: thousands are drawn on a canvas"><input id="cbr-g-all" type="checkbox"> all</label>
+      <label title="Every result in one node per category, repository, tag ..., with its count: a click on a group opens or closes it">group by
+        <select id="cbr-g-group" aria-label="Group the graph by">
+          <option value="">nothing</option>
+        </select></label>
+      <label title="How people and programs reach these artifacts: the pages, the command line, Python, an API, an AI agent - each joined to the categories it reads where that is known"><input id="cbr-g-ways" type="checkbox"> ways in</label>
+      <label title="Small dots move from the artifacts to their categories and to the ways in that read them, and along the connections that have a direction (uses, AI uses)"><input id="cbr-g-flow" type="checkbox"> flow</label>
+      <button type="button" id="cbr-g-more" class="cbr-link" aria-expanded="false" aria-controls="cbr-g-rare" title="The rarer switches: the cMeta node, isolated artifacts, all names">more</button>
+      <span id="cbr-g-rare" class="cbr-g-rare" hidden>
+        <label title="The cMeta node in the middle, joined to every category"><input id="cbr-g-core" type="checkbox"> cMeta</label>
+        <label title="With categories off, also draw the artifacts that connect to nothing drawn"><input id="cbr-g-isolated" type="checkbox"> isolated</label>
+        <label title="Every artifact's name, not only around the node under the pointer"><input id="cbr-g-labels" type="checkbox"> all names</label>
+      </span>
+      <button type="button" class="cbr-link cbr-slidecopy cbr-in-full" title="The YAML of this view, for the list slides: in the _desc of an artifact">copy this view as a slide</button>
       <span id="cbr-g-focus" class="cbr-focus" hidden></span>
     </div>
     <div id="cbr-g-notices" class="cbr-notices" aria-live="polite"></div>
     <div class="cbr-gwrap">
       <svg id="cbr-svg" role="img" aria-label="The results and their connections"></svg>
       <div id="cbr-legend" class="cbr-legend"></div>
+      <div id="cbr-way" class="cbr-way" hidden></div>
       <div class="cbr-gtools">
         <button type="button" id="cbr-g-fit" title="Fit everything in view (or double-click the background)">Fit</button>
         <button type="button" id="cbr-g-one" title="Zoom 100%, centred">1:1</button>
@@ -162,14 +212,26 @@
         <button type="button" id="cbr-g-links" aria-pressed="false"
                 title="Draw every connection at once (otherwise those of the node under the pointer and of the selected one)">Connections</button>
         <span id="cbr-g-zoom" class="cbr-muted">100%</span>
+        <button type="button" id="cbr-g-full" title="The graph in the full window">Full window</button>
       </div>
     </div>
     <div class="cbr-gfoot">
       <span id="cbr-g-time" class="cbr-muted"></span>
-      <span class="cbr-muted cbr-ghint">wheel: zoom &middot; drag: pan or move a node &middot; click: details &middot;
+      <span class="cbr-muted cbr-ghint">wheel: zoom &middot; drag: pan or move a node &middot; click: details (a group: open or close it) &middot;
         double-click: focus on it (on the background: fit)</span>
     </div>
   </section>
+
+  <!-- the slide on the screen: its words under the view, the way on and back -->
+  <div id="cbr-present" class="cbr-present" hidden>
+    <div class="cbr-p-words" aria-live="polite"><h2 id="cbr-p-title"></h2><p id="cbr-p-text"></p></div>
+    <div class="cbr-p-nav">
+      <button type="button" id="cbr-p-back" class="cbr-btn" title="The slide before (left arrow, Page Up)">&#9664; back</button>
+      <span id="cbr-p-at" class="cbr-muted"></span>
+      <button type="button" id="cbr-p-next" class="cbr-btn cbr-primary" title="The next slide (right arrow, Page Down)">next &#9654;</button>
+      <button type="button" id="cbr-p-leave" class="cbr-link" title="Leave the slides (Esc)">leave</button>
+    </div>
+  </div>
 
   <aside id="cbr-detail" class="cbr-detail" hidden aria-label="Artifact"></aside>
 
@@ -179,5 +241,6 @@
     <span>Powered by <a href="https://cTuning.ai/project/cmeta" target="_blank" rel="noopener" title="The cMeta project on cTuning.ai">cMeta v%%VERSION%%</a></span>
     <span>The same query in a terminal: <code id="cbr-cli">cx cserver.browse query ""</code>
       <button type="button" class="cbr-copy" data-copy-from="cbr-cli" title="Copy">copy</button></span>
+    <span>This view as a slide: <button type="button" class="cbr-copy cbr-slidecopy" title="The YAML of this view, for the list slides: in the _desc of an artifact">copy</button></span>
   </footer>
 </div>

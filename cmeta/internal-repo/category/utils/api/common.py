@@ -531,6 +531,9 @@ def _longest_existing_path(
     "/!AI/memory, then" with an artifact as base gives <artifact>/!AI/memory, and
     "D:\\a b\\c now" gives "D:\\a b\\c" when that folder exists.
 
+    A text that goes on into a longer folder that is there means a place in that folder: "D:\\a b\\gone" is not
+    "D:\\a", even where both "D:\\a" and "D:\\a b" exist - it names nothing.
+
     Args:
         text (str): Text that starts with a path and may go on with prose.
         base (str): Folder the path is relative to (an artifact); None for an absolute path.
@@ -541,20 +544,21 @@ def _longest_existing_path(
     Raises:
         Exception: Propagated runtime errors, if any.
     """
+    def place(beginning):
+        if base is not None:
+            return os.path.join(base, beginning.lstrip('/\\'))
+        return os.path.expanduser(beginning) if beginning.startswith('~') else beginning
+
     cuts = [len(text)] + [i for i in range(len(text) - 1, 0, -1) if text[i] in PATH_END_CHARS]
 
     for cut in cuts:
         # A full stop or a comma right after a path ends the sentence, not the name
-        candidate = text[:cut].rstrip('.,;:')
-
-        if base is not None:
-            path = os.path.join(base, candidate.lstrip('/\\'))
-        elif candidate.startswith('~'):
-            path = os.path.expanduser(candidate)
-        else:
-            path = candidate
+        path = place(text[:cut].rstrip('.,;:'))
 
         if path != '' and os.path.exists(path):
+            # Does the text go on into a folder that is there? Then it means a place in that one
+            if any(text[i] in '/\\' and os.path.isdir(place(text[:i])) for i in range(cut + 1, len(text))):
+                return None
             return os.path.normpath(path)
 
     return None
@@ -1142,11 +1146,15 @@ def select_artifact_(
             artifact_api_path = os.path.join(artifact_path, f'api_v{xver}.py')
             result['api_path'] = artifact_api_path
 
-            if (load_api_ver is not None or xver != '1') and not os.path.isfile(artifact_api_path):
+            # (a clear file that its sealed-only repository does not count is not there - cmeta/protected.py: may_run)
+            from cmeta import protected
+            is_there = os.path.isfile(artifact_api_path) and protected.may_run(artifact_api_path)
+
+            if (load_api_ver is not None or xver != '1') and not is_there:
                 return self.cm.error(f'customization module not found in "{artifact_api_path}"')
 
             artifact_api_code = None
-            if os.path.isfile(artifact_api_path):
+            if is_there:
                 r = self.cm.utils.sys.load_module(artifact_api_path, 
                                                   self.cm.module_cache, 
                                                   fail_on_error = self.fail_on_error, 

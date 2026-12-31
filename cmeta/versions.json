@@ -313,6 +313,10 @@
     {
       "version": "0.50.0",
       "version_date": "20261227"
+    },
+    {
+      "version": "0.51.0",
+      "version_date": "20261231"
     }
   ]
 }

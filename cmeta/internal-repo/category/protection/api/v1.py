@@ -669,18 +669,22 @@ def _err(text):
 # after the engine was upgraded - a server - runs this file on the core that it started with: where that core lacks
 # one of them, the commands of a repository say so before anything is read or written (_repository) - a key file
 # made and nothing sealed after it is worse than no command. (A story reads this list against the file itself.)
-_CORE = ('GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIST_FILE', 'LIST_UNREAD', 'NOTE', 'NOTE_HOURS',
-         'NOTE_NO_LIST', 'PINS', 'Refused', 'Stopped', 'TWICE', 'UID', '_machine_pin', '_meta_items', '_meta_waiting', '_norm',
-         '_pins_ref', '_row_at', '_says_protected', '_tls', 'folder_in_list', 'folders_registered_as', 'forget_list_number',
-         'forget_protected',
-         'git_attributes', 'gone_said', 'home_of', 'index_not_clear', 'keep_known', 'keep_machine_note', 'keep_protected',
-         'kept_at', 'key_file_readers', 'key_in_file', 'keys_handed', 'known_at', 'known_key', 'known_uid', 'lines_naming',
-         'list_look', 'list_mark', 'list_of', 'machine_memory', 'machine_note', 'memory_fault', 'not_as_registered',
-         'note_is_for', 'note_name', 'note_names_a_list', 'number_of_this_machine', 'older_list', 'older_said',
-         'opened_by_this_command', 'other_than_registered', 'pin_of', 'plan',
-         'put_machine_note_back', 'readers_differ', 'refresh', 'registered_as', 'remember_opened', 'rows', 'seal_repository',
-         'sealed_list', 'set_keys', 'sodium_ok', 'status', 'stays_locked_at', 'strict', 'subdir_in_list', 'suspend',
-         'take_new_pin', 'unseal_repository', 'write_key_file')
+_CORE = ('CODE_LIST', 'GIT_ATTRIBUTES', 'GIT_LINE', 'KEY_FILE', 'KNOWN_AT', 'KNOWN_KEY', 'LIST_FILE', 'LIST_UNREAD', 'NEW_KEY',
+         'NOTE', 'NOTE_HOURS', 'NOTE_NO_LIST', 'PINS', 'REKEY_BEFORE', 'REKEY_FOLDER', 'Refused', 'SUFFIX', 'Stopped', 'TWICE',
+         'UID', '_machine_pin', '_meta_items', '_meta_waiting', '_norm', '_pins_ref', '_row_at', '_says_protected', '_tls',
+         'code_files', 'folder_in_list', 'folders_registered_as', 'forget_list_number', 'forget_protected', 'git_attributes',
+         'gone_said', 'home_of', 'index_not_clear', 'keep_known', 'keep_machine_note', 'keep_new_key', 'keep_protected', 'kept_at',
+         'key_file_mark', 'key_file_readers', 'key_in_file', 'key_said', 'keys_handed', 'known_at', 'known_key', 'known_uid',
+         'lines_naming', 'list_look', 'list_mark', 'list_of', 'machine_memory', 'machine_note', 'memory_fault',
+         'not_as_registered', 'note_is_for', 'note_name', 'note_names_a_list', 'number_of_this_machine', 'older_list',
+         'older_said', 'opened_by_this_command', 'other_than_registered', 'pin_of', 'plan', 'put_machine_note_back',
+         'readers_differ', 'refresh', 'registered_as', 'rekey_begin', 'rekey_finish', 'rekey_flip', 'rekey_plan', 'rekey_said',
+         'rekey_stage', 'rekey_state', 'rekey_swept', 'rekey_undo', 'remember_opened', 'rows', 'seal_repository', 'sealed_list',
+         'set_keys', 'sodium_ok', 'status', 'stays_locked_at', 'strict', 'subdir_in_list', 'suspend', 'take_new_pin', 'turn',
+         'unseal_repository', 'vouch_code', 'vouched_code_report', 'write_key_file')
+A_PIN = re.compile(r'^[0-9a-f]{64}\Z')                  # the whole fingerprint of a repository key (protected.pin_of)
+NOT_A_READER = ('%s: no new key is taken. Whoever takes a new key holds it, and looks at the end whether every file opens with '
+                'it - name a key that opens it here too, or let a reader who stays run this command')
 OLDER_CORE = ('this process runs the engine of before this command - it was not started again after the engine was '
               'upgraded: nothing is done (start it again, or ask from a shell)')
 
@@ -1544,7 +1548,8 @@ class Category(InitCategory):
                               if word else said)
         return row, None
 
-    def _repository_key(self, root, unattended, identity, passphrase_file, passphrase_env, repeat, row = False, sealed_for = None):
+    def _repository_key(self, root, unattended, identity, passphrase_file, passphrase_env, repeat, row = False, sealed_for = None,
+                        key_file = None, pin = True, seen = None):
         """(the repository key, the row of the folder, None) or (None, None, the error): _cmr.protected.fpk opened as
         `open` opens a file sealed for keys, then checked against the key this machine kept when it first opened the
         repository (protection-pins). Before anything is opened the folder is asked about (_asked, one look at its
@@ -1553,7 +1558,13 @@ class Category(InitCategory):
         under the UID of that look, and the command goes on with the row that comes back. The key file names its
         repository inside what is sealed (pr.key_in_file): the file of ANOTHER repository opens nothing here.
         `sealed_for`: a list that is given, when the key comes back, the readers that the key file was sealed for -
-        as the holder who sealed it wrote them inside what is sealed."""
+        as the holder who sealed it wrote them inside what is sealed. `key_file`: another key file of this
+        repository than the one in place - the one of a new key that is prepared and not in force (rekey); with
+        `pin` False nothing is asked of this machine's pin and nothing is kept of the key: the caller weighs it.
+        `seen`: a dictionary that is given 'mark' - the key file in place as it lay there BEFORE it was opened
+        (pr.key_file_mark): a command that writes by the key asks inside its turn whether it is still that one -,
+        'with': the name of the key that opened it, and 'person': the person's key behind it (a team's key is opened by
+        one)."""
         from cmeta import protected as pr
         row, e = self._asked(root, row = row)
         if e:
@@ -1563,10 +1574,12 @@ class Category(InitCategory):
             return None, None, _err('the line "artifact:" of _cmr.yaml of this repository names no UID (16 hex digits after '
                                     'the comma): nothing done - a protected repository is known to this machine by its UID')
         got = {}
+        if seen is not None:
+            seen['mark'] = pr.key_file_mark(root)
         prev = pr.set_keys({})
         pr._tls.opening = True
         try:
-            r = self.cm.access({'category': CATEGORY, 'command': 'open', 'arg1': os.path.join(root, pr.KEY_FILE),
+            r = self.cm.access({'category': CATEGORY, 'command': 'open', 'arg1': key_file or os.path.join(root, pr.KEY_FILE),
                                 'unattended': bool(unattended), 'identity': identity, 'passphrase_file': passphrase_file,
                                 'passphrase_env': passphrase_env, 'repeat': repeat, 'ask': not unattended, 'into': got,
                                 'con': False})
@@ -1576,12 +1589,19 @@ class Category(InitCategory):
         if r['return'] > 0:
             got.clear()
             return None, None, r
+        if seen is not None:
+            seen['with'], _, by = str(r.get('with') or '').partition(', opened by ')
+            seen['person'] = by or seen['with']
         inside = []
         try:
             key = pr.key_in_file(got.pop('content', b'') or b'', row['uid'], inside)
         except pr.Refused as x:
             got.clear()
             return None, None, _err('%s' % x)
+        if not pin:
+            if sealed_for is not None:
+                sealed_for.extend(inside)
+            return key, row, None
         if not pr._machine_pin(self.cm, row, key):
             key = None
             return None, None, _err('the key of this repository is not the one this machine kept when it first opened it: nothing done')
@@ -1805,6 +1825,8 @@ class Category(InitCategory):
         root, e = self._repository(arg1)
         if e:
             return e
+        if pr.rekey_said(root):
+            return _err(pr.rekey_said(root))            # (a new repository key is being taken: before anything is read or noted)
         key_file = os.path.join(root, pr.KEY_FILE)
         row = pr._row_at(root)
         if (row or {}).get('subdir'):
@@ -2371,8 +2393,27 @@ class Category(InitCategory):
                 if other_readers[0] or other_readers[1]:
                     out['status']['readers_changed'] = True
                     out['readers_not_sealed_for'], out['readers_left_out'] = other_readers
+            if key_opened and row is not None and pr.strict(row):
+                # (the code of the repository against what its sealed list vouches for - where it names code)
+                code = pr.vouched_code_report(root, row, key)
+                if code is not None:
+                    out['status']['code_vouched'] = code['vouched']
+                    for word in ('changed', 'not_named', 'gone'):
+                        if code[word]:
+                            out['status']['code_' + word] = code[word]
+                else:
+                    waits = len(pr.code_files(root))
+                    if waits:
+                        out['status']['code_not_vouched'] = waits
             if key_file:
                 out['status']['key_file_' + ('gone' if key_file == 'gone' else 'not_read')] = True
+            elif 'readers' in out:
+                # which key of the repository is in force, as the description of its key file says it in clear (no
+                # word: the first) - and, with the key, the first letters of what a machine keeps of it (its pin)
+                said = pr.key_said(root)
+                if said or key_opened:
+                    # (... and the whole of it, which another machine is given to take a new key: take_key)
+                    out['key'] = dict(said, **({'pin': pr.pin_of(key)[:12], 'fingerprint': pr.pin_of(key)} if key_opened else {}))
             if here is not None and (here.get('kept') or here.get('gone')):
                 out['status']['kept_as_protected'] = True           # the home's list keeps that this machine opened one here
             if here is not None and here.get('gone'):
@@ -2440,6 +2481,32 @@ class Category(InitCategory):
                       % (_words(r['key']), _words(r['kind']), _words(r['public_fingerprint'])))
             for k, v in out['status'].items():
                 print('cMeta info:   %s: %s' % (k.replace('_', ' '), v))
+            if 'readers' in out:
+                print('cMeta info:   repository key: %s%s%s'
+                      % ('number %d' % out['key']['key_number'] if (out.get('key') or {}).get('key_number') else 'the first',
+                         ', since %s' % out['key']['key_since'] if (out.get('key') or {}).get('key_since') else '',
+                         ', pin %s...' % out['key']['pin'] if (out.get('key') or {}).get('pin') else ''))
+                if (out.get('key') or {}).get('key_number') and out['key'].get('fingerprint') and out['status'].get('rekey') != 'staging':
+                    print('cMeta info:   another machine that kept the key of before takes this one with: cx protection take_key %s '
+                          '--pin=%s' % (arg1, out['key']['fingerprint']))
+            if out['status'].get('rekey') == 'staging':
+                print('cMeta warning: a NEW repository key is prepared for this repository and is NOT in force: the key of '
+                      'before is in force, every file in place is as it was, and %d file(s) lie sealed again in the folder '
+                      '%s. Nothing else is written into the repository meanwhile. cx protection rekey %s goes on with it '
+                      '(on the machine that began it, by a reader of the new key); cx protection rekey %s --undo takes it '
+                      'back' % (out['status'].get('rekey_waiting') or 0, pr.REKEY_FOLDER, arg1, arg1))
+            if out['status'].get('rekey') == 'in force':
+                print('cMeta warning: a NEW repository key is IN FORCE for this repository, and the work is not finished: %d '
+                      'file(s) sealed with it wait for their place in the folder %s (a reader that holds the new key reads '
+                      'them there: that folder is NOT to be removed). Nothing else is written into the repository meanwhile. cx '
+                      'protection rekey %s puts them in place' % (out['status'].get('rekey_waiting') or 0, pr.REKEY_FOLDER, arg1))
+            if out['status'].get('rekey') == 'odd':
+                print('cMeta warning: %s' % pr.rekey_said(root))
+            if out['status'].get('rekey_left_behind'):
+                print('cMeta info:   (rekey left behind: %d folder(s) at the top of the repository whose name begins with '
+                      '%s. - what a begin or an undo of a new key that was cut left: no part of the repository, and of no '
+                      'key that is in force. The next cx protection rekey takes them away)'
+                      % (out['status']['rekey_left_behind'], pr.REKEY_FOLDER))
             if out['status'].get('readers_changed'):
                 self._said_other_readers(root, sealed, True, arg1, described = out.get('readers'))
             if out['status'].get('stays_locked'):
@@ -2555,6 +2622,20 @@ class Category(InitCategory):
                       'is under way at this moment, or one was cut: the next write into the repository settles it by what '
                       'lies in the folder. Where it stays so, what lies at one of these places cannot be read: %s)'
                       % (out['status']['list_under_way'], out['status'].get('list_under_way_at') or '-'))
+            if out['status'].get('code_not_vouched'):
+                print('cMeta info:   (code: %d file(s) of category definitions lie in this repository and its sealed list names '
+                      'none - its categories are not found until a holder looks at the code and gives their word: '
+                      'cx protection vouch %s)' % (out['status']['code_not_vouched'], row['alias'] if row else arg1))
+            if 'code_vouched' in out['status']:
+                wrong = [(w, out['status'].get('code_' + w) or []) for w in ('changed', 'not_named', 'gone')]
+                print('cMeta info:   (code: the sealed list vouches for %d file(s) of the category definitions%s)'
+                      % (out['status']['code_vouched'],
+                         '' if not any(v for _w, v in wrong) else ' - and what lies there is other than that: '
+                         + '; '.join('%s: %s' % ({'changed': 'changed', 'not_named': 'not named by the list', 'gone': 'named and not there'}[w],
+                                                 ', '.join(_words(x) for x in v[:8]) + (' ...' if len(v) > 8 else ''))
+                                     for w, v in wrong if v)
+                         + '. It is not run as it is: a holder looks at it and gives their word (cx protection vouch %s), '
+                           'or puts it back' % (row['alias'] if row else arg1)))
             if out['status'].get('list_older') or out['status'].get('list_number_line'):
                 print('cMeta warning: nothing of this repository is read on this machine - %s' % pr.older_said(row))
             if out['status'].get('list_unread'):
@@ -2566,6 +2647,63 @@ class Category(InitCategory):
                       'repository - it was indexed here before it was sealed: cx repo reindex %s'
                       % (out['status']['index_not_clear'], row['alias'] if row else arg1))
         return out
+
+    @staticmethod
+    def _names_key(n, name):
+        """Whether the name that somebody typed (`n`) names the key `name` of a key file: alias,UID - or one of the two."""
+        n, full = str(n).strip().lower(), str(name).lower()
+        alias, _, uid = full.rpartition(',') if ',' in full else (full, '', '')
+        return n in (full, alias, uid) and n != ''
+
+    def _readers_after(self, sealed, added, remove, other = ()):
+        """The readers of a repository after `--remove` and `--add`: (the readers, the names taken off, the keys added,
+        None) - or (None, None, None, the refusal). `sealed`: whom the key file was sealed for; `added`: the keys to add
+        (_readers); `other`: the names that the description of the key file gives and that it was not sealed for."""
+        fits = lambda n, r: self._names_key(n, r['key'])
+        removes, renewed = [], []
+        for n in [remove] if isinstance(remove, str) else list(remove or []):
+            hits = [r['key'] for r in sealed if fits(n, r)]
+            if len(hits) > 1:
+                return None, None, None, _err('%s names %d readers of this repository (%s): name one by alias,UID' % (n, len(hits), ', '.join(hits)))
+            if hits:
+                removes.append(hits[0])
+            elif not any(fits(n, {'key': name}) for name in other):
+                # (a name that the description alone gives is "taken off" by writing the description anew: below)
+                return None, None, None, _err('not a reader of this repository: %s' % n)
+        readers = [r for r in sealed if r['key'] not in removes]
+        def alias_of(name):
+            name = str(name).lower()
+            return name.rpartition(',')[0] if ',' in name else name
+        for a in added:
+            if any(r['public'] == a['public'] for r in readers):
+                continue                            # a reader already, by its public half: nothing changes for it
+            there = [r for r in readers if same_key(r['key'], a['key'])]
+            if there:
+                # A reader that the key file was sealed for is not replaced by --add: the key of that name is
+                # found among the key artifacts of EVERY plugged repository, and one of them may be brought by
+                # somebody else. Taken off and added in one command, it is the holder's own word.
+                return None, None, None, _err('%s is a reader of this repository: the key file was sealed for it with the public half '
+                            '%s, and the key artifact that this home finds for it - %s, %s - has another one (%s). A '
+                            'reader is not replaced by --add. --remove=%s --add=%s in one command takes the reader '
+                            'off and seals for the key that this home finds - compare its public fingerprint with '
+                            'the reader\'s own first'
+                            % (_words(there[0]['key']), public_fingerprint(there[0]['public']), _words(a['key']),
+                               _words(a.get('at') or 'its folder is not known', 1000), public_fingerprint(a['public']),
+                               _words(there[0]['key']), _words(a['key'])))
+            alike = [r for r in readers if alias_of(r['key']) == alias_of(a['key'])]
+            asked = str(a.get('asked') or '').strip().lower()
+            if alike and not (asked == str(a['key']).lower() or asked.endswith(':' + str(a['key']).lower())):
+                # ... and a name without its UID that names a reader, found here as ANOTHER key (the same alias,
+                # another UID), says too little: the key to add beside that reader is named whole
+                return None, None, None, _err('%s names a reader of this repository (%s, public fingerprint %s), and the key artifact '
+                            'that this home finds under that name is another key: %s (public fingerprint %s, %s). '
+                            'Nothing is changed. A key that is added beside a reader of the same alias is named whole, '
+                            'by alias,UID'
+                            % (_words(a.get('asked')), _words(alike[0]['key']), public_fingerprint(alike[0]['public']),
+                               _words(a['key']), public_fingerprint(a['public']), _words(a.get('at') or 'its folder is not known', 1000)))
+            readers = readers + [a]
+            renewed.append(a)
+        return readers, removes, renewed, None
 
     def readers_(self, ctx, arg1 = None, add = None, remove = None, unattended = False, identity = None, passphrase_file = None,
                  passphrase_env = None, repeat = None):
@@ -2583,7 +2721,7 @@ class Category(InitCategory):
         the refusal names both) it is. With no --add and no --remove the readers are
         listed as the description says them, with no key ("cx protection status --open" says when that is not what
         the file was sealed for). A reader taken
-        off may have kept the repository key: only a new key shuts them out for good (not built yet). In a folder whose
+        off may have kept the repository key: only a new key shuts them out for good (cx protection rekey). In a folder whose
         _cmr.yaml names another UID than this cMeta home registered the folder with, nothing is changed and no key
         is opened.
 
@@ -2609,19 +2747,16 @@ class Category(InitCategory):
                     print('cMeta info: reader: %s (%s, public fingerprint %s)'
                           % (_words(r['key']), _words(r['kind']), _words(r['public_fingerprint'])))
             return {'return': 0, 'repository': root, 'readers': now}
-        def fits(n, r):
-            n = str(n).strip().lower()
-            full = str(r['key']).lower()
-            alias, _, uid = full.rpartition(',') if ',' in full else (full, '', '')
-            return n in (full, alias, uid) and n != ''
-
+        if pr.rekey_said(root):
+            return _err(pr.rekey_said(root))            # (a new repository key is being taken: its readers are the ones it was made for)
         added, e = self._readers(adds) if adds else ([], None)  # (the keys to add: found here by name, nothing opened)
         if e:
             return e
         if not pr.sodium_ok():
             return self._no_libsodium(con)
-        sealed = []
-        key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat, sealed_for = sealed)
+        sealed, seen = [], {}
+        key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat, sealed_for = sealed,
+                                           seen = seen)
         if e:
             return e
         try:
@@ -2630,54 +2765,26 @@ class Category(InitCategory):
             # anybody who writes the folder can put a name into it (the name of a key that this home knows would
             # have been sealed for here).
             other, left_out = pr.readers_differ(now, sealed)
-            removes, renewed = [], []
-            for n in [remove] if isinstance(remove, str) else list(remove or []):
-                hits = [r['key'] for r in sealed if fits(n, r)]
-                if len(hits) > 1:
-                    return _err('%s names %d readers of this repository (%s): name one by alias,UID' % (n, len(hits), ', '.join(hits)))
-                if hits:
-                    removes.append(hits[0])
-                elif not any(fits(n, {'key': name}) for name in other):
-                    # (a name that the description alone gives is "taken off" by writing the description anew: below)
-                    return _err('not a reader of this repository: %s' % n)
-            readers = [r for r in sealed if r['key'] not in removes]
-            def alias_of(name):
-                name = str(name).lower()
-                return name.rpartition(',')[0] if ',' in name else name
-            for a in added:
-                if any(r['public'] == a['public'] for r in readers):
-                    continue                            # a reader already, by its public half: nothing changes for it
-                there = [r for r in readers if same_key(r['key'], a['key'])]
-                if there:
-                    # A reader that the key file was sealed for is not replaced by --add: the key of that name is
-                    # found among the key artifacts of EVERY plugged repository, and one of them may be brought by
-                    # somebody else. Taken off and added in one command, it is the holder's own word.
-                    return _err('%s is a reader of this repository: the key file was sealed for it with the public half '
-                                '%s, and the key artifact that this home finds for it - %s, %s - has another one (%s). A '
-                                'reader is not replaced by --add. --remove=%s --add=%s in one command takes the reader '
-                                'off and seals for the key that this home finds - compare its public fingerprint with '
-                                'the reader\'s own first'
-                                % (_words(there[0]['key']), public_fingerprint(there[0]['public']), _words(a['key']),
-                                   _words(a.get('at') or 'its folder is not known', 1000), public_fingerprint(a['public']),
-                                   _words(there[0]['key']), _words(a['key'])))
-                alike = [r for r in readers if alias_of(r['key']) == alias_of(a['key'])]
-                asked = str(a.get('asked') or '').strip().lower()
-                if alike and not (asked == str(a['key']).lower() or asked.endswith(':' + str(a['key']).lower())):
-                    # ... and a name without its UID that names a reader, found here as ANOTHER key (the same alias,
-                    # another UID), says too little: the key to add beside that reader is named whole
-                    return _err('%s names a reader of this repository (%s, public fingerprint %s), and the key artifact '
-                                'that this home finds under that name is another key: %s (public fingerprint %s, %s). '
-                                'Nothing is changed. A key that is added beside a reader of the same alias is named whole, '
-                                'by alias,UID'
-                                % (_words(a.get('asked')), _words(alike[0]['key']), public_fingerprint(alike[0]['public']),
-                                   _words(a['key']), public_fingerprint(a['public']), _words(a.get('at') or 'its folder is not known', 1000)))
-                readers = readers + [a]
-                renewed.append(a)
+            readers, removes, renewed, e = self._readers_after(sealed, added, remove, other)
+            if e:
+                return e
             if not readers:
                 return _err('nobody would open the repository: one reader at least stays')
             try:
-                pr.write_key_file(root, readers, key, row['uid'])
-            except (pr.Refused, Refused) as x:
+                # (inside the turn, and only over the very file that was opened: where a new repository key was taken
+                # since - this command may have waited for a passphrase -, the key that it holds is the key of before,
+                # and a key file that seals THAT over the new one would leave every file sealed for nobody)
+                with pr.turn(root):
+                    if pr.rekey_said(root):
+                        raise pr.Refused(pr.rekey_said(root))
+                    if not seen.get('mark') or pr.key_file_mark(root) != seen['mark']:
+                        raise pr.Refused('the key file of this repository changed since this command opened it (another command '
+                                         'changed the readers, or took a new repository key): nothing is changed by this one '
+                                         '- again')
+                    # (which key of the repository it is, as the description said it: the same key, said the same)
+                    said = pr.key_said(root)
+                    pr.write_key_file(root, readers, key, row['uid'], **({'said': said} if said else {}))
+            except (pr.Refused, Refused, OSError) as x:
                 return _err('%s' % x)
         finally:
             key = None
@@ -2690,8 +2797,8 @@ class Category(InitCategory):
         if con:
             print('cMeta info: the readers of %s are now: %s' % (row['alias'], ', '.join(_words(r['key']) for r in readers)))
             if removes:
-                print('cMeta warning: %s may have kept the repository key: a new repository key shuts them out for good (not built yet)'
-                      % ', '.join(removes))
+                print('cMeta warning: %s may have kept the repository key: a new repository key shuts them out for good - cx '
+                      'protection rekey %s' % (', '.join(removes), arg1))
             for a in renewed:
                 # (a key that this command added: which one it is - found by its name among the key artifacts of
                 # every plugged repository)
@@ -2713,6 +2820,715 @@ class Category(InitCategory):
         if left_out:
             out['left_out'] = left_out
         return out
+
+    def vouch_(self, ctx, arg1 = None, withdraw = False, sealed = False, clear = False, unattended = False, identity = None,
+               passphrase_file = None, passphrase_env = None, repeat = None):
+        """A holder's word for the code of a SEALED-ONLY repository as it lies there now. The category definitions of a
+        protected repository (`category/`) are clear files that no sealed list names, and whoever writes the folder
+        writes them: a sealed-only repository therefore defines no category of its own - until a holder gives their
+        word for its code. This command opens the repository key (my key, or --unattended a key of this machine)
+        and names every file of the category definitions in the repository's sealed list with the hash of its bytes.
+        From then on a category of the repository counts, for a call that holds the key, as the list names it: its
+        meta, its API files, their helper modules. A file that the list does not name is no code, and one that was
+        changed is not run - until a holder gives their word again, with this command. A call that cannot open the
+        list finds none of the repository's categories, as it finds none of its artifacts. Look at the code BEFORE
+        this command (git diff, cx protection status): it vouches for what lies there. --withdraw takes the word
+        back: the repository defines no category any more.
+
+        --sealed seals the code with it: every Python file of the category definitions becomes <file>.fpk (its clear
+        file and its compiled copies go), and a call that holds the key runs it from memory - nothing of it is
+        written to a disk in clear. A new version is written in clear beside the sealed file (or --clear writes all of
+        it back), and this command with --sealed puts it in its place. What a repository kept in git holds of its
+        history is not changed: code that was committed in clear stays readable there.
+
+        Args:
+            arg1 (str): The repository.
+            withdraw (bool): The list names no code any more.
+            sealed (bool): Seal the Python files of the code that lie there in clear.
+            clear (bool): Write the sealed Python files of the code back in clear.
+            unattended (bool): Open the repository key with a key of this machine that needs no passphrase.
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        if not os.path.isfile(os.path.join(root, pr.KEY_FILE)):
+            return _err('%s is not protected (no %s): cx protection protect %s --for=<key> --sealed_only' % (arg1, pr.KEY_FILE, arg1))
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        if (withdraw and (sealed or clear)) or (sealed and clear):
+            return _err('--withdraw, --sealed and --clear: one of them')
+        key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat)
+        if e:
+            return e
+        try:
+            if not pr.strict(row):
+                return _err('%s is not a sealed-only repository: its code is vouched for by a sealed list, which a '
+                            'sealed-only repository alone has (cx protection protect %s --sealed_only)' % (arg1, arg1))
+            said = {}
+            try:
+                L = pr.vouch_code(root, key, withdraw = bool(withdraw), sealed = True if sealed else False if clear else None, said = said)
+            except (pr.Refused, Refused, TimeoutError, OSError) as x:
+                return _err('%s' % x)
+        finally:
+            key = None
+        pr.refresh()
+        named = L.get(pr.CODE_LIST) if isinstance(L.get(pr.CODE_LIST), dict) else {}
+        in_memory = sum(1 for place in named if place.endswith('.py.fpk'))
+        if con:
+            if withdraw:
+                print('cMeta info: the sealed list of %s names no code any more: the repository defines no category '
+                      'until a holder gives their word again (cx protection vouch %s)' % (row['alias'], row['alias']))
+            else:
+                print('cMeta info: the code of %s is vouched for as it lies there now: %d file(s) of its category definitions. '
+                      'A file of them that is changed or added is not run until a holder gives their word again '
+                      '(cx protection vouch %s); a call that holds no key of the repository finds none of its categories'
+                      % (row['alias'], len(named), row['alias']))
+                for word, places in (('changed since the last word', said.get('changed')), ('new', said.get('new')), ('gone', said.get('gone'))):
+                    if places:
+                        print('cMeta info:   %s: %s' % (word, ', '.join(_words(x) for x in places[:12]) + (' ... (%d in all)' % len(places) if len(places) > 12 else '')))
+                if in_memory:
+                    print('cMeta info: %d Python file(s) of it are sealed: a call that holds the key runs them from memory'
+                          % in_memory)
+                    in_clear = sum(1 for place in named if place.endswith('.py'))
+                    if in_clear:
+                        print('cMeta info: %d Python file(s) of it lie there in clear beside that: --sealed seals them too' % in_clear)
+        return {'return': 0, 'repository': root, 'vouched': len(named), 'code_sealed': in_memory, 'withdrawn': bool(withdraw),
+                'changed': said.get('changed') or [], 'new': said.get('new') or [], 'gone': said.get('gone') or []}
+
+    # (why a file of a new key could not be put in place - pr.rekey_finish -, as the words of a sentence)
+    _LEFT = {'held': 'another program has it open: close it',
+             'not read': 'it cannot be read at this moment',
+             'changed': 'what lies there is not what was sealed again: written by a program without the engine, or put there by hand - '
+                        'look at it, take it out of the folder, and what was sealed again goes there',
+             'damaged': 'what was sealed again for it is damaged or gone, and the file of before does not open here',
+             'not planned': 'a file that the work did not put into its folder: look at it and take it out'}
+
+    def _stays_reader(self, seen, sealed, readers):
+        """Whether who opened the repository for this command (`seen`: _repository_key) opens it for the new `readers` too:
+        the key that opened it is among them, by its public half - or a team's key of which the person holds a copy on
+        this machine is. `sealed`: the readers that the key file in place was sealed for. (True, the name of that key)."""
+        name, person = str(seen.get('with') or ''), str(seen.get('person') or '')
+        mine = [s['public'] for s in sealed if name and same_key(s['key'], name)]
+        for n in (name, person):
+            mine += [r['public'] for r in (self._readers(n)[0] or [])] if n else []
+        if any(r['public'] in mine for r in readers):
+            return True, name
+        rows = self.cm.access({'category': KEYS, 'command': 'status', 'con': False}).get('keys') or []
+        held = set(k.get('public') for k in rows if k.get('kind') == 'team' and person and
+                   any(same_key(str(h.get('key') or ''), person) for h in k.get('holders') or []))
+        return any(base64.b64encode(r['public']).decode('ascii') in held for r in readers), name
+
+    def rekey_(self, ctx, arg1 = None, undo = False, add = None, remove = None, unattended = False, identity = None,
+               passphrase_file = None, passphrase_env = None, repeat = None, **more):
+        """A NEW repository key for a protected repository: every sealed file is opened with the key in force and sealed
+        again under a new one, and the new key is sealed FOR the readers that --for names (one more with each
+        --for+=<key>) - without --for: the readers that the key file of today was sealed for, without the ones that
+        --remove names and with the ones that --add names. What `readers --remove`
+        cannot do - a reader that was taken off may have kept the repository key - this does: the key of before
+        opens nothing of the repository as it is from then on. WHEN A READER LEAVES: cx protection readers
+        <repository> --remove=<key>, then cx protection rekey <repository> - or, in one, cx protection rekey
+        <repository> --remove=<key>. For every repository that the key reads: cx protection rekey_all <key>.
+
+        The one who runs it holds the new key, and stays a reader: readers without a key that opens the repository
+        here are refused.
+
+        The clear content of every file stays byte for byte what it was, at the same place and under the same name
+        (the dates and names of dated records too); what is in clear stays as it is; the sealed list of a sealed-only
+        repository names its artifacts and places as before, its number one more.
+
+        HOW IT RUNS, so that every file opens at every moment, also after the command was cut between any two files:
+        (1) the new key is made, and its key file written into a folder of this work inside the repository
+        (.cmr-rekey) - from then on nothing else is written into the repository (every other writer is refused, and
+        says why); (2) every sealed file is sealed again INTO THAT FOLDER, each at its place - nothing in place is
+        touched, the key of before is in force, and every reader reads on; (3) when all of it is there and was
+        looked at again, the key file of the new key takes the place of the key file of before, by one replace: THE
+        NEW KEY IS IN FORCE; (4) the files go into their places, one replace each - a reader that holds the new key
+        reads a file that is not in its place yet where it waits; (5) every file is looked at in its place: only when
+        each of them opens with the new key, the copy of the key file of before and the folder of the work go. The
+        drive needs room for the sealed files a second time.
+
+        A SECOND RUN says where the first one stopped and goes on: before (3), on the machine that began it and by a
+        reader of the new key, it seals the rest again and puts the key in force - or, with --undo, takes all of it
+        back (the folder goes; the key of before never stopped being in force). After (3) it puts the rest in place;
+        there is no way back then. `cx protection status` says which of the two it is, and how many files wait.
+        A file that another program has open (Windows) is waited for for a moment, then named: what waits for its
+        place is read where it waits, and the next run puts it there.
+
+        THIS MACHINE'S PIN of the repository key is replaced by this command alone, on its holder's word: before
+        anything is written the machine notes the pin of the key that it is about to make, beside its pins. ANOTHER
+        MACHINE that opened the repository before meets the new key at its next open as the pins define it: the
+        repository stays locked there, and says so, until its owner takes the new key by the line that this command
+        ends with (cx protection take_key).
+
+        WHAT A NEW KEY DOES NOT REACH: copies, backups, synced folders and the history of a git repository that were
+        made before hold the files sealed under the key of before - whoever kept that key reads them there, and a
+        reader that was taken off keeps what they read. A program that holds the key of before in its memory reads
+        less and less from (3) on, and nothing at the end, and writes nothing: it is unlocked again.
+
+        From a shell, or by a call without a scope and with no keys handed to it.
+
+        Args:
+            arg1 (str): The repository.
+            undo (bool): Take back a new key that is prepared and not in force yet.
+            add (str): A key that becomes a reader with the new key (one more with each --add+=<key>).
+            remove (str): A reader of today that the new key is not sealed for (one more with each --remove+=<key>).
+            unattended (bool): Open the repository key with a key of this machine that needs no passphrase.
+            identity (str): Who I am, to open the repository key (else as protection.key says it).
+            passphrase_file (str): A file whose first line is the passphrase of my key.
+            passphrase_env (str): The environment variable that holds it.
+            repeat (int): How many times a passphrase typed at the console is asked when it does not open (3).
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        named = more.pop('for', None)
+        if more:
+            return _err('cx protection rekey takes no %s (--help lists what it takes)' % ', '.join('--' + k for k in sorted(more)))
+        changed = bool(add) or bool(remove)
+        if named is not None and changed:
+            return _err('--for names every reader of the new key: it is said without --add and --remove, which change the readers of today')
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        repos = self.cm.repos
+        why = repos.managing_refused() if hasattr(repos, 'managing_refused') else None
+        if why:
+            return _err(why)
+        if getattr(repos, 'given', None) or pr.keys_handed():
+            return _err('a new repository key is taken from a shell, or by a call without a scope and with no keys handed to it')
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        row = pr._row_at(root)
+        if not os.path.isfile(os.path.join(root, pr.KEY_FILE)) or not (row or {}).get('block'):
+            return _err('%s is not protected (its key file %s and the block "protected:" of its _cmr.yaml are not both '
+                        'there): no new key is taken - cx protection status %s says how the folder is' % (arg1, pr.KEY_FILE, arg1))
+        if row.get('subdir') or pr.subdir_in_list(root, pr.list_of(self.cm)):
+            return _err('this repository keeps its content in a subfolder (the line "subdir:" of its _cmr.yaml, or of its '
+                        'line in the list of the repositories of this cMeta home): no new key is taken')
+        state = pr.rekey_state(root)
+        if state == 'odd':
+            return _err(pr.rekey_said(root))
+        memory = pr.machine_memory(self.cm, root)
+        if memory is None:
+            return _err('what this machine remembers of protected repositories (the config artifact %s of this home) is '
+                        'there and cannot be read: no new key is taken - its pin could not be kept. Mend that artifact '
+                        '("cx config find %s" says where it is), then again%s' % (pr.PINS, pr.PINS, pr.memory_fault(self.cm, root)))
+        if undo:
+            return self._rekey_undone(root, row, named is not None or changed, con)
+
+        # the words that open a key file of this repository, for each one that this command opens
+        words = {'unattended': unattended, 'identity': identity, 'passphrase_file': passphrase_file, 'passphrase_env': passphrase_env,
+                 'repeat': repeat}
+        sealed, seen = [], {}                           # the readers that the key file IN PLACE was sealed for, how it opened
+        key, row, e = self._repository_key(root, row = row, sealed_for = sealed, seen = seen, **words)
+        if e:
+            return e
+        uid = row['uid']
+        old, new, readers, went, pinned, staged, done = None, None, None, [], True, None, None
+
+        def wanted():
+            # (the readers that the words of this command ask for: (the readers, None) or (None, the refusal))
+            if named is not None:
+                return self._readers(named)
+            added, e = self._readers(add) if add else ([], None)
+            if e or not changed:
+                return (None, e) if e else (list(sealed), None)
+            return self._readers_after(sealed, added, remove)[::3]
+
+        try:
+            if state == 'in force':
+                if named is not None or changed:
+                    return _err('the new key of this repository is in force already, sealed for its readers: the rest of '
+                                'the work is done without --for, --add and --remove (cx protection readers changes the readers '
+                                'after it)')
+                new, readers = key, list(sealed)
+            else:
+                e = self._rekey_less_strict(root, row, key, memory, arg1)
+                if e:
+                    return e
+            if state == 'staging':
+                staged_for = []
+                new, _, e = self._repository_key(root, row = row, sealed_for = staged_for, pin = False,
+                                                 key_file = os.path.join(root, pr.REKEY_FOLDER, pr.KEY_FILE), **words)
+                if e:
+                    return _err('a new key is prepared for this repository and is not in force, and its key file does not '
+                                'open here (%s). The work is gone on with on the machine that began it, by a reader of the '
+                                'NEW key - or taken back: cx protection rekey %s --undo (the key of before is in force, '
+                                'and stays)' % (e.get('error'), arg1))
+                if memory.get(pr.NEW_KEY + uid) != pr.pin_of(new):
+                    new = None
+                    return _err('a new key is prepared for this repository and is not in force, and it is not the key that '
+                                'a command of THIS machine made (the machine keeps no note of it): it is not put in force '
+                                'here. Go on with it on the machine that began it - or take it back: cx protection rekey '
+                                '%s --undo, then again' % arg1)
+                if named is not None or changed:
+                    asked, e = wanted()
+                    if e:
+                        return e
+                    if sorted(r['public'] for r in asked) != sorted(r['public'] for r in staged_for):
+                        return _err('the new key that is prepared for this repository was sealed for other readers (%s) '
+                                    'than this command names now: go on without --for, --add and --remove, or take it back '
+                                    'first (--undo)' % ', '.join(_words(r['key']) for r in staged_for))
+                old, readers = key, staged_for
+            elif not state:
+                readers, e = wanted()
+                if e:
+                    return e
+                if not readers:
+                    return _err('nobody would open the repository: the new key is sealed for one reader at least')
+                stays, me = self._stays_reader(seen, sealed, readers)
+                if not stays and not unattended:        # (unattended: any key of this machine will do - asked of the new key file itself, below)
+                    return _err(NOT_A_READER % ('the key that opens this repository here (%s) is not among the readers of the '
+                                                'new key' % _words(me or 'not known')))
+                old, new = key, new_key()
+            went = [s['key'] for s in sealed if state != 'in force' and not any(r['public'] == s['public'] for r in readers)]
+            number = int(pr.key_said(root).get('key_number') or 1) + (0 if state == 'in force' else 1)
+            when = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            noted = mine = False
+            try:
+                with pr.turn(root):
+                    if pr.rekey_state(root) != state or not seen.get('mark') or pr.key_file_mark(root) != seen['mark']:
+                        raise pr.Refused('another command changed the readers of this repository, or took a new key for it, '
+                                         'while this one opened it or waited for its turn: nothing is done by this one - cx '
+                                         'protection status says how the folder is; again')
+                    if state != 'in force':
+                        if not state:
+                            pr.rekey_swept(root)
+                            # (the holder's word, on this machine's side, BEFORE anything of the new key is in the
+                            # folder: where the command is cut after the key is in force, this machine knows the
+                            # key as its own. Inside the turn: the note of another run is not written over)
+                            noted = pr.keep_new_key(self.cm, uid, pr.pin_of(new))
+                            if not noted:
+                                raise pr.Refused('this machine could not note the key that it is about to make (the config '
+                                                 'artifact %s of this home): no new key is taken' % pr.PINS)
+                            pr.rekey_begin(root, readers, new, uid, {'key_number': number, 'key_since': when})
+                            mine = True
+                            if unattended or passphrase_file or passphrase_env:
+                                # (the one file that every other one will open by: opened as it lies there, by the
+                                # reader who is here - where that asks nothing)
+                                again, _, e = self._repository_key(root, row = row, pin = False,
+                                                                   key_file = os.path.join(root, pr.REKEY_FOLDER, pr.KEY_FILE), **words)
+                                opens, again = bool(again) and again == new, None
+                                if not opens:
+                                    raise pr.Refused(NOT_A_READER % ('the key file of the new key does not open here for the '
+                                                                     'readers that it is sealed for (%s)'
+                                                                     % ((e or {}).get('error') or 'it seals another key')))
+                        staged = pr.rekey_stage(root, row, old, new, progress = (lambda i, n: print(
+                            'cMeta info:   sealed again %d of %d' % (i, n), flush = True) if i % 500 == 0 else None) if con else None)
+                        pr.rekey_flip(root, row, new)
+                    # THE NEW KEY IS IN FORCE from here on: this machine's pin first, then every file into its place
+                    pinned = pr.take_new_pin(self.cm, uid, new, pr.pin_of(old) if old else '')
+                    if pr.strict(row):
+                        pr.keep_known(self.cm, pr.machine_memory(self.cm, root), root, pr.pin_of(new), uid)
+                    done = pr.rekey_finish(root, row, new, old_key = old)
+                    if done['left'] and old is None and any(w in ('changed', 'damaged') for w in done['left'].values()):
+                        # (a run that goes on with the work of another one holds the new key alone: what lies in place
+                        # under the key of before opens with the copy of ITS key file, which the work keeps till its
+                        # end - for a reader of that day)
+                        old = self._key_of_before(root, row, new, words)
+                        if old:
+                            rest = pr.rekey_finish(root, row, new, old_key = old)
+                            done = dict(rest, placed = done['placed'] + rest['placed'], in_place = done['in_place'] + rest['in_place'],
+                                        back = done['back'] + rest['back'])
+                    if done['ended'] and pinned:
+                        # (a pin that could not be written stays noted: the next command that opens the key keeps it)
+                        pr.keep_new_key(self.cm, uid, '')
+            except (pr.Refused, Refused, OSError) as x:
+                now = pr.rekey_state(root)
+                tail = ''
+                if noted and now in ('', 'staging') and (mine or not now):
+                    # (begun by this command, and not in force: taken back at once - nothing in place was touched)
+                    try:
+                        if now:
+                            with pr.turn(root):
+                                pr.rekey_undo(root)
+                        pr.keep_new_key(self.cm, uid, '')
+                        tail = '. Nothing is changed: the key of before is in force, and what this command prepared is taken back'
+                    except (pr.Refused, Refused, OSError):
+                        tail = ('. The key of before is in force; what this command prepared could not be taken back at '
+                                'this moment: cx protection rekey %s --undo' % arg1)
+                elif now == 'staging':
+                    tail = ('. The key of before is in force, and what was prepared stays: again, or cx protection rekey '
+                            '%s --undo takes it back' % arg1)
+                elif now == 'in force':
+                    tail = ('. THE NEW KEY IS IN FORCE, and files wait for their place (they are read where they wait): cx '
+                            'protection rekey %s puts them in place' % arg1)
+                return _err('%s: %s%s' % (type(x).__name__, x, tail))
+        finally:
+            key = old = None
+        if done['left'] or not done['ended']:
+            new = None
+            left = sorted(done['left'].items())
+            return dict(_err('the new key of this repository is in force, and %s. Every file that waits for its place is read '
+                             'where it waits, and nothing is put over what the work did not seal again itself. Then again: cx '
+                             'protection rekey %s'
+                             % ('%d file(s) could not be put in place yet: %s%s'
+                                % (len(left), '; '.join('%s - %s' % (_words(p), self._LEFT.get(w, w)) for p, w in left[:8]),
+                                   '; ...' if len(left) > 8 else '') if left else
+                                'the folder of the work (%s) holds what the work did not put there, and stays: look at it, and '
+                                'remove it' % pr.REKEY_FOLDER, arg1)),
+                        repository = root, rekey = 'in force', left = done['left'], placed = done['placed'])
+        readers = [dict(r, public_fingerprint = public_fingerprint(r['public'])) for r in readers]
+        strict = bool(done['sealed_only'])
+        if state == 'in force' and not done['planned'] and memory.get(pr.NEW_KEY + uid) != pr.pin_of(new):
+            # (a folder of the work with nothing in it but itself: what is left of a run that had ended - or a folder
+            # that somebody put there. No key was taken by this command, and it does not say that one was)
+            new = None
+            if con:
+                print('cMeta info: NO new key was taken by this command: a folder %s lay in %s in which nothing waited, and it is '
+                      'taken away. The key in force is %s, and every sealed file opens with it. For a new key: the same '
+                      'command again' % (pr.REKEY_FOLDER, row['alias'],
+                                         'its key number %d' % number if number > 1 else 'its first one'))
+            return {'return': 0, 'repository': root, 'rekey': 'cleared', 'resumed': state, 'key_number': number, 'placed': 0}
+        whole = pr.pin_of(new)                          # the fingerprint that another machine is given (take_key)
+        new = None
+        e = self._block(root, readers, strict,
+                        before = 'The new repository key is in force, and every sealed file is sealed with it: the block names '
+                                 'the readers of before until the next change of the readers writes it (cx protection readers)')
+        if e['return'] > 0:
+            return e
+        files = (staged or {}).get('files')
+        out = {'return': 0, 'repository': root, 'rekey': 'done', 'resumed': state or False, 'key_number': number, 'pinned': bool(pinned),
+               'fingerprint': whole,
+               'placed': done['placed'], 'in_place': done['in_place'], 'late': done['late'],
+               'readers': [{k: r.get(k) for k in ('key', 'kind', 'public_fingerprint')} for r in readers]}
+        if files is not None:
+            out['files'] = files
+        if went:
+            out['no_longer_readers'] = went
+        for word in ('back', 'missing', 'not_opening'):
+            if done[word]:
+                out[word] = done[word]
+        if con:
+            print('cMeta info: %s has a NEW repository key (its key number %d): %s, %d put in place now; sealed for %s '
+                  '(fingerprints only are said)'
+                  % (row['alias'], number, '%d sealed file(s) sealed again' % files if files is not None else
+                     'the files were sealed again by an earlier run', done['placed'] + done['late'],
+                     ', '.join(_words(r['key']) for r in readers)))
+            if state:
+                print('cMeta info: gone on with a run that was cut - %s'
+                      % ('the key of before was still in force' if state == 'staging' else 'the new key was in force already'))
+            for r in readers:
+                print('cMeta info: sealed for %s: public fingerprint %s' % (_words(r['key']), r['public_fingerprint']))
+            if went:
+                print('cMeta warning: no longer readers: %s - the key that they may have kept opens nothing of the repository '
+                      'as it is from now on' % ', '.join(_words(n) for n in went))
+            some = lambda places: ', '.join(_words(p) for p in places[:8]) + (', ...' if len(places) > 8 else '')
+            if done['back']:
+                print('cMeta warning: %d file(s) were gone from their place when the new key came into force, and are there again '
+                      '(taken away by a program without the engine while the work ran?): %s' % (len(done['back']), some(done['back'])))
+            if done['missing']:
+                print('cMeta warning: %d file(s) that were sealed again are neither in their place nor where they waited - taken '
+                      'away by a program without the engine: %s' % (len(done['missing']), some(done['missing'])))
+            if done['not_opening']:
+                print('cMeta warning: %d sealed file(s) that came into the folder while the work ran open neither with the key of '
+                      'before nor with the new one, and are left as they are: %s' % (len(done['not_opening']), some(done['not_opening'])))
+            if not pinned:
+                print('cMeta warning: this machine could not keep the pin of the new key (the config artifact %s of this home '
+                      'could not be written at this moment, or holds the pin of ANOTHER key under the UID %s by now): the next '
+                      'command that opens the repository keeps it. Where the repository stays locked here, empty that line'
+                      % (pr.PINS, uid))
+            print('cMeta info: what a new key does not reach - copies, backups, synced folders and the history of a git '
+                  'repository made before now hold the files sealed under the key of before: whoever kept that key reads '
+                  'them there. A program that holds the key of before in its memory (a server that was unlocked) reads '
+                  'and writes nothing of the repository any more: it is unlocked again')
+            print('cMeta info: another machine that opened this repository before keeps the key of before, and stays locked '
+                  'when the new files reach it. Its owner runs this there - the line is given by you, never read from the '
+                  'repository: cx protection take_key %s --pin=%s' % (arg1, out['fingerprint']))
+        return out
+
+    def rekey_all_(self, ctx, arg1 = None, instead = None, yes = False, unattended = False, identity = None, passphrase_file = None,
+                   passphrase_env = None, repeat = None):
+        """ONE key leaves every protected repository of this cMeta home: each repository that is sealed for it is named, asked
+        about, and gets a NEW repository key for its readers without that key - with --instead: with another key in its
+        place. One after the other, each as `cx protection rekey <repository> --remove=<key>` does it.
+
+        For a person who leaves: cx protection rekey_all <their key>. For a team that lost a member - the member may have
+        kept the team's key itself, so taking their copy away is not enough: make the team a new key first (cx
+        protection.key team <new key> --holders=<who stays> ...), then cx protection rekey_all <the team's key of
+        before> --instead=<the new one>.
+
+        Which repositories: those that this home names, by the readers that their key files were sealed for - where this
+        command opens them without a question (--unattended, a passphrase from a file or a variable) as it is written
+        inside what is sealed; else as the description of the key file says it, in clear. A repository in which an
+        earlier run was cut is named too, and gone on with. A repository that refuses is said, and the next one is
+        asked about; asked again, the command names what is left.
+
+        --yes answers each question; -q alone asks nothing, and does nothing. A repository that is not plugged into this
+        home is not known to it: what else the key reads, its holders know. From a shell, or by a call without a scope
+        and with no keys handed to it.
+
+        Args:
+            arg1 (str): The key that leaves: a reader, by its alias, its UID or alias,UID.
+            instead (str): The key that takes its place.
+            yes (bool): A new key for every one of them, with no question.
+            unattended (bool): Open each repository key with a key of this machine that needs no passphrase.
+            identity (str): Who I am, to open them (else as protection.key says it).
+            passphrase_file (str): A file whose first line is the passphrase of my key.
+            passphrase_env (str): The environment variable that holds it.
+            repeat (int): How many times a passphrase typed at the console is asked when it does not open (3).
+        """
+        from cmeta import protected as pr
+        control = _control(ctx)
+        con = control.get('con', False)
+        if not arg1:
+            return _err('which key leaves? cx protection rekey_all <key> [--instead=<key>]')
+        if not all(hasattr(pr, word) for word in _CORE):
+            return _err(OLDER_CORE)
+        repos = self.cm.repos
+        why = repos.managing_refused() if hasattr(repos, 'managing_refused') else None
+        if why:
+            return _err(why)
+        if getattr(repos, 'given', None) or pr.keys_handed():
+            return _err('a new repository key is taken from a shell, or by a call without a scope and with no keys handed to it')
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        if instead:
+            _, e = self._readers(instead)               # (before anything is asked or opened: it is a key that can be sealed for)
+            if e:
+                return e
+        pr.home_of(self.cm)
+        pr.refresh()
+        words = {'unattended': unattended, 'identity': identity, 'passphrase_file': passphrase_file, 'passphrase_env': passphrase_env,
+                 'repeat': repeat}
+        silent = bool(unattended or passphrase_file or passphrase_env)
+        todo, not_known = [], []
+        for x in pr.rows():
+            if x.get('strange') or x.get('gone'):
+                not_known.append(x)
+                continue
+            root, sealed, e = x['root'], [], None
+            if silent:
+                e = self._repository_key(root, sealed_for = sealed, **words)[2]
+            if e or not silent:
+                try:
+                    sealed = pr.key_file_readers(root)[1]
+                except (ValueError, OSError):
+                    not_known.append(x)
+                    continue
+            hits = [r['key'] for r in sealed if self._names_key(arg1, r['key'])]
+            if len(hits) > 1:
+                return _err('%s names %d readers of %s (%s): name one by alias,UID' % (arg1, len(hits), x['alias'], ', '.join(hits)))
+            state = pr.rekey_state(root)
+            if hits or state:
+                todo.append((x, hits[0] if hits else '', state))
+        name = lambda x: '%s,%s' % (x['alias'], x['uid'])
+        if con:
+            for x in not_known:
+                print('cMeta warning: %s (%s) stays locked here, or its key file cannot be read: it is not known whether %s reads it'
+                      % (x['alias'], x['root'], _words(arg1)))
+            print('cMeta info: %d protected repository(ies) of this cMeta home %s%s' % (len(todo), 'are sealed for %s' % _words(arg1), ':' if todo else ''))
+            for x, hit, state in todo:
+                print('cMeta info:   %s (%s)%s' % (x['alias'], x['root'],
+                                                   ' - a new key that an earlier command began for it is not finished' if state else ''))
+        if todo and not yes and control.get('quiet'):
+            return dict(_err('nothing is done: -q asks nothing, and a new repository key is taken on a word - --yes takes one for '
+                             'each of these %d repositories' % len(todo)), repositories = [])
+        out, failed = [], 0
+        for x, hit, state in todo:
+            one = {'repository': x['root'], 'name': name(x)}
+            out.append(one)
+            if not yes:
+                r = self.cm.utils.common.ask('A new repository key for %s, sealed for its readers without %s%s [y/N]? '
+                                             % (x['alias'], hit or arg1, ' and with %s' % instead if instead else ''),
+                                             how = '--yes for a new key for every one of them')
+                if r['return'] > 0:
+                    return dict(r, repositories = out[:-1])
+                if r['answer'].strip().lower() not in ('y', 'yes'):
+                    one['rekey'] = 'not wanted'
+                    continue
+            if state:
+                r = self.rekey_(ctx, name(x), **words)   # (what was begun is ended first, for the readers it was begun for)
+                if r['return'] == 0:
+                    sealed = [d['key'] for d in pr.key_file_readers(x['root'])[1]]
+                    hit = next((k for k in sealed if self._names_key(arg1, k)), '')
+            if not state or (r['return'] == 0 and hit):
+                r = self.rekey_(ctx, name(x), remove = hit, add = instead, **words)
+            one['rekey'] = r.get('rekey') or 'refused'
+            if r['return'] > 0:
+                failed += 1
+                one['error'] = r.get('error')
+                if con:
+                    print('cMeta warning: %s: %s' % (x['alias'], r.get('error')))
+        done = [o for o in out if o['rekey'] in ('done', 'cleared')]
+        if con and todo:
+            print('cMeta info: %d of %d have a new repository key now%s' % (len(done), len(todo), '' if len(done) == len(todo) else
+                  ' - the same command again names what is left'))
+        answer = {'return': 0, 'repositories': out, 'done': len(done), 'not_known': [name(x) for x in not_known]}
+        if failed:
+            answer.update(_err('%d of %d repositories got no new key: %s' % (failed, len(todo), '; '.join(
+                '%s - %s' % (o['name'], o['error']) for o in out if o.get('error')))))
+        return answer
+
+    def _rekey_undone(self, root, row, named, con):
+        """`rekey --undo`: a new key that is prepared and not in force taken back, and what a run that was cut left of it
+        - in the folder and in what this machine keeps."""
+        from cmeta import protected as pr
+        if named:
+            return _err('--undo takes a new key back, and is said without --for, --add and --remove')
+        row, e = self._asked(root, '--undo', row = row)
+        if e:
+            return e
+        try:
+            with pr.turn(root):
+                state = pr.rekey_state(root)
+                gone = pr.rekey_undo(root) if state else True
+                left = pr.rekey_swept(root)
+                # (inside the turn: the note of a run that is at work now is not taken away)
+                if (pr.machine_memory(self.cm, root) or {}).get(pr.NEW_KEY + row['uid']):
+                    pr.keep_new_key(self.cm, row['uid'], '')
+        except (pr.Refused, Refused, OSError) as x:
+            return _err('%s' % x)
+        if con and not state:
+            print('cMeta info: no new key is prepared for %s: nothing to take back' % row['alias'])
+        elif con:
+            print('cMeta info: the new key that was prepared for %s is taken back: the key of before is in force, as it '
+                  'was all the time, and every file is as it was%s'
+                  % (row['alias'], '' if gone and not left else ' (what could not be removed of the folder of that work '
+                     'lies at the top of the repository\'s folder under a name that begins with %s. - no part of the '
+                     'repository: remove it)' % pr.REKEY_FOLDER))
+        return {'return': 0, 'repository': root, 'undone': bool(state), 'left_behind': left}
+
+    def _key_of_before(self, root, row, new, words):
+        """The key of before, from the copy of its key file that the work of a new key keeps till its end - None where it
+        does not open for the reader who is here, or is not the key that the plan of the work names (the plan is sealed
+        with the new key: a copy that somebody put there gives no key)."""
+        from cmeta import protected as pr
+        plan = pr.rekey_plan(root, row, new)
+        copy = os.path.join(root, pr.REKEY_FOLDER, pr.REKEY_BEFORE + pr.SUFFIX)
+        if plan is None or not os.path.isfile(copy):
+            return None
+        old, _, e = self._repository_key(root, row = row, pin = False, key_file = copy, **words)
+        return old if not e and old and pr.pin_of(old) == plan.get('from') else None
+
+    def _rekey_less_strict(self, root, row, key, memory, arg1):
+        """The refusal of a new key where the folder is less than what this machine - or the folder's own sealed list -
+        knows of the repository, or None: a sealed-only repository whose word was taken out of _cmr.yaml (whoever
+        writes the folder writes that file) would be sealed again WITHOUT its list - every sealed file that opens
+        taken for its own, an older one that somebody put back too -, and the list would open for nobody after it."""
+        from cmeta import protected as pr
+        pin, at, was_uid = pr.pin_of(key), pr.known_at(memory, root), pr.known_uid(memory, root)
+        if at and (at != pin or (bool(was_uid) and was_uid != row['uid'])):
+            return _err('this machine remembers ANOTHER sealed-only repository in this folder than the one that is there now: no '
+                        'new key is taken. First: cx protection protect %s (it says what it needs)' % arg1)
+        if pr.strict(row):
+            return None
+        listed, why = pr.list_look(row, key) if os.path.lexists(os.path.join(root, pr.LIST_FILE)) else (None, 'gone')
+        if why == 'unread':
+            return _err(pr.LIST_UNREAD % os.path.join(root, pr.LIST_FILE))
+        if at or pr.known_key(memory, pin) or listed is not None:
+            return _err('%s that this repository is sealed-only, and its _cmr.yaml does not say so (the word was taken out?): no new '
+                        'key is taken - it would be sealed again without its sealed list. First: cx protection protect %s (it puts '
+                        'the word back, or says what it needs)'
+                        % ('its sealed list, which opens with its key, says' if listed is not None else 'this machine remembers', arg1))
+        return None
+
+    def take_key_(self, ctx, arg1 = None, pin = None, unattended = False, identity = None, passphrase_file = None,
+                  passphrase_env = None, repeat = None):
+        """THIS MACHINE takes the NEW key of a protected repository that a holder took on ANOTHER machine (cx protection
+        rekey). A machine keeps the fingerprint (the pin) of the key that it met when it first opened a repository; a
+        key file of another key keeps the repository locked here - a new key of its holder, or a key file that
+        somebody who writes the folder put there: the folder alone does not say which. The holder's word does: --pin,
+        the whole fingerprint of the new key, as the machine that took it says it - at the end of cx protection rekey,
+        and in cx protection status <repository> --open there. Both write the line to run here.
+
+        Take the line from that machine, or from its holder - never from this machine, nor from a file that travels
+        with the repository. The whole fingerprint is asked, 64 characters: a key whose fingerprint begins with
+        the same few letters can be made.
+
+        Where the key that lies in the folder has that fingerprint, its pin takes the place of the one of before, and
+        what this machine remembers of the folder as a sealed-only repository names the new key: the repository
+        opens here again, and its next protect asks nothing. Where it has another one nothing is changed - the folder's
+        files did not all arrive yet, or somebody else's key lies there. Nothing in the folder is written.
+
+        From a shell, or by a call without a scope and with no keys handed to it. A server that runs is unlocked
+        again, as after any new key.
+
+        Args:
+            arg1 (str): The repository.
+            pin (str): The whole fingerprint of the new repository key (64 characters, 0-9 and a-f).
+            unattended (bool): Open the repository key with a key of this machine that needs no passphrase.
+            identity (str): Who I am, to open the repository key (else as protection.key says it).
+            passphrase_file (str): A file whose first line is the passphrase of my key.
+            passphrase_env (str): The environment variable that holds it.
+            repeat (int): How many times a passphrase typed at the console is asked when it does not open (3).
+        """
+        from cmeta import protected as pr
+        con = _control(ctx).get('con', False)
+        root, e = self._repository(arg1)
+        if e:
+            return e
+        repos = self.cm.repos
+        why = repos.managing_refused() if hasattr(repos, 'managing_refused') else None
+        if why:
+            return _err(why)
+        if getattr(repos, 'given', None) or pr.keys_handed():
+            return _err('the new key of a repository is taken from a shell, or by a call without a scope and with no keys handed to it')
+        where = ('the machine that took the new key says it: cx protection status %s --open there, or the last lines of its cx '
+                 'protection rekey' % arg1)
+        said = str(pin if pin is not None and pin is not True else '').strip().lower()
+        if not said:
+            return _err('--pin=<the whole fingerprint of the new key> is missing: nothing is changed. %s' % (where[:1].upper() + where[1:]))
+        if not A_PIN.match(said):
+            return _err('--pin is the WHOLE fingerprint of the new key, 64 characters 0-9 and a-f (this one has %d): nothing is '
+                        'changed - a key whose fingerprint begins with the same few letters can be made. %s'
+                        % (len(said), where[:1].upper() + where[1:]))
+        if not os.path.isfile(os.path.join(root, pr.KEY_FILE)):
+            return _err('%s is not protected (no %s): there is no key to take' % (arg1, pr.KEY_FILE))
+        if not pr.sodium_ok():
+            return self._no_libsodium(con)
+        memory = pr.machine_memory(self.cm, root)
+        if memory is None:
+            return _err('what this machine remembers of protected repositories (the config artifact %s of this home) is '
+                        'there and cannot be read: nothing is changed. Mend that artifact ("cx config find %s" says where it '
+                        'is), then again%s' % (pr.PINS, pr.PINS, pr.memory_fault(self.cm, root)))
+
+        # the key that lies in the folder, asked of nothing that this machine keeps: that is the question here
+        key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat, pin = False)
+        if e:
+            return e
+        try:
+            uid, new = row['uid'], pr.pin_of(key)
+            before = str(memory.get(uid) or '')
+            if new != said:
+                return _err('the key that lies in the folder of %s is not the one that --pin names (its fingerprint begins with '
+                            '%s, --pin with %s): nothing is changed. Did every file of the repository arrive from the other '
+                            'machine (a pull, a sync)? If so, somebody else put a key file there: ask its holder'
+                            % (arg1, new[:12], said[:12]))
+
+            # what this machine - or the repository's own sealed list - knows as sealed-only is taken as sealed-only alone
+            at, at_uid = pr.known_at(memory, root), pr.known_uid(memory, root)
+            if at and (at not in (before, new) or at_uid != uid):
+                return _err('this machine remembers ANOTHER sealed-only repository in this folder than the one that is there now: '
+                            'nothing is changed. First: cx protection protect %s (it says what it needs)' % arg1)
+            listed, why = pr.list_look(row, key) if os.path.lexists(os.path.join(root, pr.LIST_FILE)) else (None, 'gone')
+            if why == 'unread':
+                return _err(pr.LIST_UNREAD % os.path.join(root, pr.LIST_FILE))
+            strict = pr.strict(row)
+            kept = [x.get('kept') or {} for x in pr.rows() if x['cmp'] == pr._norm(root) + os.sep]
+            if not strict and (at or listed is not None or any(k.get('sealed_only') for k in kept)):
+                return _err('%s is known as sealed-only, and its _cmr.yaml does not say so (the word was taken out?): nothing is '
+                            'changed. Look at it on the machine that took the new key: cx protection status %s --open' % (arg1, arg1))
+            if strict and listed is None:
+                return _err('the sealed list of %s (%s) is not there or does not open with the new key: nothing is changed. Did every '
+                            'file of the repository arrive from the other machine (a pull, a sync)?' % (arg1, pr.LIST_FILE))
+
+            # (what the machine remembers of the folder first: cut between the two, this command is run again and ends
+            # it - a pin of the new key beside a memory of the one of before would be asked about by every protect)
+            if at and not pr.keep_known(self.cm, memory, root, new, uid) or not pr.take_new_pin(self.cm, uid, key, before):
+                return _err('what this machine keeps of protected repositories (the config artifact %s of this home) could not be '
+                            'written at this moment: the new key is not taken (again in a moment)' % pr.PINS)
+            pr.remember_opened(self.cm, row, key)
+        finally:
+            key = None
+        took = before != new
+        if con:
+            print('cMeta info: %s' % (
+                'this machine keeps the new key of %s from now on%s: the repository opens here again. A server that runs here is '
+                'unlocked again' % (row['alias'], '' if before else ' (it kept none before)')
+                if took else 'this machine keeps that key of %s already: nothing is changed' % row['alias']))
+        return {'return': 0, 'repository': root, 'taken': took, 'pin': new}
 
     def unprotect_(self, ctx, arg1 = None, unattended = False, identity = None, passphrase_file = None, passphrase_env = None,
                    repeat = None):
@@ -2752,6 +3568,8 @@ class Category(InitCategory):
         root, e = self._repository(arg1)
         if e:
             return e
+        if pr.rekey_said(root):
+            return _err(pr.rekey_said(root))            # (a new repository key is being taken: nothing is written back meanwhile)
         key, row, e = self._repository_key(root, unattended, identity, passphrase_file, passphrase_env, repeat)
         if e:
             return e

@@ -36,10 +36,16 @@ artifact's _desc only), "Connected from" (the other's only) - and each list's fi
 searched as one types (the most recent artifacts first), a pick becomes a chip, ";" or Enter takes the next; Add
 writes them - "with" on both sides (cserver.browse's link with both), "to" on this one.
 
+As at a day (?as_at=YYYY-MM-DD in the address; the knowledge browser's date control hands it on): the page says the
+day, lists the artifact's dated records - the entries of ck/<YYYYMMDD>.../ up to that day, how many came later, and
+where the files are shown the copy of each file in force then, a link to it - and marks in its lists what was not
+yet known that day; every link of the page to the browser or to another artifact's page keeps the day. Without a
+day the dated records are listed whole; an artifact that keeps none shows nothing new.
+
 The view is extended, never rewritten - `cref_view` in the category's _cmeta.yaml, or in an artifact's _desc:
     text:   a file, or a list of candidates (the first that exists wins); {ck.<key>} placeholders read the _desc
     title:  a dotted key of the _desc (default: the _cmeta name, else the alias)
-    hide:   sections left out: connections, incoming, commands, cmeta, desc, files, facts
+    hide:   sections left out: connections, incoming, commands, cmeta, desc, files, facts, dated
     page:   a page category (cserver.<name>) that renders this artifact instead of the text: its web_ is called with
             query.cref = the cRef and query.uid - a demo, a dashboard, a view of the artifact's data
 A host may pass misc.persona: a persona other than engineering / dev / all sees no technical sections at all;
@@ -84,7 +90,9 @@ TOKEN_RE = re.compile(r'\x00(\d+)\x00')
 KEPT = '\x01%d\x01'
 KEPT_RE = re.compile(r'\x01(\d+)\x01')
 TECH_PERSONAS = ('', 'all', 'engineering', 'dev', 'developer', 'internal')
-SECTIONS = ('connections', 'incoming', 'commands', 'cmeta', 'desc', 'files', 'facts')
+SECTIONS = ('connections', 'incoming', 'commands', 'cmeta', 'desc', 'files', 'facts', 'dated')
+DATED_DIR = 'ck'       # the folder of an artifact's dated records
+DATED_NAMES = 12       # the entries of the dated records named in the side column (the newest)
 PAGE_RE = re.compile(r'^cserver\.[A-Za-z0-9_.-]+$')
 
 # The texts shown after the one the page shows first, when the artifact has them (the names a file may have on a
@@ -289,6 +297,38 @@ class Category(InitCategory):
             return {'error': r.get('error', 'cserver.browse failed')}
         return r.get('json') or {}
 
+    def _with_day(self, url):
+        """An address of this page or of the browser with the day this request reads as at, when it reads one."""
+        day = getattr(self, '_as_at', '')
+        return (url + ('&' if '?' in url else '?') + 'as_at=' + day) if day else url
+
+    def _dated_html(self, d, short, files_on):
+        """The dated records of the artifact, as cserver.browse answers them (`dated`): how many entries there are -
+        as at a day those up to it, and how many came later -, the copy of each file in force (a link to it on this
+        page, where the files are shown) and the entries by name, the newest first."""
+        day = str(d.get('as_at') or '')
+        if day:
+            head = '%d of %d %s there that day%s' % (d['shown'], d['total'], 'entry was' if d['total'] == 1 else 'entries were',
+                                                  (' - %d came later' % d['later']) if d.get('later') else '')
+        else:
+            head = '%d %s, %s' % (d['total'], 'entry' if d['total'] == 1 else 'entries',
+                                  d['first'] if d['first'] == d['last'] else '%s to %s' % (d['first'], d['last']))
+        out = ['<div class="cxr-dated" id="cxr-dated"><h2>Dated records%s</h2><p class="cxr-muted">%s</p>'
+               % ((' <span class="cxr-n">as at %s</span>' % _esc(day)) if day else '', _esc(head))]
+        force = d.get('in_force') or []
+        if force and files_on:
+            base = self._cref_url + short
+            out.append('<ul class="cxr-dforce">%s</ul>' % ''.join(
+                '<li><a href="%s" title="The copy in force %s">%s</a> <span class="cxr-n">from %s</span></li>'
+                % (_esc(self._with_day('%s/%s/%s/%s' % (base, DATED_DIR, _q(entry), _q(name, '/')))),
+                   ('on ' + _esc(day)) if day else 'today', _esc(name), _esc(entry)) for name, entry in force))
+        names = [e['name'] + ((' (%d)' % e['n_files']) if e.get('n_files') else '') for e in reversed(d.get('entries') or [])]
+        if names:
+            out.append('<p class="cxr-dentries">%s%s</p>' % (' &middot; '.join(_esc(n) for n in names[:DATED_NAMES]),
+                                                             (' &middot; ... %d older' % (len(names) - DATED_NAMES)) if len(names) > DATED_NAMES else ''))
+        out.append('</div>')
+        return ''.join(out)
+
     def _path(self, cat, uid, alias):
         """The folder of the artifact, from the index."""
         for ref in (uid, alias):
@@ -396,10 +436,12 @@ class Category(InitCategory):
                     name = '<span class="cxr-missing" title="not shown by this server (gone, or in a repository it hides)">%s</span>' \
                            % _esc(c.get('alias') or c.get('cref') or c.get('ref'))
                 else:
-                    name = '<a href="%s">%s</a>' % (_esc(self._cref_url + '%s::%s,%s' % (c['cat'], c.get('alias') or '', c['uid'])),
+                    name = '<a href="%s">%s</a>' % (_esc(self._with_day(self._cref_url + '%s::%s,%s' % (c['cat'], c.get('alias') or '', c['uid']))),
                                                     _esc(c.get('alias') or c['uid']))
                 extra = (' <span class="cxr-n">uses it</span>' if c.get('uses') else '') + \
                         (' <span class="cxr-n">its AI reads this one</span>' if c.get('ai') else '') + \
+                        (' <span class="cxr-n" title="The list says what is declared today: on the day this page reads as at, this artifact was not yet known">not yet known then</span>'
+                         if c.get('later') else '') + \
                         (' <span class="cxr-n" title="declared in the _cmeta (the layout before the _desc): edit the _cmeta to change it">in its _cmeta</span>'
                          if c.get('meta') else '')
                 btns = ('<button type="button" class="cxr-ic" data-copy="%s" title="Copy its cRef: %s" aria-label="Copy its cRef">%s</button>'
@@ -407,7 +449,7 @@ class Category(InitCategory):
                 if key and ref and not c.get('meta'):
                     btns += ('<button type="button" class="cxr-ic cxr-lx" data-key="%s" data-ref="%s" title="Remove it from this list" '
                              'aria-label="Remove %s">&times;</button>' % (key, _esc(ref), _esc(c.get('alias') or ref)))
-                rows.append('<li><span class="cxr-lname">%s%s</span>%s</li>' % (name, extra, btns))
+                rows.append('<li%s><span class="cxr-lname">%s%s</span>%s</li>' % (' class="cxr-later"' if c.get('later') else '', name, extra, btns))
             out.append('<div class="cxr-lcat"><a href="%s" title="Every artifact of this category">%s</a> <span class="cxr-n">%d</span></div>'
                        '<ul class="cxr-litems">%s</ul>' % (browse_link(view='browse', cats=g), _esc(g), len(groups[g]), ''.join(rows)))
         return ''.join(out)
@@ -564,7 +606,15 @@ class Category(InitCategory):
             uid, rel, notice = str(query.get('uid') or '').strip().lower(), str(query.get('file') or ''), ''
             if not uid:
                 notice = 'no artifact named: /cref/<category>::<alias>,<UID>'
-        a = self._browse(urls, misc, native_action='artifact', uid=uid, texts='0') if uid else {}
+        # as at a day (as_at of the address): the dated records and the lists as known then; a day that is no date
+        # is said, and the page reads as today
+        as_at, day_note = str(query.get('as_at') or '').strip(), ''
+        a = self._browse(urls, misc, native_action='artifact', uid=uid, texts='0', **({'as_at': as_at} if as_at else {})) if uid else {}
+        if as_at and str(a.get('error') or '').startswith('as at:'):
+            day_note = str(a['error'])
+            a = self._browse(urls, misc, native_action='artifact', uid=uid, texts='0')
+        as_at = str(a.get('as_at') or '')
+        self._as_at = as_at
         if not uid or 'error' in a:
             return self._page(dark, 'Not found', '<p class="cxr-notice">%s</p>' % _esc(notice or a.get('error', '')),
                               head_only=True)
@@ -603,6 +653,8 @@ class Category(InitCategory):
         # the graph of this artifact (repos=*) follows every connection the page lists - into a repository the server
         # unticks by default as well (browse_untick_repos: an archive; 2026-11-09, such a connection was not drawn)
         def browse_link(**keys):
+            if as_at:
+                keys.setdefault('as_at', as_at)
             return _esc(browse_url + ('&' if '?' in browse_url else '?') + '&'.join('%s=%s' % (k, _q(v, ':,')) for k, v in keys.items() if v))
 
         def copy_button(text, what):
@@ -614,7 +666,7 @@ class Category(InitCategory):
                  '<span class="cxr-crumb"><a href="%s" title="Every artifact of this category">%s</a> &middot; '
                  '<a data-cxr-repo="1" href="%s" title="Every artifact of this repository">%s</a></span><span class="cxr-actions">'
                  '<a href="%s" title="This artifact in the knowledge browser">Browser</a> &middot; '
-                 '<a href="%s" title="This artifact and its connections, drawn">Graph</a>%s'
+                 '<a href="%s" title="This artifact with what connects to it, drawn in the full window">Focus graph</a>%s'
                  ' <button type="button" class="cxr-copy" id="cxr-new" hidden title="A new artifact of this category, in this repository, with these tags">+ Similar</button>'
                  ' <button type="button" class="cxr-copy" id="cxr-move" hidden title="Move it to another repository: same name, same UID, same files">Move to ...</button>'
                  ' <button type="button" class="cxr-copy" id="cxr-rename" hidden title="A new name: its folder renamed where it is - same UID, same files, same repository">Rename ...</button>'
@@ -622,7 +674,7 @@ class Category(InitCategory):
                  ' <button type="button" class="cxr-copy" id="cxr-theme" title="Dark / light (kept in this browser)">&#9680;</button></span></div>'
                  % (browse_link(view='browse', cats=cat), _esc(cat),
                     browse_link(view='browse', repos=row.get('repo') or ''), _esc(row.get('repo') or '(registry)'),
-                    browse_link(cref=node), browse_link(view='graph', repos='*', focus=node),
+                    browse_link(cref=node), browse_link(view='graph', full='1', repos='*', focus=node),
                     (' &middot; <a href="%s" title="The knowledge-graph page, focused on this artifact">Knowledge graph</a>'
                      % _esc(graph_url + ('&' if '?' in graph_url else '?') + 'focus=' + _q(alias))) if graph_url else ''))
         # the name and the cRef, each with a button that copies it (2026-11-09) - the cRef also as a text holds it
@@ -639,6 +691,14 @@ class Category(InitCategory):
                         for t in row.get('tags') or []),
                 ' <button type="button" class="cxr-copy sm" id="cxr-tags-edit" title="Add, remove or reorder the tags">%s</button>'
                 % ('edit tags' if row.get('tags') else '+ tags') if can_edit else ''))
+        if day_note:
+            H.append('<p class="cxr-notice">%s</p>' % _esc(day_note))
+        if as_at:
+            known = str(a.get('known_from') or '')
+            H.append('<p class="cxr-asat" id="cxr-asat">As at <b>%s</b>%s &middot; <a href="%s" title="This page as everything is known today">today</a></p>' % (
+                _esc(as_at), (': this artifact was not yet known that day (it is known from %s)' % _esc(known)) if known > as_at
+                else ': its dated records up to that day - its text and its lists are those of today, with a mark on what was not yet known then',
+                _esc(self._cref_url + short + (('/' + '/'.join(_q(x) for x in rel.split('/'))) if rel else ''))))
         H.append('<hr class="cxr-hr">')
 
         def text_block(rel_, html_, note_):
@@ -654,6 +714,8 @@ class Category(InitCategory):
 
         # two columns: the texts on the left (then, folded, the technical details), the facts on the right (stacked
         # on a narrow screen)
+        if a.get('waiting'):
+            H.append('<div id="cxr-waiting" class="cxr-waiting" hidden></div>')
         H.append('<div class="cxr-cols"><div class="cxr-mainc"><div class="cxr-texts">')
         if page_html:
             H.append('<article class="cxr-text">%s</article>' % page_html)
@@ -771,16 +833,23 @@ class Category(InitCategory):
                 rows_html.append(('Path', '<code class="cxr-path">%s</code>' % _esc(a['path'])))
             H.append('<table class="cxr-facts">%s</table>' % ''.join('<tr><td>%s</td><td>%s</td></tr>' % (k, v) for k, v in rows_html))
             H.append('<div id="cxr-open" class="cxr-open" hidden></div>')
-            H.append('<div class="cxr-graph"><a class="cxr-btn cxr-primary" id="cxr-focus" href="%s">Focus the graph here</a>'
+            H.append('<div class="cxr-graph"><a class="cxr-btn cxr-primary" id="cxr-focus" href="%s" title="This artifact with what connects to it, drawn in the full window">Focus graph</a>'
                      '<label>depth <select id="cxr-depth">%s</select></label></div>'
-                     % (browse_link(view='graph', repos='*', focus=node), ''.join('<option value="%d"%s>%s</option>' % (d, ' selected' if d == 2 else '', 'all' if d == 12 else d) for d in (1, 2, 3, 4, 5, 6, 12))))
+                     % (browse_link(view='graph', full='1', repos='*', focus=node), ''.join('<option value="%d"%s>%s</option>' % (d, ' selected' if d == 2 else '', 'all' if d == 12 else d) for d in (1, 2, 3, 4, 5, 6, 12))))
+            if a.get('slides'):                        # views of the browser it holds as slides (its _desc)
+                H.append('<div class="cxr-graph2"><a id="cxr-slides" href="%s" title="Its views of the knowledge browser, one after the other in the full window">'
+                         'Present its %d slide%s</a></div>' % (browse_link(slides=node), a['slides'], '' if a['slides'] == 1 else 's'))
             if graph_url:
                 H.append('<div class="cxr-graph2"><a href="%s">Knowledge graph &#8599;</a></div>'
                          % _esc(graph_url + ('&' if '?' in graph_url else '?') + 'focus=' + _q(alias)))
+        # its dated records: as at the day of the address the entries up to it, else all of them
+        if 'dated' not in hide and a.get('dated'):
+            H.append(self._dated_html(a['dated'], short, bool(a.get('files')) and 'files' not in hide))
         H.append('</aside></div>')      # end of the columns
 
         config = {'browse_url': browse_url, 'cref_url': self._cref_url, 'uid': uid, 'cref': short,
-                  'open': bool(misc.get('client_local')) and tech, 'focus_url': browse_url + ('&' if '?' in browse_url else '?') + 'view=graph&repos=*&focus=' + _q(node, ':'),
+                  'open': bool(misc.get('client_local')) and tech,
+                  'focus_url': self._with_day(browse_url + ('&' if '?' in browse_url else '?') + 'view=graph&full=1&repos=*&focus=' + _q(node, ':')),
                   'files': bool(a.get('files')) and tech and 'files' not in hide, 'file': rel if rel and not shown else '',
                   # the file the address names (a file the search found, 2026-11-12): the Files open on it, its
                   # folders unfolded, the file highlighted - whether its text is shown above or opened below
@@ -793,6 +862,8 @@ class Category(InitCategory):
                   # the new address is made of
                   'rename': bool(a.get('edit')) and tech, 'delete': bool(a.get('edit')) and tech,
                   'cat': cat, 'alias': alias, 'repo': row.get('repo') or '',
+                  # the values of it that wait for a person's word (two people, one variable)
+                  'waiting': a.get('waiting') or [],
                   'new': {'cat': cat, 'repo': row.get('repo') or '', 'tags': list(row.get('tags') or [])}}
         return self._page(dark, title, '\n'.join(H), config=config, extra_head=page_head)
 
@@ -817,7 +888,7 @@ class Category(InitCategory):
         hosted = bool(getattr(self, '_hosted', False))
         html_body = '<div id="cxr" class="cxr%s"%s>%s%s</div>%s%s' % (
             ' cxr-dark' if dark else '', ' data-hosted="1"' if hosted else '', THEME_JS, body,
-            '<script>var CXR_CONFIG = %s;</script><script>%s</script><script>%s</script><script>%s</script>' % (_js(dict(config or {}, hosted=hosted)), HL_JS, PICKER_JS, MOVE_JS), JS)
+            '<script>var CXR_CONFIG = %s;</script><script>%s</script><script>%s</script><script>%s</script><script>%s</script>' % (_js(dict(config or {}, hosted=hosted)), HL_JS, PICKER_JS, MOVE_JS, WORDS_JS), JS)
         return {'return': 0, 'html_meta': {'html': html_body, 'page_title': title,
                                             'page_extra_style': '<meta name="viewport" content="width=device-width, initial-scale=1">\n<style>%s</style>\n%s' % (css, extra_head or '')}}
 
@@ -846,6 +917,13 @@ try:
 except OSError:
     MOVE_JS = ''
 
+# The values that wait for a person's word (right / wrong), shared with cserver.browse the same way: its files/js/words.js
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'cserver.browse', 'files', 'js', 'words.js'), encoding='utf-8') as _f:
+        WORDS_JS = _f.read()
+except OSError:
+    WORDS_JS = ''
+
 CSS = """
 .cxr{--fg:#14161a;--muted:#6b7280;--accent:#2a78d6;--line:#e5e7eb;--soft:#f6f7f9;color:var(--fg);max-width:1180px;margin:0 auto;padding:12px 16px 48px;font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 .cxr.cxr-dark{--fg:#e8eaee;--muted:#9aa3b2;--accent:#3987e5;--line:#2a2f3a;--soft:#171a21}
@@ -867,6 +945,10 @@ CSS = """
 .cxr-primary{background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;font-weight:600}
 .cxr-graph{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:13px;color:var(--muted)}.cxr-graph select{font:inherit;font-size:12.5px}
 .cxr-graph2{margin-top:8px;font-size:13px}
+.cxr-asat{font-size:13.5px;color:var(--accent);margin:6px 0 0}
+.cxr-dated{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}.cxr-dated h2{font-size:14px;margin:0 0 2px}
+.cxr-dforce{margin:4px 0 6px;padding-left:18px}.cxr-dentries{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin:2px 0 0}
+.cxr-later>.cxr-lname>a{opacity:.55}
 .cxr-text h1{font-size:24px}.cxr-text h2{font-size:20px;margin-top:22px}.cxr-text h3{font-size:16.5px}
 .cxr-text pre,.cxr-pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow:auto;font-size:12.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
 .cxr-text code,.cxr-cmd code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
@@ -1109,6 +1191,10 @@ JS = """<script>
     var bt=h('button','cxr-btn',w[1]);bt.type='button';bt.title=w[2]+(C.focus?' - at '+C.focus:'');bt.addEventListener('click',function(){msg.className='msg';msg.textContent='opening...';
       api('open',{uid:C.uid,what:w[0],rel:C.focus||''}).then(function(){msg.textContent=w[1]+' opened on this machine';}).catch(function(e){msg.className='msg bad';msg.textContent=e.message;});});
     ob.appendChild(bt);});ob.appendChild(msg);}
+  // the values that wait for a person's word: at the top of the page, with the two buttons
+  var wtb=document.getElementById('cxr-waiting');
+  if(wtb&&C.waiting&&C.waiting.length&&window.cmetaWords){wtb.hidden=false;
+    wtb.appendChild(cmetaWords({api:api,rows:C.waiting.map(function(r){return {uid:r.uid,record:r.record,may:r.may,used:r.used,others:r.others};})}));}
   // "Move to" (2026-11-11): the dialog of cserver.browse's move.js; after the move (and its Undo) the repository the
   // page names, at the top and in the facts, is the new one - no reload, so that the Undo stays at hand
   var mvb=document.getElementById('cxr-move');

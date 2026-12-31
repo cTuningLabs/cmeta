@@ -236,6 +236,8 @@ def test_nothing_in_the_engine_unpickles_a_file_of_an_artifact():
     """The engine's own index (<home>/index/*.pkl) is the home's and is written by the engine alone: the reader of
     cmeta/utils/files.py loads it, and `load_files` never hands that reader a file of an artifact that is no data.
     The one other place is a person's own converter (`cx utils pickle2json <file>`: the file is the one they name).
+    And cmeta/protected.py makes its own copies of parsed records that way: bytes that this process made of data that it had
+    parsed itself (_as_bytes), in its memory alone - never bytes of a file.
     No page, category or app of the engine loads a pickle, and no YAML is read with a loader that builds objects."""
     import cmeta
 
@@ -254,7 +256,11 @@ def test_nothing_in_the_engine_unpickles_a_file_of_an_artifact():
                 if word in text:
                     found.append((os.path.relpath(path, root).replace(os.sep, '/'), word))
 
-    assert sorted(set(found)) == [('internal-repo/category/utils/api/v1.py', 'pickle.load('), ('utils/files.py', 'pickle.load(')], found
+    assert sorted(set(found)) == [('internal-repo/category/utils/api/v1.py', 'pickle.load('), ('protected.py', 'pickle.loads('),
+                                  ('utils/files.py', 'pickle.load(')], found
+    with open(os.path.join(root, 'protected.py'), encoding='utf-8') as f:
+        text = f.read()
+    assert text.count('pickle.loads(') == 1 and 'def _from_bytes(blob):' in text and 'pickle.load(' not in text, 'one place, for bytes of _as_bytes alone'
 
 
 ##########################################################################################

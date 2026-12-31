@@ -1,0 +1,54 @@
+#
+# cMeta tests of protected repositories
+#
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+# Authors: Grigori Fursin
+#
+# The tests of protected repositories (tests/core_tests/test_protected_*.py), which the workflow test-core.yml leaves
+# out: on Linux and Windows, with PyNaCl (the extra `secure`, libsodium inside), so that the same tests run on
+# every system. They take hours: run it on request, before a release.
+#
+
+name: Test cMeta protected repositories
+
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+    working-directory: .
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.14"]
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .[all,secure]
+          python -m pip install pytest
+
+      - name: The sealing library
+        run: |
+          cx --reindex
+          cx protection check
+
+      - name: Run the tests of protected repositories
+        run: |
+          python -m pytest -q -p no:cacheprovider -rs tests/core_tests/test_protected_*.py

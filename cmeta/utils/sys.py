@@ -117,6 +117,7 @@ def _package_helpers(
 def _helper_times(
     package_name: str,  # The package of a loaded module.
     module_path: str,  # The module itself, left out.
+    reader = None,  # What read its code (load_module), if anything did.
 ):
     """
         The helper modules of a module just loaded, each with the time its file was changed.
@@ -124,15 +125,16 @@ def _helper_times(
         Args:
             package_name (str): The package of a loaded module.
             module_path (str): The module itself, left out.
+            reader: What read its code (load_module): each file then comes with what its reader says of it.
         Returns:
             dict: file -> modification time.
     """
     import os
 
     times = {}
-    for path in _package_helpers(package_name, module_path):
+    for path in _package_helpers(package_name, module_path) if reader is None else _read_code_files(package_name, module_path):
         try:
-            times[path] = os.path.getmtime(path)
+            times[path] = os.path.getmtime(path) if reader is None else reader.mark(path)
         except OSError:
             pass
 
@@ -143,6 +145,7 @@ def _helpers_changed(
     cached: dict,  # The cache entry of a loaded module (its "helpers": file -> time).
     package_name: str,  # Its package.
     module_path: str,  # The module itself.
+    reader = None,  # What reads its code (load_module), if anything does.
 ):
     """
         True when a helper module of a loaded module changed on disk since it was seen, or is gone. A helper
@@ -153,6 +156,7 @@ def _helpers_changed(
             cached (dict): The cache entry of a loaded module.
             package_name (str): Its package.
             module_path (str): The module itself.
+            reader: What reads its code (load_module): what it says of a file is weighed with the file's time.
         Returns:
             bool: True when the module must be loaded again.
     """
@@ -166,9 +170,9 @@ def _helpers_changed(
     cached['helpers_checked'] = now
 
     seen = cached.setdefault('helpers', {})
-    for path in _package_helpers(package_name, module_path):
+    for path in _package_helpers(package_name, module_path) if reader is None else _read_code_files(package_name, module_path):
         try:
-            mtime = os.path.getmtime(path)
+            mtime = os.path.getmtime(path) if reader is None else reader.mark(path)
         except OSError:
             return True
 
@@ -205,6 +209,194 @@ def _forget_helpers(
             delattr(package, short)
 
 ###################################################################################################
+# Code that is read through a READER (the code of a protected repository whose sealed list vouches for it: cmeta/
+# protected.py, VouchedCode): the packages whose modules are made from the bytes that their reader hands - never
+# from a file as it lies in its folder, and never from a compiled copy beside it (__pycache__ is neither read nor
+# written for them). package name -> {'dir': its folder, 'reader': what reads a file of it}. What a reader is asked:
+# isfile(path), names(folder), read(path) -> bytes (it raises where the file is no code that counts), mark(path) (what
+# changes when the file, or what the reader says of it, changes) and open_for_this_call() (None, or why it is closed).
+_READ_CODE = {}
+_read_code_finder = None
+
+def _read_code_modules(
+    package_name: str,  # The package of code that is read through a reader.
+):
+    """
+        The loaded modules that code read through a reader is made of: the modules of its own package, whatever
+        their depth, and those of the category's package that lie outside every folder of code (`from .. import
+        <module>`), which all the code of the category shares.
+
+        Args:
+            package_name (str): The package (`<category>.<folder of the code>`).
+        Returns:
+            list: Their names.
+    """
+    import sys
+
+    category, _, own = package_name.partition('.')
+    names = []
+    for name in list(sys.modules):
+        if name.startswith(category + '.'):
+            part, _, below = name[len(category) + 1:].partition('.')
+            if (part == own and below) or (part != own and category + '.' + part not in _READ_CODE_OF_API):
+                names.append(name)
+
+    return names
+
+# The packages that load_module made for a folder of code (`api`, a dated entry's) read through a reader
+_READ_CODE_OF_API = set()
+
+def _read_code_files(
+    package_name: str,  # The package of code that is read through a reader.
+    module_path: str,  # Its module that load_module loaded, left out.
+):
+    """
+        The files of the modules that code read through a reader is made of (_read_code_modules).
+
+        Args:
+            package_name (str): The package.
+            module_path (str): The module that load_module loaded, left out.
+        Returns:
+            list: The files.
+    """
+    import sys
+
+    files = []
+    for name in _read_code_modules(package_name):
+        path = getattr(sys.modules.get(name), '__file__', None)
+        if path and path != module_path:
+            files.append(path)
+
+    return files
+
+def _forget_read_code(
+    package_name: str,  # The package of code that is read through a reader.
+    module_name: str,  # Its module that load_module loads, kept.
+):
+    """
+        Before code that is read through a reader is loaded again: the modules that it is made of
+        (_read_code_modules) leave sys.modules and the packages that hold them, and are read again.
+
+        Args:
+            package_name (str): The package.
+            module_name (str): The module that load_module loads, kept.
+    """
+    import sys
+
+    for name in _read_code_modules(package_name):
+        if name != module_name:
+            sys.modules.pop(name, None)
+
+            parent, _, short = name.rpartition('.')
+            if short in vars(sys.modules.get(parent, object)):
+                delattr(sys.modules[parent], short)
+
+def _read_code(
+    package_name: str,  # The package.
+    folder: str,  # Its folder.
+    reader,  # What reads a file of it.
+):
+    """
+        A package whose modules are read through `reader` from now on: its own search path is emptied (nothing
+        of it is found by the ordinary import), and one finder of the process serves the names below it.
+
+        Args:
+            package_name (str): The package.
+            folder (str): Its folder.
+            reader: What reads a file of it.
+    """
+    import sys, importlib.abc, importlib.machinery, linecache
+
+    global _read_code_finder
+
+    if _read_code_finder is None:
+        class Loader(importlib.abc.Loader):
+            def __init__(self, file, reader, data = None):
+                self.file, self.reader, self.data = file, reader, data
+
+            def create_module(self, spec):
+                return None
+
+            def exec_module(self, module):
+                if self.file is None:
+                    return                              # (a folder without code of its own: a package for what is in it)
+                data, self.data = (self.reader.read(self.file) if self.data is None else self.data), None
+                module.__file__ = self.file
+                # (the lines that were kept of this file for errors and for --help are of the code of before)
+                linecache.cache.pop(self.file, None)
+                exec(compile(data, self.file, 'exec', dont_inherit = True), module.__dict__)
+
+            def get_source(self, fullname):
+                # (the lines of a failure are shown from what the reader hands, where the file itself is not there)
+                try:
+                    return None if self.file is None else self.reader.read(self.file).decode('utf-8', 'replace')
+                except Exception:
+                    return None
+
+        class Finder(importlib.abc.MetaPathFinder):
+            loader = Loader
+
+            def find_spec(self, fullname, path = None, target = None):
+                parent, _, name = fullname.rpartition('.')
+                held = _READ_CODE.get(parent)
+                if held is None or not name:
+                    return None
+
+                reader = held['reader']
+                why = reader.open_for_this_call()
+                if why is not None:
+                    raise ImportError(f'"{fullname}" is not imported: {why}', name = fullname)
+
+                # In the order of the ordinary import: a package, a module, a folder of modules
+                file, folder = os.path.join(held['dir'], name + '.py'), os.path.join(held['dir'], name)
+                init = os.path.join(folder, '__init__.py')
+                if not reader.isfile(init):
+                    init = None
+                    if reader.isfile(file):
+                        return importlib.machinery.ModuleSpec(fullname, Loader(file, reader), origin = file)
+                    if not reader.names(folder):
+                        return None                     # (not there for its reader: the ordinary import finds nothing either - the search path is empty)
+
+                _READ_CODE[fullname] = {'dir': folder, 'reader': reader}
+                spec = importlib.machinery.ModuleSpec(fullname, Loader(init, reader), origin = init or folder, is_package = True)
+                spec.submodule_search_locations = []
+                return spec
+
+        _read_code_finder = Finder()
+        sys.meta_path.insert(0, _read_code_finder)
+
+    _READ_CODE[package_name] = {'dir': folder, 'reader': reader}
+
+    package = sys.modules.get(package_name)
+    if package is not None:
+        package.__path__ = []
+
+###################################################################################################
+# The code files that the engine loaded from a DATED entry of a category (`<category>/ck/<entry>/api/v<N>.py`): what
+# each belongs to. Written by load_module alone, for the file that the engine itself chose; asked by the class that
+# such a module makes (cmeta/category.py), which keeps the category's own folder as its place.
+_DATED_CODE = {}
+
+def dated_code(
+    module_file_path: str,  # The file of a loaded module.
+):
+    """
+        What a code file belongs to when the engine loaded it from a dated entry of a category.
+
+        Args:
+            module_file_path (str): The file of a loaded module.
+        Returns:
+            dict | None: {'category_dir': the category's folder, 'entry': the name of the dated entry,
+                          'folder': the entry's folder} - None for any other file.
+    """
+    import os
+
+    try:
+        return _DATED_CODE.get(os.path.normcase(os.path.abspath(module_file_path)))
+    except (TypeError, ValueError):
+        return None
+
+###################################################################################################
 def load_module(
     module_path: str,  # Absolute path to the Python module file.
     module_cache: dict,  # Dictionary to store cached module information.
@@ -213,6 +405,8 @@ def load_module(
     cmeta = None,  # CMeta instance to pass to Category initialization.
     suffix: str = None,  # Optional suffix for module name sanitization.
     self_meta: dict = None,  # Optional metadata dictionary to attach to the initialized object.
+    dated: dict = None,  # The code of a dated entry: {'category_dir': the category's folder, 'entry': its name}.
+    reader = None,  # What reads this code where its bytes must be the ones that a holder vouched for (see _READ_CODE).
 ):
     """
         Dynamically load a Python module from file path with caching support.
@@ -230,6 +424,13 @@ def load_module(
 
             init_class (str): Class name to instantiate from the loaded module, if provided.
             self_meta (dict): Optional metadata dictionary to attach to the initialized object.
+            dated (dict | None): The module is the code of a category's DATED entry
+                  (`<category>/ck/<entry>/api/v<N>.py`): it is loaded as a package of its own under the
+                  category's package (`<category>_<uid>.api_at_<entry>`), beside the code of every other entry
+                  and of the folder `api`, so that one process runs the code of several dates.
+            reader: What reads the module and its helper modules (cmeta/protected.py, VouchedCode): they are made
+                  from the bytes that it hands, a file for which it raises is not run, and no compiled copy is read
+                  or written. Without one, the files are imported as always.
         Returns:
             dict: Dictionary with 'return': 0 and 'cache' containing module info,
                   or 'return' > 0 and 'error' on failure.
@@ -268,10 +469,19 @@ def load_module(
 
         return cleaned
 
-    if not os.path.isfile(module_path):
+    if not (reader.isfile(module_path) if reader is not None else os.path.isfile(module_path)):
         return _error(f'Module file not found: {module_path}', 16, None, fail_on_error)
 
     module_path = os.path.abspath(module_path)
+
+    # A clear file of an artifact in a sealed-only repository counts for nobody (cmeta/protected.py), so it is not run
+    # either: whoever may write the folder could put code there that then ran with the rights of a holder of the key.
+    # Asked before the cache of modules: the repository may have become one since the module was loaded
+    from .. import protected as _pr
+    if not _pr.may_run(module_path):
+        return _error(f'Module file not found: {module_path} - a clear file lies there, which its sealed-only repository '
+                      f'does not count', 16, None, fail_on_error)
+
     module_dir = os.path.dirname(module_path)
     module_name = os.path.splitext(os.path.basename(module_path))[0]
 
@@ -281,6 +491,16 @@ def load_module(
 
     cat_name = sanitize(raw_cat, suffix)
     pkg_name = sanitize(raw_pkg)
+
+    if dated:
+        # The code of a dated entry: the category's own package stays the one of its folder (what other code
+        # imports from it by that name is found as before), and the entry's code is a package of its own inside
+        # it - named by the entry, with a short hash of the name (two names that differ in a sign alone make two
+        # packages). Its relative imports read the helper modules of the entry's own folder.
+        category_dir = os.path.abspath(dated['category_dir'])
+        entry = str(dated['entry'])
+        cat_name = sanitize(os.path.basename(category_dir), suffix)
+        pkg_name = 'api_at_' + re.sub(r'[^0-9a-zA-Z_]', '_', entry) + '_' + hashlib.sha1(entry.encode('utf-8')).hexdigest()[:8]
 
     full_package_name = f"{cat_name}.{pkg_name}"
     full_module_name = f"{full_package_name}.{module_name}"
@@ -296,11 +516,23 @@ def load_module(
         full_package_name = __name__.rsplit('.', 2)[0]
         full_module_name = f"{full_package_name}.{module_name}"
 
-    timestamp = os.path.getmtime(module_path)
+    module_data = None
+    if reader is not None and not engine_module:
+        # Read through its reader on EVERY call - what lies in the folder now is weighed, not what lay there when
+        # the module was loaded -, and loaded again where its bytes are other ones than the loaded module's
+        try:
+            module_data = reader.read(module_path)
+        except Exception as e:
+            return _error(f'the code at "{module_path}" is not run', 1, e, fail_on_error)
+        timestamp = hashlib.sha256(module_data).hexdigest()
+    else:
+        timestamp = os.path.getmtime(module_path)
 
     if module_path in module_cache:
         cached = module_cache[module_path]
-        if cached.get("timestamp") == timestamp and (engine_module or not _helpers_changed(cached, full_package_name, module_path)):
+        if cached.get("timestamp") == timestamp and (engine_module or not _helpers_changed(cached, full_package_name, module_path, reader)):
+            if reader is not None and init_class and type(self_meta) == dict:
+                cached["initialized_class"].cmeta = self_meta       # (the meta counts as its reader hands it to THIS call)
             return {"return": 0, "cache": cached}
 
         # Loaded again (the module or one of its helpers changed on disk): the helper modules of its package are
@@ -308,6 +540,8 @@ def load_module(
         # process (a cserver) ran the new module with the helpers of before: "module ... has no attribute ..."
         if not engine_module:
             _forget_helpers(full_package_name, full_module_name)
+            if reader is not None:
+                _forget_read_code(full_package_name, full_module_name)
 
     try:
         if engine_module:
@@ -328,8 +562,31 @@ def load_module(
                 pkg.__path__ = [module_dir]
                 sys.modules[full_package_name] = pkg
 
+            if reader is not None:
+                # Code that is read through a reader: the category's package and the package of this code find
+                # their modules through it alone (a helper module, and what other code imports from the category
+                # by the name of its package)
+                _READ_CODE_OF_API.add(full_package_name)
+                _read_code(cat_name, category_dir, reader)
+                _read_code(full_package_name, module_dir, reader)
+            elif _READ_CODE:
+                # (a package that WAS read through a reader and is so no more - its repository vouches for no code
+                # any longer - is an ordinary package again)
+                for name, folder in ((cat_name, category_dir), (full_package_name, module_dir)):
+                    if _READ_CODE.pop(name, None) is not None:
+                        sys.modules[name].__path__ = [folder]
+
+            if dated:
+                # (said before the module runs: the class that it makes asks what its file belongs to)
+                _DATED_CODE[os.path.normcase(module_path)] = {'category_dir': category_dir, 'entry': entry,
+                                                              'folder': os.path.dirname(module_dir)}
+
             # Load the plugin module
-            spec = importlib.util.spec_from_file_location(full_module_name, module_path)
+            if reader is not None:
+                spec = importlib.machinery.ModuleSpec(full_module_name, _read_code_finder.loader(module_path, reader, module_data),
+                                                      origin = module_path)
+            else:
+                spec = importlib.util.spec_from_file_location(full_module_name, module_path)
             module = importlib.util.module_from_spec(spec)
 
             module.__package__ = full_package_name
@@ -343,7 +600,7 @@ def load_module(
             "timestamp": timestamp,
             "full_module_name": full_module_name,
             # the files of the helpers it imported, with their times: a changed helper loads it again
-            "helpers": {} if engine_module else _helper_times(full_package_name, module_path),
+            "helpers": {} if engine_module else _helper_times(full_package_name, module_path, reader),
             "helpers_checked": time.monotonic(),
         }
 
@@ -361,6 +618,16 @@ def load_module(
         return {"return": 0, "cache": cache_data}
 
     except Exception as e:
+        if (dated or reader is not None) and not engine_module:
+            # Nothing of a load that failed stays (a helper module with an error in it, or one that its reader
+            # refused): the next call loads this code anew, and fails again until the file is mended - never the
+            # code of before in its place
+            module_cache.pop(module_path, None)
+            _forget_helpers(full_package_name, full_module_name)
+            sys.modules.pop(full_module_name, None)
+            if reader is not None:
+                _forget_read_code(full_package_name, full_module_name)
+
         return _error(f'Failed to import module {full_module_name} at "{module_path}"', 1, e, fail_on_error)
 
 ###################################################################################################

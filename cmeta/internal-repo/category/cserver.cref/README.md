@@ -51,8 +51,15 @@ cserver config, or what a host grants a signed-in reader):
 
 The page is drawn again after each change, with what the change said.
 
-The graph links of the page (Graph, Focus the graph here) ask for every repository (`repos=*`): a connection into a
+The graph links of the page (**Focus graph**: this artifact with what connects to it, in the full window) ask for every repository (`repos=*`): a connection into a
 repository the server unticks by default (`browse_untick_repos`, an archive) is drawn too.
+
+An artifact whose `_desc` holds slides of the browser (`slides: [{title, text, view}]`) has a link that presents them.
+
+`?as_at=YYYY-MM-DD` reads the page as at a day (the browser's date control hands it on): the artifact's dated records -
+the entries of `ck/<YYYYMMDD>.../` up to that day, how many came later, and where the files are shown the copy of each
+file in force then - and a mark on what its lists name that was not yet known. Its text and its lists are those of
+today. Without a day the dated records are listed whole; an artifact that keeps none shows nothing new.
 
 Links to the browser and to the graph open `cserver.browse` on the same artifact. The rules are the browser's: hidden
 repositories and key or secret categories are not shown; a key-looking file is never read.
@@ -65,7 +72,7 @@ repositories and key or secret categories are not shown; a key-looking file is n
 cref_view:
   text: [ck/{ck.latest.date}/note.md, README.md]   # a file or candidates; {ck.<key>} placeholders read the _desc
   title: ck.title                                   # a dotted key of the _desc
-  hide: [files, commands]                           # connections, incoming, commands, cmeta, desc, files
+  hide: [files, commands]                           # connections, incoming, commands, cmeta, desc, files, facts, dated
 ```
 
 A host may pass `misc.persona` (a site's audience view): anything but `engineering`, `dev`, `internal` or `all` hides

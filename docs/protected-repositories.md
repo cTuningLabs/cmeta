@@ -38,7 +38,8 @@ cx protection status people                         # what is there: counts only
   file is never sealed). Git guesses whether a file is text: a sealed file that it took for text would have its line
   ends changed by a checkout where git is set to change them, and would not open.
 - Code is never loaded from a sealed file: keep Python files in a repository that is not protected (`status`
-  counts the sealed ones as `code sealed`).
+  counts the sealed ones as `code sealed`). The one exception is the code of the categories of a sealed-only
+  repository: it counts after a holder of the key gave their word for it, in clear or sealed (section 4).
 
 ## 2. Read it
 
@@ -65,7 +66,9 @@ cx protection status people                         # what is there: counts only
   repository's sees the names of its artifacts and the clear part of each meta, and opens nothing that is sealed
   (a file read and the `update` of a sealed artifact are refused: "does not open with the key of its
   repository") - but an `add` there writes a NEW artifact sealed with the handed key, which the repository's own
-  key does not open (`cx protection status` counts it: `not_opening`), and a `delete` removes an artifact that it
+  key does not open (`cx protection status` counts it: `not_opening`; not in a repository that was given a NEW
+  repository key, section 6: its key file says which key is in force, and a writer with another one is refused),
+  and a `delete` removes an artifact that it
   names, as whoever writes the folder can (a `move` is refused: the sealed files do not open). A SEALED-ONLY
   repository refuses its `add`: its sealed list does not open with that key. Its lookups (`find`, `load`) also
   answer nothing of the repository and nothing opens, as for a call with no key - so it names nothing there to
@@ -222,7 +225,9 @@ cx protection protect people --for=my-key --sealed_only           # said the fir
 For a repository that is the ground truth of something - who has which clearance, for example - reading is half of
 the matter. In a sealed-only repository:
 
-- no clear file of an artifact is read;
+- no clear file of an artifact is read, and none is run: a Python file that lies in clear in an artifact's folder
+  (`api_v1.py`, or one that a program loads with `utils.sys.load_module`) is not there for the engine, whoever put it
+  there. (A script or a source file that a tool of the system opens by its path is not the engine's to refuse.);
 - a sealed file counts only when the repository's **sealed list** (`_cmr.sealed.fpk`, sealed with the repository
   key, so that only a holder of the key writes it) names its place with the hash of its sealed bytes. An older
   sealed file put back in the place of a newer one, or a sealed file that the list does not name, is not read;
@@ -338,6 +343,81 @@ once, without waiting. Elsewhere a read is tried once. A look that fails also dr
 list: from then until the file reads again, the readers of that process are told that there is no list - they
 are not served by what was read before.
 
+### The code of a sealed-only repository
+
+```bash
+cx protection vouch people                    # a holder's word for the code as it lies there now
+cx protection vouch people --sealed           # the same, and its Python files are sealed: they run from memory
+cx protection vouch people --clear            # the same, and its sealed Python files are written back in clear
+cx protection vouch people --withdraw         # the word taken back
+cx protection status people --open            # what the list says of the code against what lies there
+```
+
+A category definition (`category/<name>/`: its `_cmeta`, its `api/v<N>.py`, the helper modules beside it) is a clear
+file in every protected repository, and no line of the sealed list names it: whoever writes the folder writes it.
+A sealed-only repository therefore defines **no category that counts**: one that lies there is not found, with the
+key or without it. Keep the categories of such a repository in a repository that is not protected - or let a
+holder of the key give their word for them:
+
+- `cx protection vouch <repository>` opens the repository key and names every file under `category/` in the
+  sealed list, with the hash of its bytes (the list's part `code`; compiled copies - `__pycache__`, `*.pyc` - are
+  left out). The files stay where they are, in clear, and readable by everybody: it is who may CHANGE the code that
+  is settled, not who may read it. Look at the code before the command (`git diff`, `status`): it vouches for what
+  lies there, and nobody looks at it afterwards. It says for which files its word is new: changed since the last
+  word, new, gone.
+- From then on a category of the repository counts, **for a call that holds the key**, when the list names its
+  `_cmeta` with the bytes that lie there. Its code is then read through the list alone: the meta, the API file
+  and every module that the code imports from its own folders are read once, compared with the list, and run from
+  the bytes that were compared - never from a compiled copy, and none is written. A file with other bytes is not
+  run (the error names it: `... is not code that the sealed list of its repository vouches for ... it was
+  changed`); a file that the list does not name is no code (an API version, a helper module, a dated entry of
+  section 8 that somebody put there are passed over as if they were not there, and a category put there is not
+  found); a file that the list names and that is gone is not passed over for other code (a dated entry taken
+  away does not give way to an older one - the call ends with an error). A category whose `_cmeta` was changed
+  is not found until the word is given again.
+- **A call that holds no key** finds none of the repository's categories, as it finds none of its artifacts - the
+  common commands of such a category too.
+- The holder who changes the code - or makes a category or a dated entry with the engine's commands, which say so
+  (`waits_for_vouch`) - gives their word again with the same command; until then the changed file is not run. That
+  holds for a holder's own `cx category update` too: it changes the `_cmeta` (the engine writes the whole of it
+  sealed beside its clear part; the list then names both, and the category counts with the whole).
+- A process that lives on - a server - goes by the word of the moment: every call weighs the API file, and the
+  modules that it imported are looked at again as they are for all code (at most once a second); code that a holder
+  gave a new word for is loaded anew.
+- `protect` keeps the word. A writing back (`unprotect`) ends it: the repository is a plain one meanwhile, and after
+  the next `protect` a holder gives their word again; so does one after a list that is made anew because there was
+  none that opened (`--take_clear`). `--withdraw` takes the code out of the list: the repository defines no category
+  again.
+
+**The code sealed.** With `--sealed` the word is given for sealed files: every Python file of the category definitions
+becomes `<file>.py.fpk`, bound to its place like every sealed file; its clear file and its compiled copies go (once the
+list is written). A call that holds the key runs it as before, from the bytes that it opens in memory: no clear copy
+and no compiled copy is written to a disk, by a run, an error, `--help` or a reload. Everything above holds for the
+sealed file as it does for a clear one (changed, put back from before, moved to another place: not run).
+
+- An error names the file by its plain name and the line. The text of the line is shown while the call that holds the
+  key goes on; a command line that ends with a traceback shows the names and the numbers alone.
+- A new version: write it in clear beside the sealed file (or `--clear` writes all of it back), and give the word
+  with `--sealed`: it takes the place of the sealed one. Until then the sealed one runs; `vouch` without `--sealed`
+  says that both lie there and does nothing. `cx category code_add` makes a sealed entry of a sealed one.
+- The other files of a category - its `_cmeta`, a `_desc.yaml`, a template - stay readable, and so do the names of
+  the files. A call without the key finds nothing of the category, as of every artifact of a locked repository.
+  Code that opens its own Python file by its path (`__file__`) finds no file there: it reads it through
+  `cmeta.protected` (`open`, `read_text`), as every sealed file.
+- What it does not reach: a repository that is kept in git keeps in its history what was committed in clear before; a
+  clear file that was removed may be recovered from the disk it lay on; and in the process that ran it the code stays
+  in memory (its modules, and the lines that Python keeps of them) after the call that held the key ended - as the
+  opened files of a repository do (section 9): other code of that process can reach it, a call without the key cannot.
+
+What this does not reach. The list vouches for the files under `category/` and for what Python imports from a
+category's own folders; what the code itself opens there (a template, a data file) it reads as any file - let it
+keep such files in an artifact, or check them. The code of an ARTIFACT (the `api_v<N>.py` of a task) is no category
+definition: `protect` seals it with the artifact, and a sealed file is not run; a program that loads such a file by
+its path does not ask the list. The engine's own code, and the categories of other repositories
+that this code calls, are not this list's matter. And a machine that remembers nothing of the folder takes the
+folder as its clear files describe it (section 9): where the block `protected:` was taken out, the code of its
+category definitions runs there as the code of any plain repository does.
+
 ## 5. What a machine keeps by itself
 
 Somebody who can write the repository's folder - a push to its git repository, a sync - and holds no key cannot
@@ -346,7 +426,7 @@ home's own repository (never into the protected repository), keep them from chan
 
 | What | Written when | What it is for |
 |---|---|---|
-| a **pin**: the fingerprint of the repository key, under the repository's UID | this machine first opens the repository | a key file replaced by one of another key is refused and said; the repository stays locked |
+| a **pin**: the fingerprint of the repository key, under the repository's UID | this machine first opens the repository; `rekey` on this machine replaces it, on its holder's word (and keeps the pin of the key that it is making in a line of its own, `new-key-<UID>`, until its work has ended) | a key file replaced by one of another key is refused and said; the repository stays locked (after a `rekey` on another machine too: section 6) |
 | a **note** of an unprotect, under the repository's folder | `unprotect` | the first `protect` of that folder on this machine after it, the same day, asks nothing (section 3); it serves once, however that `protect` ends - but for a `protect` that could not read the sealed list at that moment: it decides nothing and puts the note back (where the machine cannot keep it, the command says so). The folder is left as it was - but for the block of `_cmr.yaml` where the command had put it back otherwise than by its note - on the holder's own word (`--take_clear`), or beside a sealed list that vouches for the folder: that stays, and the error says so |
 | the **memory** of a sealed-only repository: its key, and its folder with the repository's UID | this machine seals it sealed-only or writes it back, on what a key vouched for or on your own word (`--sealed_only`) | for that key and in that folder `protect` ends sealed-only or does nothing - whatever `_cmr.yaml` says by then |
 | the **number** of the sealed list, under the repository's UID (`sealed-list-number-<UID>`) | at the end of a command that wrote the list, or that saw a higher number of it than the machine kept (a command that saw nothing new writes nothing) | an older state of a sealed-only repository put back whole reads as locked here, also after a restart (section 4); a list that a holder makes anew on this machine goes on from the number. After `cx protection forget <repository> --list_number` the line holds the number, raised by one, a colon, and the fingerprint of the one list that was taken (the SHA-256 of its file: it opens nothing). Lost: the machine takes the number of the list that it sees next. Two commands that end at the same moment leave the higher of their two numbers: each reads the line again and writes it under a lock of its own (a lock file beside the data file of the artifact, there only while one of them writes); a command that cannot take that lock within the engine's waiting time for a lock writes nothing, and the next command that opens the repository keeps the number. A memory that cannot be read at that moment is not written over: a later command keeps the number. A line that is no number is not guessed: no list of that repository counts until the same command empties it (the machine then takes the number of the list that it sees next) |
@@ -472,8 +552,106 @@ cx protection readers people --remove=my-key                 # one reader less
   what is sealed for the team with their own key.
 - A machine that must open by itself (`--unattended`: a server, a job at night) does not go through a team: its
   own key, kept without a passphrase, must be a reader itself.
-- A reader that was taken off may have kept the repository key: only a new repository key shuts them out for good
-  (not there yet).
+- A reader that was taken off may have kept the repository key: only a new repository key shuts them out for good -
+  the next part of this section.
+
+### When a reader leaves: a new repository key
+
+```bash
+cx protection readers people --remove=colleague-key          # they are no reader any more
+cx protection rekey people                                   # a NEW repository key, for the readers of today
+cx protection rekey people --remove=colleague-key            # or both in one
+```
+
+Both steps are needed. `readers --remove` seals the small key file again without the reader; the repository key stays
+the same, and whoever kept it still opens every file that lies in the folder. `rekey` opens every sealed file with the
+key in force and seals it again under a new one: the key of before then opens nothing that lies there. The clear bytes
+of every file stay what they were, at the same place and under the same name (the dates of dated records too); what is
+in clear stays as it is. A sealed-only repository keeps its list - the same artifacts and places, its number one more.
+
+- **For whom.** The readers of today; `--remove` and `--add` change them with the new key, `--for=<key>` (one more with
+  each `--for+=<key>`) names every one of them. Whoever runs the command holds the new key and stays a reader:
+  readers without a key that opens the repository here are refused.
+- **Every repository that a key reads**, in one command:
+
+  ```bash
+  cx protection rekey_all colleague-key                       # a person leaves: each repository is named and asked about
+  cx protection.key team team-key-2 --holders=my-key --team="The team as it is now" --out=team-key-2.key
+  cx protection rekey_all example-team-key --instead=team-key-2       # a team lost a member
+  ```
+
+  A member of a team may have kept the team's key itself, so taking their copy away (`cx protection.key take`) is not
+  enough where that matters: the team gets a new key, and each repository that the key of before reads gets a new
+  repository key, sealed for the new one in its place. The command asks about one repository after the other (`--yes`
+  asks nothing); one that refuses is said and the next is asked about; the same command again names what is left. It
+  knows the repositories of this cMeta home alone.
+
+**How it runs.** At every moment - also after the command was killed between any two files - every file opens for a
+reader who takes the key from the key file that lies in place:
+
+| Step | What lies in the repository's folder | The key in force |
+|---|---|---|
+| 1. the new key is made | a folder `.cmr-rekey` appears, with the new key file in it and a copy of the one of before. From here on nobody else writes into the repository: every other command is refused, and says why | the key of before |
+| 2. every file is sealed again | the new sealed files, each at its place INSIDE that folder; nothing in place is touched. All of it is looked at again, and read back from the drive. Then the sealed list (a sealed-only repository) and the plan: which file was sealed again as what | the key of before |
+| 3. the new key comes into force | the new key file takes the place of the one of before - ONE replace | the new key, from here on |
+| 4. every file goes into its place | one replace each, the list first. A file that is not in its place yet is read where it waits | the new key |
+| 5. the end | every sealed file is looked at in its place. Only when each of them opens with the new key, the copy of the key file of before and the folder go | the new key |
+
+No clear byte is written to the drive, and no sealed file of before goes before the new one was read back and opened.
+The drive needs room for the sealed files a second time until step 4; the command asks for that first.
+
+- **A run that was cut.** `cx protection status people` says which of the two keys is in force and how many files wait.
+  `cx protection rekey people` goes on: before step 3 on the machine that began it (it noted the key that it made, and
+  puts no other one in force), after step 3 on any machine of a reader. `cx protection rekey people --undo` takes all
+  of it back before step 3 - the folder is byte for byte what it was -; after step 3 there is no way back. A command
+  that fails before step 3 (a full drive, a file that does not open) takes back what it began by itself.
+- **A file that another program has open** (Windows) is waited for for a moment, then named. The rest goes on, the
+  file is read where it waits, and the same command again puts it in place.
+- **What another program does meanwhile.** Let no sync, `git pull` or restore write the folder while it runs. Where one
+  does, a file that came or changed before step 3 is sealed again as it is then; after step 3 a file
+  sealed with the key of before is sealed again (a repository that is not sealed-only), one that was taken away is put
+  back; and what the command cannot settle is named and left, with the copy of the key file that it may need. Do not
+  commit in the middle: finish first.
+- **Never remove the folder `.cmr-rekey` by hand** (`git clean` does) while `status` says that the new key is in force:
+  what waits there are the only files that open with it. Before step 3, `--undo` takes it away.
+- **A repository that is not what it should be gets no new key**, and nothing is changed: a sealed file that does not
+  open, a sealed-only repository whose list does not name what lies there, one whose word `sealed_only` was taken out
+  of `_cmr.yaml`, a write that was cut and is not settled. `status --open` counts each kind.
+
+**What a new key does not reach.**
+
+- **Copies.** A backup, a clone, a synced folder and a disk snapshot of before hold the files sealed under the key of
+  before, with the key file that sealed it for the readers of then - and so may the free space of the drive, where the
+  replaced files were. Whoever kept that key reads them there.
+- **The history of a git repository.** Its commits hold those files and those key files for good. A new key protects
+  what is written from now on; a repository whose history must not be read any more is given a new history (one commit
+  of what is there now, pushed over the old one, or a new repository), and every clone is made anew - no hosting
+  service forgets at once what was pushed.
+- **What a reader has read.** They keep it. A secret in the repository - a password, a token - is changed where it is
+  used; sealing it again does not make it new.
+- **A program that was unlocked.** A server that holds the key of before in its memory reads less and less from step 3
+  on, and nothing at the end. It writes nothing either: a writer compares its key with the one that the key file says
+  is in force (a fingerprint, in clear) before it writes and is refused - lock and unlock the repository there.
+
+**Another machine of a reader** that opened the repository before kept the pin of the key of before (section 5). When the
+new files reach it, the repository stays locked there and the command line says so. The folder alone does not tell a new
+key of its holder from the key of somebody else who writes there; the holder does:
+
+1. The machine that took the new key says the line for the others: at the end of `rekey`, and whenever it is asked - `cx
+   protection status people --open`.
+2. Its holder gives that line to the owner of the other machine - by a way that is not the repository itself -, who runs it
+   there:
+
+   ```bash
+   cx protection take_key people --pin=<the whole fingerprint of the new key, 64 characters>
+   ```
+
+   Where the key in the folder has that fingerprint, the machine keeps it from now on - a machine that sealed a sealed-only
+   repository itself too -, and the repository opens there again. Where it has another one, nothing is changed: not
+   every file arrived yet, or somebody else put a key file there - ask.
+
+The whole fingerprint is asked because a few letters are not enough: a key whose fingerprint begins with the same twelve
+letters can be made.
 
 ## 7. What `status` says
 
@@ -482,13 +660,21 @@ beside a sealed one, sealed Python files. With `--open` (your passphrase is aske
 machine that needs none) it also says the sealed files that do not open and, for a sealed-only repository, what its
 sealed list does not name or names with other bytes, and `list_under_way` when a write is under way at that moment
 or was cut (section 4); and whom the key file was sealed for (`sealed_for`), with
-`readers changed` when the description at the head of the key file names other readers than that (section 6). It
+`readers changed` when the description at the head of the key file names other readers than that (section 6). For
+the code of a sealed-only repository (section 4 - sealed or not: `code_sealed` counts the sealed Python files that are
+never run) it says how many files the list vouches for (`code_vouched`) and
+which of them were changed (`code_changed`), are not named (`code_not_named`) or are gone (`code_gone`) - or, where
+category definitions lie there and the list names none, how many wait for a holder's word (`code_not_vouched`). It
+says which repository key is in force - the first, or its number and since when, as the key file says it in clear;
+with the key also the first letters of its pin - and, while a new key is being taken or after a `rekey` that was cut,
+which key is in force and how many files wait (`rekey`, `rekey waiting`: section 6). It
 counts; it never prints a file's content or a key.
 
 ## 8. Dated records
 
 Any artifact, protected or not, may keep dated records in `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml`. The folder
-names stay readable (the dates are not secret); the files are sealed with the rest.
+names stay readable (the dates are not secret); the files are sealed with the rest. How they are read, written and
+corrected, and what happens when two people write about one thing: [dated-records.md](dated-records.md).
 
 ```python
 from cmeta import protected as pr
@@ -506,7 +692,59 @@ was written: a replay holds the same word. A command that it calls receives the 
 `as_at` and its caller named none - and not in the categories that manage the home itself (`config`, `repo`,
 `cache`, `category`, `protection`, `protection.key`, `tmp`, `log`, `index`: they run now). In another thread the
 word stays an ordinary word of its request, and no date is set. This part is experimental: its words may still
-change before the release.
+change in a later release.
+
+### The code of a category in time
+
+The date of a run also says which code of a category runs. Two ways, which a category may use together:
+
+- **Versions by date** - `api_versions: [{version: 1}, {version: 2, from: '20270301'}]` in the category's
+  `_cmeta`: a run with a date takes the newest version whose `from` is not later than it (`api/v<N>.py`); `--api=<N>`
+  wins.
+- **Dated entries** - `api_dated: yes` in the category's `_cmeta`: the category keeps its code beside its dated
+  records, in `ck/<YYYYMMDD>[-<tag>]/api/v<N>.py`, with the helper modules of that code in the same folder:
+
+  ```
+  category/demo.price/
+    _cmeta.yaml               api_dated: yes
+    api/v1.py                 the code that the category began with
+    ck/20270301/api/v1.py     the code that counts from 2027-03-01 ...
+    ck/20270301/api/rates.py  ... with its own helper module
+    ck/20270915/api/v1.py     from 2027-09-15
+    ck/20270915-fix/api/v1.py a correction made for the same day: it runs from that day on
+  ```
+
+  The version is chosen as before (`--api`, `api_versions`, `last_api_version`); the date of the run - today
+  without one - then says which file of that version runs: the newest entry not later than it (of two entries of
+  one day, the one whose name sorts last: `-10` sorts before `-9`). Before the first entry the code of the folder `api` is in force, as
+  for every category; where there is none, nothing was in force then, and the call ends with an error that names
+  the first entry - later code is never run in its place (`--base` runs the common commands alone). An entry of a
+  day to come is not run until that day; `--as_at=<that day>` runs it before, which is how new code is tried. In
+  another thread, where no date of the run is set, the code of today runs. A run without a date asks for today at
+  each call: one that goes on past midnight runs the code of the new day from then on - give it a date where that
+  matters. A command that is called with an `as_at` of its own gets that as its word; which code runs is said by the
+  date of the run alone.
+
+  What the code is told: its `self.path` is the category's own folder, as always; `self.code_entry` is the name of
+  its entry and `self.code_path` the entry's folder (both `None` for code of the folder `api`). In one process the
+  code of several dates is loaded side by side: each entry is a package of its own
+  (`<category>_<UID>.api_at_<entry>_<hash>`), and its `from . import <helper>` reads the entry's own folder. What
+  OTHER code imports from the category by the name of its package (`<category>_<UID>.api.<module>`) is the folder
+  `api`, whatever the date; and what the code of an entry imports from outside its own folder (`from .. import
+  <module>`: a file of the category's folder) is one for all dates. What a run keeps for a replay (`--repro`) names the entry that ran (`api_code`), beside
+  the version and the date.
+
+  `cx category code <category> [--as_at=<day>]` says what is in force on a day and lists the entries;
+  `cx category code_add <category> [--day=<YYYYMMDD>] [--tag=<word>]` makes a new entry as a copy of the code in
+  force on that day - to change - and writes `api_dated: yes` into the category where it is not said. An entry
+  that is there is never written over by it: a correction is a new entry, whose tag must sort after the entries of
+  its day (one that would never run is refused). Nothing stops a hand from changing the
+  file of an earlier entry; a repository that must rule that out keeps its history elsewhere too (git), or is a
+  sealed-only repository whose list vouches for its code (section 4).
+
+  A category that does not say `api_dated: yes` runs its folder `api` whatever lies under `ck`. The common
+  commands of every category are the engine's own code: the release of cMeta that runs says which they are, and
+  no date changes that.
 
 ## 9. What it does not do
 
@@ -679,7 +917,8 @@ change before the release.
 - An older key file of the same repository, put back by somebody who writes the folder, is the repository's key
   file again - the same key, the same UID. Its readers are those of that day: a reader that was taken off since is
   a reader again, and stays one at the next change of the readers; a reader that was added since is none. No
-  command says so. Only a new repository key ends it (not there yet).
+  command says so. Only a new repository key ends it (section 6): an older key file that is put back after it opens
+  nothing that lies there, and a machine that took the new key refuses it.
 - Somebody who writes a folder can seal a key file of their own FOR the readers of its repository (to seal for a
   key needs its public half alone), with a key that they made up and the folder's own UID inside. A machine that
   has opened the repository before refuses it (the key is not the one it kept); a machine that sees the repository
@@ -701,10 +940,76 @@ change before the release.
   a holder adds to such a category there is answered to nobody afterwards, the holder included - the `add` ends
   without a word, and `status --open` counts nothing for it. Keep a sharded category in a repository that is
   protected and not sealed-only (a holder is answered there), until the list vouches for a sharded folder.
-- Not there yet: a new repository key with everything sealed again in one command; writing into a protected
-  repository through a server's API.
+- Not there yet: writing into a protected repository through a server's API.
+
+## 10. Two copies that exchange what each lacks
+
+`cx repo exchange <repository> --with=<folder>` ([using-cmeta.md](using-cmeta.md) §7.12) carries a protected
+repository sealed: a machine that holds no key can bring what one copy sealed to another one, and what it carries
+stays unreadable there. A file that waits in clear is not carried and not listed. What needs the key:
+
+| | without the key | where the key opens |
+|---|---|---|
+| a file that one side lacks, a version that follows the other | moves | moves, after it opened |
+| a sealed description, meta, YAML or JSON file, page or document | moves unseen, and is named under "not looked into" | is looked into before it moves: with new lines that say what runs it is left, until `--take_code` |
+| a file that both sides changed | a conflict | a conflict |
+| the same, and it is a data file of a dated entry | a conflict, until a run where the key opens | both versions are kept, the one beside the file sealed for its own name |
+| the same text sealed on both sides | a conflict | one of the two for both |
+| the key files differ (a reader more, another key) | refused whole | the same repository key: they go by the lists; another one: refused whole |
+| one copy **is taking a new key**, or took one | refused whole | refused whole |
+| **sealed-only**, one side did not change since the last exchange | that side follows the other whole, its sealed list with it | the same |
+| **sealed-only**, both sides sealed something new | refused whole: a sealed list names ONE state, and only a holder writes it | the two sealed lists become one, with a number above both |
+| **sealed-only**, a holder deleted an artifact on one side | refused, until `--take_removals` | said and left, until `--take_removals` |
+| **sealed-only**, code of a category that both hold is new on one side | refused, until `--take_code`: the list would name code that did not come | the code is left, and each list goes on vouching for the code that lies beside it |
+
+**A look before it moves.** Without the key nobody can say whether a sealed file holds lines that say what runs. It moves
+all the same, and the report names it. Who wants to know runs the same command with `--dry_run` on a machine where the key
+opens, *before* the exchange without the key: once both copies hold the same file, no exchange looks at it again.
+
+**A conflict over a sealed file** is settled with its text: write the same text on both sides, where the key opens, and
+the exchange takes one of the two sealed files for both. Do not copy the one sealed file over the other: in a sealed-only
+repository the sealed list of that copy does not name it, the engine does not read it there, and the next exchange with the
+key says so. Until the conflict is settled, each of the two copies holds a state of its own: a sealed-only repository is
+then not carried between them by a machine without the key.
+
+**The name of a version** that is kept beside a dated file (`facts~20261230-161000-3f9a12bc45de.yaml.fpk`) is readable, as every
+name is: which file it is, when that version was written, and 12 digits that say its content. They are made with the
+repository key (HMAC-SHA-256): the same content has the same digits in every copy, and who does not hold the key learns nothing
+from them. So are the digits of single values in the list of a copy, which only a run with the key writes (a machine
+without the key passes them on); `_versions.yaml`, which says which values somebody wrote over, is sealed like every file.
+
+One copy that is protected and one that is not (or sealed-only and not) are refused: protect both. A copy of a
+sealed-only repository whose sealed list has a lower number than at the last exchange was put back to a state of
+before, and is refused; two copies that never exchanged anything while their sealed lists differ ask for `--first`,
+after a look at both - make the first exchange while they are the same, and nothing is asked.
+
+**A new repository key** (`cx protection rekey`) counts for the copy in which it was taken. Before it: exchange, so that
+the copies are the same. While it is being taken nothing is exchanged. After it: copy the folder of that copy over the
+others anew (a home that kept the key of before stays locked until its holder takes the new one: section 6). What one of
+them alone holds is taken out of it first, by a holder of its key.
+
+**A holder's word for the code** (`cx protection vouch`) stays in the copy in which it was given. It goes along with code
+that moves (`--take_code`) where both copies have such a word and the giving one vouches for the very file; code
+without it never takes the place of code that has it. Where one copy alone has a word, the report says so: look at the
+code of the other one, and vouch there.
+
+**A sealed-only repository without its key** follows in one step: every file that has to be replaced is made ready first,
+and where one of them cannot be replaced (another program holds it open) none is. A file that somebody wrote without the
+key, and one that the giving side alone holds and that is not taken this time, is left and said; the rest moves.
+
+A run that was killed is ended by the same command. Until then, with the key: every file that was there still reads, before
+or after its change, but a category whose code was being replaced is not run. Without the key: a file that was replaced can
+be unread, too.
+
+What is replaced goes into the home's keep sealed, as it lay there: it opens with the key that the repository had then.
+
+The list of a protected repository (`.cmeta-entries.jsonl`) is in clear: names that are readable anyway, and hashes of
+sealed bytes. A list that was begun BEFORE the repository was protected holds hashes of its clear files, and whoever
+can guess such a file - or one value of a dated file - can confirm it: `cx repo entries <repository>` says so, `--anew` puts that list into the home's
+keep and begins a new one.
 
 ---
 
 The commands are those of the category [`protection`](../cmeta/internal-repo/category/protection/README.md);
-`cx protection protect --help`, `unprotect --help`, `status --help` and `readers --help` list every flag.
+`cx protection protect --help`, `unprotect --help`, `status --help`, `readers --help`, `rekey --help`,
+`rekey_all --help` and `take_key --help` list every flag.

@@ -7,16 +7,23 @@
 
 name: Test cMeta core
 
+# A small last look on fresh machines: Linux and Windows, the oldest and the newest Python. It starts by itself for every
+# pull request to main and can be started by hand. The maintainers' machines decide (docs/releasing.md): the whole
+# suite, with macOS and the protected repositories, and these same tests in fresh containers and empty user folders.
+
 on:
   workflow_dispatch:
-#  push:
-#    paths:
-#      - '**'
-#      - '!**.md'
-#  pull_request:
-#    branches:
-#      - main
-#      - dev
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A new push to a pull request ends the run of the push before it
+concurrency:
+  group: test-core-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -25,45 +32,32 @@ defaults:
 
 jobs:
   tests:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.9", "3.14", "3.15"]
-        # GitHub's ubuntu-latest is Ubuntu 26.04 since November 2026, and setup-python has no Python 3.9 build for
-        # it: the Linux job of 3.9 runs on Ubuntu 24.04
-        exclude:
-          - os: ubuntu-latest
-            python-version: "3.9"
-        include:
-          - os: ubuntu-24.04
-            python-version: "3.9"
+    name: ${{ matrix.machine.os }}, Python ${{ matrix.machine.python }}, part ${{ matrix.part }} of 4
 
-    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub's ubuntu-latest is Ubuntu 26.04 since November 2026, and setup-python has no Python 3.9 build for
+        # it: the Linux jobs of 3.9 run on Ubuntu 24.04
+        machine:
+          - {os: ubuntu-24.04, python: "3.9"}
+          - {os: ubuntu-latest, python: "3.15"}
+          - {os: windows-latest, python: "3.9"}
+          - {os: windows-latest, python: "3.15"}
+
+        # The test files are shared out over four machines each (tests/share_out.py): minutes instead of an hour
+        part: [1, 2, 3, 4]
+
+    runs-on: ${{ matrix.machine.os }}
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
 
-      # Linux & macOS
-      - name: Dummy (Linux/macOS)
-        if: runner.os != 'Windows'
-        run: |
-          echo "======================="
-          echo "Running on Linux/macOS"
-          echo "======================="
-
-      # Windows
-      - name: Run pytest (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          echo =======================
-          echo Running on Windows
-          echo =======================
-        shell: cmd
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ matrix.machine.python }}
 
       - name: Print python version
         run: |
@@ -80,8 +74,10 @@ jobs:
           cx --reindex
           cx --version
 
-      # The hermetic suite (own temporary CMETA_HOME, no network) on the lowest and the
-      # highest supported Python of the matrix
+      # The hermetic suite (own temporary CMETA_HOME, no network). The tests of protected repositories are left out:
+      # they need libsodium, which only some of these machines have, and hours. They run on the maintainers' machines
+      # and, on request, in the workflow test-protection.yml.
       - name: Run the tests
         run: |
-          python -m pytest tests -q -p no:cacheprovider
+          files=$(python tests/share_out.py ${{ matrix.part }}/4)
+          python -m pytest -q -p no:cacheprovider $files

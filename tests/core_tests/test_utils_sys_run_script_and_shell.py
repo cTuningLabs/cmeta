@@ -92,7 +92,8 @@ def test_shell_instead_of_the_commands(tmp_path):
 
 def test_open_shell_without_a_mark_is_as_before(tmp_path):
     code = ('from cmeta.utils import sys as csys\n'
-            f'r = csys.run(sys.executable + " -c \\"print(42)\\"", work_dir = {str(tmp_path)!r}, open_shell = True, '
+            'from cmeta.utils.files import quote_path\n'
+            f'r = csys.run(quote_path(sys.executable) + " -c \\"print(42)\\"", work_dir = {str(tmp_path)!r}, open_shell = True, '
             'capture_output = True)\n'
             'print("RESULT", r["returncode"], r["stdout"].strip())\n')
     nl = '\r\n' if WINDOWS else '\n'

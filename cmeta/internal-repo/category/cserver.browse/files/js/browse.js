@@ -18,18 +18,23 @@
   var THEME_KEY = 'cserver.browse.theme';
   var SHARED_THEME = 'cmeta.theme';           // the theme of every page of this server (2026-11-10)
   var VIEWS = ['browse', 'search', 'graph'];
-  var GCFG = CFG.graph || {max_nodes: 300, max: 1000, depth_max: 12};
+  var GCFG = CFG.graph || {max_nodes: 300, max: 20000, depth_max: 12};
 
   // The state in the URL: the query, the view, the open artifact, and the graph (focus, depth, nodes, switches:
   // '' = the default, '1' / '0' = set). A bare page opens on Browse: the categories, nothing searched yet.
   // An artifact is named there by its cRef, never by a bare UID (unique only with its category's): the open one is
   // cref=<category UID>::<artifact UID>, a focus the same; st.uid is the page's own handle, resolved by the server.
+  // as_at: the day the views are read as of (YYYY-MM-DD); group, open: the Graph's groups and the opened ones;
+  // around: what the Graph shows around the artifacts (linked, all; only: a focus alone); full: in the full window.
   var URL_KEYS = ['q', 'repos', 'cats', 'after', 'before', 'sort', 'dir', 'cref', 'file', 'focus', 'depth', 'max_nodes',
-                  'categories', 'core', 'isolated', 'neighbors', 'labels', 'links', 'names', 'texts'];
+                  'categories', 'core', 'isolated', 'neighbors', 'labels', 'links', 'names', 'texts', 'as_at', 'group', 'open', 'around', 'full', 'ways', 'flow', 'slides', 'slide'];
   var st = {view: 'browse', uid: ''};
   URL_KEYS.forEach(function (k) { st[k] = ''; });
   Object.keys(st).forEach(function (k) { if (CFG.state && CFG.state[k]) st[k] = CFG.state[k]; });
   if (VIEWS.indexOf(st.view) < 0) st.view = 'browse';
+  if (['only', 'linked', 'all'].indexOf(st.around) < 0) st.around = '';
+  if (st.neighbors && st.neighbors !== '0' && !st.around && !st.focus) st.around = 'linked';      // an older address
+  st.neighbors = '';
   // the file search's switches (2026-11-12): what the address says, else what this browser chose last
   var FS = CFG.file_search || {};
   ['names', 'texts'].forEach(function (k) {
@@ -113,8 +118,10 @@
   // address bar (a host that serves this page says where its /cref/ is: CFG.cref_url). A row of the search or
   // the table opens it; the graph keeps its side panel and offers it.
   function crefUrl(cat, alias, uid, rel) {
-    return (CFG.cref_url || ((CFG.url_server || '/') + 'cref/')) + encodeURI(cat + '::' + alias + ',' + uid) +
-           (rel ? '/' + rel.split('/').map(encodeURIComponent).join('/') : '');
+    var u = (CFG.cref_url || ((CFG.url_server || '/') + 'cref/')) + encodeURI(cat + '::' + alias + ',' + uid) +
+            (rel ? '/' + rel.split('/').map(encodeURIComponent).join('/') : '');
+    // the page of the artifact as at the day this page reads
+    return st.as_at ? u + (u.indexOf('?') >= 0 ? '&' : '?') + 'as_at=' + encodeURIComponent(st.as_at) : u;
   }
 
   // A click that asks for a new tab or window (Ctrl / Cmd / Shift, or the middle button), which a link handles itself
@@ -213,13 +220,15 @@
   /* ------------------------------------------------------------------ state, URL, the query words */
   function params() {
     return {q: st.q, repos: st.repos, cats: st.cats, after: st.after, before: st.before, sort: st.sort, dir: st.dir,
-            offset: st.offset, limit: st.limit, names: st.names ? '1' : '', texts: st.texts ? '1' : ''};
+            offset: st.offset, limit: st.limit, names: st.names ? '1' : '', texts: st.texts ? '1' : '',
+            as_at: st.as_at, dated: '1'};      // dated: the days of the dated records in view, for the date control
   }
   function cliLine() {
     var s = 'cx cserver.browse query "' + (st.q || '').replace(/"/g, '\\"') + '"';
     ['repos', 'cats', 'after', 'before', 'sort', 'dir'].forEach(function (k) { if (st[k]) s += ' --' + k + '=' + st[k]; });
     if (st.names) s += ' --names';
     if (st.texts) s += ' --texts';
+    if (st.as_at) s += ' --as_at=' + st.as_at;
     return s;
   }
   function syncUrl() {
@@ -228,9 +237,10 @@
       URL_KEYS.forEach(function (k) {
         var v = st[k];
         if (DEFAULT_PICK.hasOwnProperty(k)) {
-          // a picker at the server's default stays out of the address; "all" goes in as "*" when that default
-          // leaves some out, so that a reload keeps it
-          if (v === DEFAULT_PICK[k]) v = ''; else if (!v && DEFAULT_PICK[k]) v = '*';
+          // a picker at the server's default (the same names ticked) stays out of the address; "all" goes in as
+          // "*" when that default leaves some out, so that a reload keeps it
+          if (samePick(pickNames(k), v, DEFAULT_PICK[k])) v = '';
+          else if (!v && DEFAULT_PICK[k]) v = '*';
         }
         if (v) u.searchParams.set(k, v); else u.searchParams.delete(k);
       });
@@ -321,13 +331,54 @@
   // all but my-archive; "-*": none at all), as the server reads it. The server's unticked repositories (Clear goes back
   // to them, the address leaves them out) come in CFG.untick.
   var DEFAULT_PICK = {repos: ((CFG.untick && CFG.untick.repos) || []).map(function (x) { return '-' + x; }).join(','), cats: ''};
+  // What a host lets this page search for this viewer (CFG.offered: {repos: [...], cats: [...]}, from the host's word
+  // misc "allowed"): a picker offers those alone, and an address that names none searches them all - so "all of them"
+  // is the default there, and the address keeps it out (a reload, a bookmark or a link then asks the host again, and a
+  // repository it adds to its list later comes in by itself)
+  var OFFERED = {repos: offeredWord('repos'), cats: offeredWord('cats')};
+  if (OFFERED.repos) DEFAULT_PICK.repos = '';
+  if (OFFERED.cats) DEFAULT_PICK.cats = '';
+  function offeredWord(kind) {
+    var v = CFG.offered && CFG.offered[kind];
+    return (v && v.length) ? v : null;
+  }
   function picked(kind) { return (st[kind] || '').split(',').filter(Boolean); }
-  function pickParts(kind) {
+  function partsOf(value) {
     var keep = [], drop = [];
-    picked(kind).forEach(function (x) {
+    String(value || '').split(',').filter(Boolean).forEach(function (x) {
       if (x.charAt(0) === '-') { if (x.length > 1) drop.push(x.slice(1)); } else if (x !== '*') keep.push(x);
     });
     return {keep: keep, drop: drop};
+  }
+  function pickParts(kind) { return partsOf(st[kind]); }
+  function tickedIn(value, name) {
+    var p = partsOf(value);
+    if (p.keep.length && !p.keep.some(function (w) { return nameIs(name, w); })) return false;
+    return !p.drop.some(function (w) { return nameIs(name, w); });
+  }
+  // the names a picker offers: what the index holds - those a host lets this page search, when it says them
+  function offeredOf(names, offered) {
+    if (!offered) return names;
+    return names.filter(function (n) { return offered.some(function (w) { return nameIs(n, w); }); });
+  }
+  function pickList(kind) {
+    var list = (options && options[kind]) || [];
+    if (!OFFERED[kind]) return list;
+    var keep = offeredOf(list.map(function (x) { return x[0]; }), OFFERED[kind]);
+    return list.filter(function (x) { return keep.indexOf(x[0]) >= 0; });
+  }
+  // the names a value of a picker is read against: the list offered (the host's own names while the index's are not
+  // there yet)
+  function pickNames(kind) {
+    var names = pickList(kind).map(function (x) { return x[0]; });
+    return (!names.length && OFFERED[kind]) ? OFFERED[kind].slice() : names;
+  }
+  // two values of a picker that tick the same names of the list (the same choice written two ways: '' and '*',
+  // the host's whole list by name, ...)
+  function samePick(names, a, b) {
+    if (a === b) return true;
+    if (!names.length) return false;
+    return names.every(function (n) { return tickedIn(a, n) === tickedIn(b, n); });
   }
   function nameIs(name, want) {
     // an alias, alias,UID, the part after "@", or a pattern - as the server matches them
@@ -340,17 +391,16 @@
     if (/[*?[]/.test(w)) return new RegExp('^' + escRe(w).replace(/\\\*/g, '.*').replace(/\\\?/g, '.') + '$').test(n);
     return n === w || (n.indexOf('@') >= 0 && n.split('@')[1] === w);
   }
-  function isTicked(kind, name) {
-    var p = pickParts(kind);
-    if (p.keep.length && !p.keep.some(function (w) { return nameIs(name, w); })) return false;
-    return !p.drop.some(function (w) { return nameIs(name, w); });
-  }
+  function isTicked(kind, name) { return tickedIn(st[kind], name); }
   function encodePick(kind, on) {
     // the shortest value for the names ticked: all ('') , none ('-*'), the few left out, or the few kept
-    var all = ((options && options[kind]) || []).map(function (x) { return x[0]; });
+    var all = pickList(kind).map(function (x) { return x[0]; });
     var yes = all.filter(function (n) { return on[n]; }), no = all.filter(function (n) { return !on[n]; });
     if (!no.length) return '';
     if (!yes.length) return '-*';
+    // a host that narrows the page to its own list keeps the names asked that are on it (a name left out would be
+    // read as nothing asked, so all of them): the ones ticked, by name
+    if (OFFERED[kind]) return yes.join(',');
     return no.length <= yes.length ? no.map(function (n) { return '-' + n; }).join(',') : yes.join(',');
   }
   function pickerLabel(kind) {
@@ -362,6 +412,12 @@
     var shown = none ? 'none' : p.keep.length ? (p.keep.length === 1 ? p.keep[0] : p.keep.length + ' selected') +
                                              (p.drop.length ? ' - ' + p.drop.length : '')
               : p.drop.length ? 'all but ' + (p.drop.length === 1 ? p.drop[0] : p.drop.length) : 'all';
+    if (OFFERED[kind] && options) {
+      // what a host lets this page search: how many of them are ticked ("9 of 10")
+      var offer = pickList(kind), on = offer.filter(function (x) { return isTicked(kind, x[0]); });
+      shown = on.length === offer.length ? 'all' : !on.length ? 'none' : on.length === 1 ? on[0][0] + ' (1 of ' + offer.length + ')'
+            : on.length + ' of ' + offer.length;
+    }
     btn.innerHTML = what + ': <b>' + esc(shown) + '</b> &#9662;';
     btn.classList.toggle('set', shown !== 'all');
     btn.title = none ? 'None ticked' : (p.keep.length ? p.keep.join('\n') : 'All ' + what.toLowerCase()) +
@@ -373,7 +429,7 @@
     var wrap = root.querySelector('.cbr-pick[data-kind="' + kind + '"]');
     var btn = wrap.querySelector('.cbr-pick-btn');
     var pop = wrap.querySelector('.cbr-pick-pop');
-    var list = (options && options[kind]) || [];
+    var list = pickList(kind);
     pop.innerHTML = '';
     var filter = h('input', {type: 'search', placeholder: 'filter ' + list.length + (kind === 'repos' ? ' repositories' : ' categories')});
     var allBtn = h('button', {type: 'button', class: 'cbr-link', title: 'Tick every one'}, 'all');
@@ -537,6 +593,7 @@
 
   /* ------------------------------------------------------------------ run a query */
   function run(keepOffset) {
+    haltPlay();
     if (keepOffset !== true) st.offset = 0;
     syncUrl();
     showError('');
@@ -549,14 +606,17 @@
         if (my !== runToken) return;          // a newer query has started meanwhile
         last = r; lastView = st.view;
         render();
+        renderAsAt(r.as_at);
       })
       .catch(function (e) { showError(e.message); });
   }
   function renderSearchHint() {
     $('cbr-list').innerHTML = '';
+    $('cbr-list-acts').hidden = true;
     root.querySelector('[data-pager="search"]').innerHTML = '';
     $('cbr-status').textContent = '';
     notices([]);
+    renderAsAt(null);
     var box = $('cbr-search-hint');
     box.innerHTML = '';
     box.hidden = false;
@@ -590,8 +650,25 @@
     if (!last) return;
     statusLine(last);
     notices(last.notices);
+    offerNote();
     if (st.view === 'search') renderList();
     else if (st.view === 'browse') renderBrowse();
+  }
+  // the repositories a host lets this page search that are not ticked (an older address, a list that grew, an unlock):
+  // said under the bar, with one click to search them all
+  function offerNote() {
+    var box = $('cbr-notices');
+    if (!box || !OFFERED.repos || !options || pickParts('repos').drop.indexOf('*') >= 0) return;
+    var offer = pickList('repos'), off = offer.filter(function (x) { return !isTicked('repos', x[0]); });
+    if (!off.length) return;
+    var b = h('button', {type: 'button', class: 'cbr-link'}, 'search all ' + offer.length);
+    b.addEventListener('click', function () {
+      st.repos = '';
+      pickerLabel('repos'); if (options) buildPicker('repos'); run();
+    });
+    box.appendChild(h('div', {class: 'cbr-offer-note'}, (off.length === 1 ? '1 repository' : off.length + ' repositories') +
+      ' of the ' + offer.length + ' this page searches ' + (off.length === 1 ? 'is' : 'are') + ' not ticked: ' +
+      off.slice(0, 5).map(function (x) { return x[0]; }).join(', ') + (off.length > 5 ? ', ...' : '') + ' - ', b));
   }
   // what the server adds to a result: a category the query names is hidden here, an empty result on a server that hides some
   function notices(list) {
@@ -599,6 +676,339 @@
     if (!box) return;
     box.innerHTML = '';
     (list || []).forEach(function (t) { box.appendChild(h('div', {}, t)); });
+  }
+
+  /* ------------------------------------------------------------------ values that need a decision */
+  // Two people wrote about one variable, and neither had seen the other's value: the line above the views says how
+  // many wait, a click opens them with their two buttons (words.js). Asked quietly once the page is there.
+  var waitingOpen = false, waitingAsked = 0;
+  function wordsBox(rows, done) {
+    return window.cmetaWords({api: function (a, p) { return call(a, p, 'writing the word'); }, rows: rows,
+                              link: function (r) { return crefUrl(r.cat, r.alias, r.uid); }, done: done});
+  }
+  function loadWaiting() {
+    if (!window.cmetaWords || !$('cbr-waiting')) return;
+    call('waiting', {}, null).then(function (w) {
+      // the first look of a server runs in its background: asked again, ever more seldom, for a few minutes
+      if (w.ready === false) { if (++waitingAsked < 25) setTimeout(loadWaiting, 2000 + 1000 * waitingAsked); return; }
+      drawWaiting(w);
+    }, function () { $('cbr-waiting').hidden = true; });
+  }
+  function waitingText(w) {
+    return num(w.total) + (w.total === 1 ? ' value needs' : ' values need') + ' a decision' +
+      (w.mine ? (w.total === 1 ? ' - it is about a value of yours' : ' - ' + num(w.mine) + (w.mine === 1 ? ' is' : ' are') + ' about a value of yours') : '');
+  }
+  function drawWaiting(w) {
+    var box = $('cbr-waiting');
+    box.textContent = '';
+    box.hidden = !w.total;
+    if (!w.total) { waitingOpen = false; return; }
+    var line = h('button', {type: 'button', class: 'cbr-waiting-line', 'aria-expanded': String(waitingOpen),
+                            title: 'Two people wrote about the same thing. Both are kept and the later one is used - say which one is right'}, waitingText(w));
+    var list = h('div', {class: 'cbr-waiting-list'});
+    list.hidden = !waitingOpen;
+    // (an answered question stays with its Undo until the list is opened again; the count follows at once)
+    list.appendChild(wordsBox(w.waiting, function () {
+      call('waiting', {}, null).then(function (n) { line.textContent = n.total ? waitingText(n) : 'No value needs a decision any more'; }, function () {});
+    }));
+    line.addEventListener('click', function () {
+      waitingOpen = !waitingOpen;
+      if (waitingOpen) loadWaiting(); else list.hidden = true;
+      line.setAttribute('aria-expanded', String(waitingOpen));
+    });
+    box.appendChild(line);
+    box.appendChild(list);
+  }
+
+  /* ------------------------------------------------------------------ as at a day */
+  // The date control under the search bar: the day the three views are read as of. An answer says the days of the
+  // dated records of the artifacts in view (ascending): the slider stops at each of them, and one step further is
+  // today. The row shows when there are such days, or a day is set - never on a home without dated records.
+  var asAt = null;           // what the last answer said: {ready, date, n, days, min, max, dated, hidden}
+  var asAtPoll = 0;
+  // the slider's place for a day: the last stop not later than it (the first one for an earlier day); past the last: today
+  function stopOf(days, day) {
+    if (!day) return days.length;
+    var at = 0;
+    for (var k = 0; k < days.length; k++) if (days[k] <= day) at = k;
+    return at;
+  }
+  function dayOfStop(days, pos) { return pos >= days.length ? '' : days[Math.max(0, pos)]; }
+  function datedText(d) {
+    if (!d.n) return 'no dated record yet' + (d.of ? ' (' + d.of + ' later)' : '');
+    return d.n + (d.of ? ' of ' + d.of : '') + (d.n === 1 && !d.of ? ' day' : ' days') + ' of dated records, ' +
+      (d.first === d.last ? d.first : d.first + ' to ' + d.last);
+  }
+  function asAtNote(a, day) {
+    a = a || {};
+    var span = a.n ? a.n + (a.n === 1 ? ' day' : ' days') + ' of dated records' +
+      (a.min ? ', ' + (a.min === a.max ? a.min : a.min + ' to ' + a.max) : '') : '';
+    if (!day) return span ? num(a.dated) + (a.dated === 1 ? ' artifact keeps' : ' artifacts keep') + ' dated records here: ' + span.replace(' of dated records', '') : '';
+    return 'what was known on ' + day + (a.hidden ? ' · ' + num(a.hidden) + ' not yet known then' : '') + (span ? ' · ' + span : '');
+  }
+  function renderAsAt(a) {
+    if (a) asAt = a;
+    var row = $('cbr-asat-row');
+    if (!row) return;
+    var days = (asAt && asAt.days) || [];
+    var show = !!st.as_at || days.length > 0;
+    row.hidden = !show;
+    if (!show) return;
+    var rg = $('cbr-asat-range');
+    rg.max = String(days.length);
+    rg.value = String(stopOf(days, st.as_at));
+    rg.disabled = !days.length;
+    $('cbr-asat-date').value = st.as_at || '';
+    $('cbr-asat-now').hidden = !st.as_at;
+    $('cbr-asat-play').hidden = !days.length || (st.view === 'search' && !st.q.trim());
+    $('cbr-asat-note').textContent = asAtNote(asAt, st.as_at);
+    row.classList.toggle('on', !!st.as_at);
+    if (asAt && asAt.ready === false) pollDays();
+  }
+  function setAsAt(day) {
+    st.as_at = day || '';
+    run();
+    if (!$('cbr-detail').hidden && st.uid) openDetail(st.uid, st.file);     // the open artifact as at the same day
+  }
+  // Play: the view grows from its first day to today, evenly through the calendar. The Graph asks the server once at
+  // most - for the view of today, unless it is the one on screen: every node in it says from which day it is known, so
+  // each step is drawn here. Browse and Search show what the server lists, so they ask it for a day at a time: the
+  // next one after the answer came, and the slower the answers the fewer days are asked. A click stops the run at the
+  // day it reached (the view of that day is then read as after a move of the slider); so does anything that asks for
+  // another view.
+  var GRAPH_DAYS = 110, GRAPH_MS = 90, ROW_DAYS = 24, ROW_MS = 450;
+  var playing = null;        // the run: {day: the one it reached}
+  function dayNumber(d) { return Math.round(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 864e5); }
+  function dayOfNumber(n) { return new Date(n * 864e5).toISOString().slice(0, 10); }
+  function playDays(first, end, most) {
+    var a = dayNumber(first), b = dayNumber(end), step = Math.max(1, (b - a) / (most - 1)), out = [];
+    for (var x = a; Math.round(x) < b; x += step) out.push(dayOfNumber(Math.round(x)));
+    out.push(end);
+    return out;
+  }
+  // the first and the last day something of a graph is known from ('' for a graph without days)
+  function graphSpan(nodes) {
+    var a = '', b = '';
+    nodes.forEach(function (n) {
+      (n.ds || (n.d ? [[n.d]] : [])).forEach(function (x) {
+        if (x[0] === '00000000') return;
+        if (!a || x[0] < a) a = x[0];
+        if (x[0] > b) b = x[0];
+      });
+    });
+    function iso(d) { return d ? d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8) : ''; }
+    return [iso(a), iso(b)];
+  }
+  // which day comes after the i-th one: the next, or - an answer took longer than a step should - some further on; the
+  // last one is always shown
+  function nextDay(i, n, took, pace) {
+    var j = i + Math.max(1, Math.ceil(took / pace));
+    return i < n - 1 && j > n - 1 ? n - 1 : j;
+  }
+  function playButton() {
+    var b = $('cbr-asat-play');
+    b.innerHTML = playing ? '&#9632; stop' : '&#9654; play';
+    b.setAttribute('aria-pressed', playing ? 'true' : 'false');
+  }
+  function showPlayed(me, day, n) {
+    me.day = day;
+    $('cbr-asat-range').value = String(stopOf((asAt && asAt.days) || [], day));
+    $('cbr-asat-date').value = day;
+    $('cbr-asat-note').textContent = num(n) + ' known on ' + day;
+    $('cbr-asat-row').classList.add('on');
+  }
+  function haltPlay() {                        // something else was asked for: the run is over, nothing more is drawn
+    if (!playing) return;
+    playing = null;
+    playButton();
+  }
+  function stopPlay() {                        // the button: the view of the day the run reached
+    var day = playing && playing.day;
+    haltPlay();
+    if (day) setAsAt(day);
+  }
+  function endPlay() {                         // today reached: everything that is known is on the screen
+    haltPlay();
+    st.as_at = '';
+    if (st.view === 'graph') { if (graph) graph.setAsAt('', false); syncUrl(); renderAsAt(null); }
+    else run();
+  }
+  function startPlay() {
+    var me = {day: ''}, days;
+    function graphStep(i) {
+      if (playing !== me) return;
+      if (i >= days.length) { endPlay(); return; }
+      showPlayed(me, days[i], graph.setAsAt(days[i].replace(/-/g, ''), true));
+      setTimeout(graphStep, GRAPH_MS, i + 1);
+    }
+    function graphReady() {                    // (a large graph is still being arranged)
+      if (playing !== me) return;
+      if (!graph || graph.layoutMs() === null) { setTimeout(graphReady, 60); return; }
+      var span = graphSpan(gdata.nodes);
+      if (!span[0]) { endPlay(); return; }
+      days = playDays(span[0], span[1], GRAPH_DAYS);
+      graphStep(0);
+    }
+    function rowStep(i) {
+      if (playing !== me) return;
+      if (i >= days.length) { endPlay(); return; }
+      var t0 = performance.now(), p = params();
+      p.as_at = days[i]; p.offset = 0;
+      call('search', p, null).then(function (r) {
+        if (playing !== me) return;
+        last = r; lastView = st.view;
+        render();
+        showPlayed(me, days[i], r.total);
+        var took = performance.now() - t0;
+        setTimeout(rowStep, Math.max(0, ROW_MS - took), nextDay(i, days.length, took, ROW_MS));
+      }).catch(function (e) { haltPlay(); showError(e.message); });
+    }
+    if (st.view !== 'graph') {
+      if (!asAt || !asAt.days || !asAt.days.length) return;
+      playing = me; playButton();
+      runToken++;                              // an answer still on its way is of another view
+      days = playDays(asAt.days[0], asAt.days[asAt.days.length - 1], ROW_DAYS);
+      rowStep(0);
+      return;
+    }
+    var whole = gdata && gdata.as_at && !gdata.as_at.date && (!gdata.options.group || gdata.timeline);
+    if (!whole) {
+      var p = graphParams(), my = ++gToken;
+      p.as_at = ''; p.timeline = '1';
+      call('graph', p, 'reading every day of the view').then(function (g) {
+        if (my !== gToken || playing !== me) return;
+        g.timeline = true;
+        gdata = g;
+        renderGraph(g);
+        asAt = g.as_at;
+        graphReady();
+      }).catch(function (e) { haltPlay(); showError(e.message); });
+    }
+    playing = me; playButton();
+    if (whole) graphReady();
+  }
+  // the days are not read yet (the first answer of a server process): the view is asked again when they are
+  function pollDays() {
+    if (asAtPoll) return;
+    var tries = 0;
+    asAtPoll = setInterval(function () {
+      call('index', {}, null).then(function (i) {
+        if (!i.ready && ++tries < 60) return;
+        clearInterval(asAtPoll); asAtPoll = 0;
+        if (i.ready) run(true);
+      }).catch(function () { clearInterval(asAtPoll); asAtPoll = 0; });
+    }, 1500);
+  }
+  function initAsAt() {
+    var rg = $('cbr-asat-range'), df = $('cbr-asat-date');
+    if (!rg) return;
+    // while the slider moves: the day is said, and on the Graph the nodes known later fade; let go, the view is read again
+    $('cbr-asat-play').addEventListener('click', function () { if (playing) stopPlay(); else startPlay(); });
+    rg.addEventListener('input', function () {
+      haltPlay();
+      var day = dayOfStop((asAt && asAt.days) || [], +rg.value);
+      df.value = day;
+      $('cbr-asat-note').textContent = asAtNote(asAt, day);
+      if (graph && st.view === 'graph') graph.setAsAt(day.replace(/-/g, ''));
+    });
+    rg.addEventListener('change', function () { setAsAt(dayOfStop((asAt && asAt.days) || [], +rg.value)); });
+    df.addEventListener('change', function () { setAsAt(df.value); });
+    $('cbr-asat-now').addEventListener('click', function () { setAsAt(''); });
+    renderAsAt(null);                       // a day of the address shows at once
+  }
+  // the dated records of the open artifact: the entries up to the day, the copy of each file in force then
+  function datedBox(d) {
+    var x = d.dated, wrap = h('div', {class: 'cbr-d-dated'});
+    wrap.appendChild(h('h3', {}, 'Dated records' + (x.as_at ? ' as at ' + x.as_at : '')));
+    wrap.appendChild(h('p', {class: 'cbr-muted'}, x.as_at
+      ? x.shown + ' of ' + x.total + (x.total === 1 ? ' entry was' : ' entries were') + ' there that day' + (x.later ? ' - ' + x.later + ' came later' : '')
+      : x.total + (x.total === 1 ? ' entry, ' : ' entries, ') + (x.first === x.last ? x.first : x.first + ' to ' + x.last)));
+    if (x.in_force && x.in_force.length) {
+      var ul = h('ul', {class: 'cbr-d-force'});
+      x.in_force.forEach(function (f) {
+        ul.appendChild(h('li', {}, h('a', {href: crefUrl(d.row.cat, d.row.alias, d.row.uid, 'ck/' + f[1] + '/' + f[0]),
+                                           title: 'The copy in force' + (x.as_at ? ' on ' + x.as_at : ' today') + ': open it on the page of the artifact'}, f[0]),
+                       h('span', {class: 'cbr-muted'}, ' from ' + f[1])));
+      });
+      wrap.appendChild(ul);
+    }
+    var names = (x.entries || []).slice().reverse();
+    var line = names.slice(0, 12).map(function (e) { return e.name + (e.n_files ? ' (' + e.n_files + ')' : ''); }).join(' · ');
+    if (line) wrap.appendChild(h('p', {class: 'cbr-d-entries'}, line + (names.length > 12 ? ' · ... ' + (x.shown - 12) + ' older' : '')));
+    return wrap;
+  }
+
+  /* ------------------------------------------------------------------ slides */
+  // A slide is a view of this page - the words of its address - with a title and a few words; an artifact holds a list
+  // of them in its _desc. They show in the full window, one after the other; slides=<cRef>&slide=<n> is the address.
+  var deck = null;           // {cref, title, slides: [{title, text, view: {word: value}}]}
+  function loadSlides(ref, n) {
+    return call('slides', {cref: ref}, 'reading the slides').then(function (d) { deck = d; showSlide(n); })
+      .catch(function (e) { st.slides = st.slide = st.full = ''; setView(st.view); showError(e.message); });
+  }
+  function clampSlide(n, of) { n = parseInt(n, 10); return Math.max(1, Math.min(of, isFinite(n) ? n : 1)); }
+  function showSlide(n) {
+    var at = clampSlide(n, deck.slides.length), s = deck.slides[at - 1];
+    URL_KEYS.forEach(function (k) { if (k !== 'slides') st[k] = s.view[k] || ''; });
+    if (!s.view.repos) st.repos = DEFAULT_PICK.repos;
+    if (!s.view.cats) st.cats = DEFAULT_PICK.cats;
+    st.slide = String(at);
+    st.full = '1'; st.offset = 0; st.uid = '';
+    last = null;
+    $('cbr-q').value = st.q; $('cbr-after').value = st.after; $('cbr-before').value = st.before;
+    ['names', 'texts'].forEach(function (k) { if ($('cbr-' + k)) $('cbr-' + k).checked = st[k] === '1'; });
+    pickerLabel('repos'); pickerLabel('cats');
+    if (options) { buildPicker('repos'); buildPicker('cats'); }
+    if (!$('cbr-detail').hidden) closeDetail();
+    root.classList.add('full', 'present');
+    document.documentElement.style.overflow = 'hidden';
+    $('cbr-present').hidden = false;
+    $('cbr-p-title').textContent = s.title;
+    $('cbr-p-text').textContent = s.text;
+    $('cbr-p-at').textContent = 'slide ' + at + ' of ' + deck.slides.length + (st.as_at ? ' · as at ' + st.as_at : '');
+    $('cbr-p-back').disabled = at === 1;
+    $('cbr-p-next').disabled = at === deck.slides.length;
+    setView(s.view.view);
+  }
+  function turnSlide(by) {
+    var to = clampSlide(+st.slide + by, deck.slides.length);
+    if (to !== +st.slide) showSlide(to);
+  }
+  function leaveSlides() {                     // the view of the slide stays, as any view of this page
+    var page = fullFrom === 'page' && window.history.length > 1;
+    if (page) { window.history.back(); return; }
+    deck = null;
+    st.slides = st.slide = '';
+    $('cbr-present').hidden = true;
+    root.classList.remove('present');
+    setFull(false, '', true);
+    renderAsAt(null);
+  }
+  // the words of the view on the screen, as an address holds them (the pickers' defaults, the window and the open
+  // artifact left out), and the entry of a list of slides
+  function viewWords() {
+    var u = new URLSearchParams();
+    u.set('view', st.view);
+    URL_KEYS.forEach(function (k) {
+      if (['slides', 'slide', 'full', 'cref', 'file', 'neighbors'].indexOf(k) >= 0 || !st[k]) return;
+      if (DEFAULT_PICK.hasOwnProperty(k) && samePick(pickNames(k), st[k], DEFAULT_PICK[k])) return;
+      u.set(k, st[k]);
+    });
+    return u.toString().replace(/%2C/gi, ',').replace(/%3A/gi, ':').replace(/%2A/gi, '*');
+  }
+  function slideYaml(title, view) {
+    return '- title: ' + JSON.stringify(title) + '\n  text: ""\n  view: ' + JSON.stringify(view) + '\n';
+  }
+  function initSlides() {
+    $('cbr-p-back').addEventListener('click', function () { turnSlide(-1); });
+    $('cbr-p-next').addEventListener('click', function () { turnSlide(1); });
+    $('cbr-p-leave').addEventListener('click', leaveSlides);
+    root.querySelectorAll('.cbr-slidecopy').forEach(function (b) {
+      b.addEventListener('click', function () {
+        copy(slideYaml(whatText(), viewWords()), b);
+        toast('This view is copied as a slide: paste it into the list slides: of an artifact\'s _desc.yaml');
+      });
+    });
   }
 
   /* ------------------------------------------------------------------ Search view */
@@ -649,6 +1059,10 @@
     var ol = $('cbr-list');
     ol.innerHTML = '';
     $('cbr-search-hint').hidden = true;
+    var acts = $('cbr-list-acts');
+    acts.innerHTML = '';
+    acts.hidden = !last.total;
+    acts.appendChild(focusListLink());
     last.rows.forEach(function (r) {
       // a row found through a file that holds every word opens the artifact on that file (expanded, highlighted)
       var best = r.files && r.files.length && r.files[0].best ? r.files[0].rel : '';
@@ -660,7 +1074,7 @@
       if (r.name && r.name !== r.alias) li.appendChild(h('span', {class: 'cbr-r-name', html: hl(r.name)}));
       if (r.migrated_to) li.appendChild(h('span', {class: 'cbr-badge', title: 'migrated to ' + r.migrated_to}, 'migrated'));
       var when = r.updated ? 'updated ' + r.updated : (r.created ? 'created ' + r.created : '');
-      li.appendChild(h('div', {class: 'cbr-r-meta'}, [r.cat, r.repo || '(registry)', when].filter(Boolean).join(' · '), rowOpen(r)));
+      li.appendChild(h('div', {class: 'cbr-r-meta'}, [r.cat, r.repo || '(registry)', when, r.dated ? datedText(r.dated) : ''].filter(Boolean).join(' · '), rowOpen(r)));
       if (r.snippet) li.appendChild(h('div', {class: 'cbr-r-snip', html: hl(r.snippet)}));
       if (r.files && r.files.length) li.appendChild(filesLine(r));
       if (r.tags && r.tags.length) {
@@ -801,7 +1215,7 @@
         'or open the Graph tab to see how they connect. Click an artifact for its page: its text, its connections, its files.'));
       if (o.repos && o.repos.length) {
         var rp = h('div', {class: 'cbr-intro-repos'}, h('span', {class: 'cbr-muted'}, 'Repositories: '));
-        o.repos.forEach(function (x) {
+        pickList('repos').forEach(function (x) {
           var alone = picked('repos').length === 1 && picked('repos')[0] === x[0];
           var c = h('button', {type: 'button', class: 'cbr-chip' + (alone ? ' on' : (isTicked('repos', x[0]) ? '' : ' off')),
                                title: num(x[1]) + ' artifacts - click to keep this repository alone, again for the usual ones'},
@@ -830,8 +1244,7 @@
         line.appendChild(h('a', {href: crefUrl('category', sel, info.uid), title: 'The category itself: its definition, its commands'}, 'the category\'s page'));
         line.appendChild(document.createTextNode(' · '));
       }
-      var gl = h('a', {href: pageUrl({view: 'graph', cats: sel, q: st.q, repos: st.repos}), title: 'These artifacts drawn with their connections'}, 'graph');
-      line.appendChild(gl);
+      line.appendChild(focusListLink());
       line.appendChild(document.createTextNode(' · '));
       var x = h('button', {type: 'button', class: 'cbr-link'}, 'all categories');
       x.addEventListener('click', function () { pickCategory(''); });
@@ -845,7 +1258,7 @@
       head.appendChild(line);
     } else {
       head.appendChild(h('h2', {}, 'Matching "' + words + '"'));
-      head.appendChild(h('p', {class: 'cbr-muted'}, num(last ? last.total : 0) + ' artifacts across the categories on the left - pick one to narrow.'));
+      head.appendChild(h('p', {class: 'cbr-muted'}, num(last ? last.total : 0) + ' artifacts across the categories on the left - pick one to narrow · ', focusListLink()));
     }
     box.appendChild(head);
   }
@@ -936,6 +1349,8 @@
       a.appendChild(h('a', {class: 'cbr-a', href: url, html: hl(r.alias), title: best ? 'open the artifact on ' + best : 'open the artifact'}));
       if (r.name && r.name !== r.alias) a.appendChild(h('span', {class: 'nm', html: hl(r.name)}));
       if (r.migrated_to) a.appendChild(h('span', {class: 'cbr-badge'}, 'migrated'));
+      if (r.dated) a.appendChild(h('span', {class: 'cbr-dated', title: 'Its dated records (ck/YYYYMMDD/ folders): ' + datedText(r.dated)},
+                                   r.dated.n ? r.dated.n + (r.dated.of ? '/' + r.dated.of : '') + ' dated · ' + r.dated.last : 'not dated yet'));
       if (r.files && r.files.length) a.appendChild(filesLine(r));
       var tags = h('td', {class: 'tags'});
       (r.tags || []).slice(0, 6).forEach(function (t) { tags.appendChild(chip(t)); });
@@ -1125,7 +1540,7 @@
     st.uid = uid;
     st.file = file || '';
     var my = ++detailToken;
-    call('artifact', {uid: uid}, 'reading the artifact').then(function (d) {
+    call('artifact', {uid: uid, as_at: st.as_at}, 'reading the artifact').then(function (d) {
       if (my !== detailToken) return;
       st.cref = crefOf(d.row.cat_uid, d.row.uid);   // the address names it once its category is known
       syncUrl();
@@ -1172,6 +1587,17 @@
       var canList = !!d.edit;                       // the lists and the tags: a viewer who may write to the artifact
       if ((d.row.tags && d.row.tags.length) || canList) box.appendChild(tagsRow(d));
       box.appendChild(focusBar(crefOf(d.row.cat_uid, d.row.uid)));
+      if (d.slides) {
+        box.appendChild(h('p', {}, h('a', {href: pageUrl({slides: crefOf(d.row.cat_uid, d.row.uid)}), title: 'Its views of this page, one after the other in the full window'},
+                                    'Present its ' + d.slides + ' slide' + (d.slides === 1 ? '' : 's'))));
+      }
+      if (d.as_at && d.known_from && d.known_from > d.as_at) {
+        box.appendChild(h('p', {class: 'cbr-d-asat'}, 'Not yet known on ' + d.as_at + ': it is known from ' + d.known_from + '.'));
+      }
+      if (d.waiting && d.waiting.length && window.cmetaWords) {
+        box.appendChild(wordsBox(d.waiting.map(function (r) { return {uid: r.uid, record: r.record, may: r.may, used: r.used, others: r.others}; }), loadWaiting));
+      }
+      if (d.dated) box.appendChild(datedBox(d));
       // the texts (2026-11-10): README.md, _info.md, the file the view names - as the artifact page renders them;
       // edited in place by a viewer who may save files here (the user: "edit Readme/_note in the sub-view too"), a
       // missing README.md or _info.md made the same way
@@ -1338,7 +1764,68 @@
     bar.appendChild(msg);
     return bar;
   }
-  // "Focus the graph here": everything within N connections of this artifact, in the Graph tab
+  // "Focus graph", one action wherever artifacts are listed or shown: the Graph in the full window on exactly those -
+  // of a list what it lists (the same query), of an artifact that one with what connects to it (what stands around
+  // them is a choice there: only these, with what connects to them, within the whole cloud)
+  function focusListLink() {
+    var a = h('a', {href: listGraphUrl(), class: 'cbr-focusgraph', title: 'Exactly these artifacts drawn with their connections, in the full window'}, 'Focus graph');
+    a.addEventListener('click', function (e) {
+      if (newTabClick(e)) return;
+      e.preventDefault();
+      st.focus = st.depth = st.around = st.group = st.open = '';
+      setFull(true, st.view);
+    });
+    return a;
+  }
+  function listGraphUrl() {
+    var u = new URL(window.location.href);
+    ['cref', 'uid', 'file', 'focus', 'depth', 'around', 'group', 'open', 'sort', 'dir'].forEach(function (k) { u.searchParams.delete(k); });
+    u.searchParams.set('view', 'graph'); u.searchParams.set('full', '1');
+    return u.toString();
+  }
+  // the full window on, and off again: back to the list it was opened from, to the page of the artifact it was opened
+  // from (another page of this server: the browser's own way back), else to the Graph tab
+  var fullFrom = '';
+  function setFull(on, from, stay) {           // stay: the tab as it is (the slides show any of them)
+    st.full = on ? '1' : '';
+    fullFrom = on ? (from || '') : '';
+    root.classList.toggle('full', on);
+    document.documentElement.style.overflow = on ? 'hidden' : '';
+    var b = $('cbr-g-full');
+    b.textContent = on ? 'Back' : 'Full window';
+    b.title = on ? 'Leave the full window (Esc)' : 'The graph in the full window';
+    b.classList.toggle('on', on);
+    if (st.view !== 'graph' && !stay) setView('graph');
+    else if (st.view !== 'graph') syncUrl();
+    else { syncUrl(); showWhat(); if (graph) { graph.resize(); graph.fit(); } }
+  }
+  function leaveFull() {
+    var to = fullFrom;
+    if (to === 'page' && window.history.length > 1) { window.history.back(); return; }
+    setFull(false);
+    if (to && to !== 'page' && to !== 'graph') { st.around = ''; st.focus = st.depth = ''; setView(to); }
+  }
+  // what the view shows, in words
+  function whatText() {
+    var bits = [];
+    if (st.focus) bits.push(gdata && gdata.focus ? gdata.focus.alias : st.focus);
+    else {
+      if (st.q.trim()) bits.push('"' + st.q.trim() + '"');
+      if (st.cats) bits.push(st.cats);
+      if (st.repos && !samePick(pickNames('repos'), st.repos, DEFAULT_PICK.repos)) bits.push('in ' + st.repos);
+      if (st.after) bits.push('after ' + st.after);
+      if (st.before) bits.push('before ' + st.before);
+      if (!bits.length) bits.push('every artifact here');
+    }
+    return bits.join(' · ');
+  }
+  // (the full window says it beside the switches: the search bar is not there; a focus has its own mark)
+  function showWhat() {
+    var el = $('cbr-g-what');
+    el.textContent = whatText();
+    el.hidden = !st.full || !!st.focus;
+  }
+  // the depth of a focus: everything within N connections of the artifact
   function depthSelect(cur) {
     var sel = h('select', {title: 'How many connections away'});
     [1, 2, 3, 4, 5, 6, GCFG.depth_max].forEach(function (v) {
@@ -1350,8 +1837,16 @@
   }
   function focusBar(ref) {
     var sel = depthSelect(st.depth);
-    var b = h('button', {type: 'button', class: 'cbr-btn cbr-primary'}, 'Focus the graph here');
-    b.addEventListener('click', function () { focusOn(ref, sel.value); });
+    var b = h('button', {type: 'button', class: 'cbr-btn cbr-primary', title: 'This artifact with what connects to it, drawn in the full window'}, 'Focus graph');
+    b.addEventListener('click', function () {
+      var from = st.view;
+      st.around = '';
+      if (st.view === 'graph') { focusOn(ref, sel.value); if (!st.full) setFull(true, 'graph'); return; }
+      st.focus = ref;
+      st.depth = sel.value === '2' ? '' : sel.value;
+      closeDetail();
+      setFull(true, from);
+    });
     return h('div', {class: 'cbr-d-graph'}, b, h('label', {}, 'depth ', sel));
   }
   // ref: <category UID>::<artifact UID> (the address carries it as focus=)
@@ -1361,6 +1856,8 @@
     closeDetail();
     setView('graph');
   }
+  // as at a day: an entry of a list whose artifact was not yet known then (the lists say what is declared today)
+  function laterText(c) { return c.later ? ' · not yet known on ' + st.as_at : ''; }
   // A list of linked artifacts: each opens its detail; one not shown here stays as plain text
   function linkList(box, title, items, refOf, total) {
     if (!items || !items.length) return;
@@ -1374,8 +1871,8 @@
       }
       var a = h('a', {href: c.cat ? crefUrl(c.cat, c.alias, c.uid) : '#', title: refOf ? refOf(c) : c.alias}, c.alias);
       a.addEventListener('click', function (e) { if (newTabClick(e) && c.cat) return; e.preventDefault(); openDetail(c.uid); });
-      ul.appendChild(h('li', {}, a, h('span', {class: 'cbr-muted'}, '  ' + c.cat + (c.uses ? ' · uses it' : '') +
-        (c.ai ? ' · its AI reads this one' : ''))));
+      ul.appendChild(h('li', c.later ? {class: 'later'} : {}, a, h('span', {class: 'cbr-muted'}, '  ' + c.cat + (c.uses ? ' · uses it' : '') +
+        (c.ai ? ' · its AI reads this one' : '') + laterText(c))));
     });
     if (n > items.length) {
       ul.appendChild(h('li', {class: 'cbr-muted'}, '... and ' + num(n - items.length) +
@@ -1399,7 +1896,8 @@
         var a = h('a', {href: c.cat ? crefUrl(c.cat, c.alias, c.uid) : '#', title: c.cref || c.alias}, c.alias);
         a.addEventListener('click', function (e) { if (newTabClick(e) && c.cat) return; e.preventDefault(); openDetail(c.uid); });
         li.appendChild(a);
-        li.appendChild(h('span', {class: 'cbr-muted'}, '  ' + (c.cat || '')));
+        li.appendChild(h('span', {class: 'cbr-muted'}, '  ' + (c.cat || '') + laterText(c)));
+        if (c.later) li.className = 'later';
       }
       if (can && c.cref && !c.meta) {
         var x = h('button', {type: 'button', class: 'cbr-mini cbr-lx', title: opts.key === 'connections' ? 'Remove this connection (from the other artifact too, where it names this one)' : 'Remove it from the AI uses'}, '×');
@@ -1741,9 +2239,25 @@
   function graphParams() {
     return {q: st.q, repos: st.repos, cats: st.cats, after: st.after, before: st.before, focus: st.focus,
             depth: st.depth, max_nodes: st.max_nodes, categories: st.categories, core: st.core,
-            isolated: st.isolated, neighbors: st.neighbors};
+            isolated: st.isolated, as_at: st.as_at, group: st.group, open: st.group ? st.open : '', around: st.around,
+            ways: st.ways};
+  }
+  // whether a key of the meta can be asked for by <key>:<value> in the search box (some words mean something else there)
+  function asWord(key) { return !/^(repo|cat|category|tag|uid|after|before|has|file|text|_desc(\..*)?)$/i.test(key); }
+  // a group of the Graph opened or closed: its artifacts drawn, or the one node again (the address keeps which)
+  function toggledOpen(open, key) {
+    var keys = String(open || '').split(',').filter(Boolean), at = keys.indexOf(key);
+    if (at >= 0) keys.splice(at, 1); else keys.push(key);
+    return keys.join(',');
+  }
+  function toggleGroup(n) {
+    if (n.rest) { toast('The smallest groups are drawn as one: narrow the query, or group another way, to open them.'); return; }
+    st.open = toggledOpen(st.open, n.key);
+    syncUrl();
+    loadGraph();
   }
   function loadGraph() {
+    haltPlay();
     var my = ++gToken, t0 = performance.now();
     syncGraphControls();
     // the first graph of a server process waits for the connections to be read (seconds, once)
@@ -1760,17 +2274,50 @@
       .catch(function (e) { if (my === gToken) showError(e.message); });
   }
   function isDark() { return root.classList.contains('dark'); }
+  // the groups in colours of their own (by category: the colour that category has everywhere)
+  function tintGroups(g) {
+    if (!g.options.group || g.options.group === 'category') return;
+    var t = CBRGraph.tints((g.groups || []).map(function (x) { return x[0]; }));
+    g.nodes.forEach(function (n) { if (n.kind === 'group') n.tint = t[n.label]; });
+  }
+  // the dots along the lines (flow.js): off unless asked for, never for a reader who asked for less motion
+  var flow = null;
+  function setFlow() {
+    if (flow) { flow.stop(); flow = null; }
+    if (on(st.flow, false) && st.view === 'graph' && graph && window.CBRFlow && !CBRFlow.calm()) flow = CBRFlow.start($('cbr-svg'), graph);
+  }
   function renderGraph(g) {
+    tintGroups(g);
+    showWay(null);
+    // the lines above the drawing first: they decide how high it is
+    renderAsAt(g.as_at);
+    showNotices(g);
+    showFocus(g);
+    graphStatus(g);
     graph = CBRGraph.create($('cbr-svg'), g, {
       dark: isDark(),
       labelsAll: st.labels === '1',
+      selectId: g.lit && g.focus ? g.focus.uid : '',       // the artifact in the whole cloud: its connections drawn
       showLinks: st.links === '1',
       onSelect: function (n) {
         if (n.kind === 'artifact') openDetail(n.id);
         else if (n.kind === 'category' && n.uid) openDetail(n.uid);
+        else if (n.kind === 'group') toggleGroup(n);
+        else if (n.kind === 'way') showWay(n);
       },
       onFocus: function (n) {
         if (n.kind === 'artifact') focusOn(crefOf(n.cat_uid, n.id), st.depth);
+        else if (n.kind === 'group') {            // a group: the graph of that group alone, its artifacts drawn
+          var key = n.by.indexOf('key:') === 0 ? n.by.slice(4) : '';
+          // (the search box has no word for a sensitivity label, and for some keys of the meta)
+          if (n.rest || n.key === '-' || n.by === 'sensitivity' || (key && !asWord(key))) { toggleGroup(n); return; }
+          st.focus = '';
+          st.open = n.key;
+          if (n.by === 'category') { st.cats = n.label; pickerLabel('cats'); if (options) buildPicker('cats'); buildFavourites(); run(); }
+          else if (key) addToQuery(key + ':' + quoteIf(n.label.replace(/\.\.\.$/, '')));
+          else if (n.by === 'repo') { st.repos = n.label; pickerLabel('repos'); if (options) buildPicker('repos'); run(); }
+          else addToQuery('tag:' + quoteIf(n.label));
+        }
         else if (n.kind === 'category') {         // a category: the graph of that category alone
           st.cats = n.cat;
           st.focus = '';
@@ -1784,16 +2331,61 @@
       onBusy: function (on, n) { busy(on, 'arranging ' + num(n) + ' nodes'); },
       onSettled: function (ms) { gTimes.layout = ms; showTimes(); }
     });
-    gTimes.draw = graph.buildMs();
+    gTimes.draw = graph.buildMs() + (graph.drawMs ? graph.drawMs() : 0);
     drawLegend(g);
-    showNotices(g);
-    showFocus(g);
-    graphStatus(g);
     showTimes();
+    setFlow();
+  }
+  // a way in: what it is, what it reads as far as something says it, and its address
+  var WAY_KIND = {page: 'a page', cli: 'the command line', python: 'a program', api: 'an API', ai: 'an AI'};
+  function showWay(n) {
+    var box = $('cbr-way');
+    box.innerHTML = '';
+    if (!n) { box.hidden = true; return; }
+    box.appendChild(h('h3', {}, n.label, h('span', {class: 'cbr-muted'}, ' · ' + (WAY_KIND[n.way] || 'a way in'))));
+    if (n.text) box.appendChild(h('p', {}, n.text));
+    var through = (gdata.links || []).filter(function (l) { return l.k === 'reads' && (l.s.id || l.s) === n.id && (l.t.id || l.t).indexOf('__way__') === 0; })
+      .map(function (l) { return gdata.nodes.filter(function (x) { return x.id === l.t; })[0].label; });
+    if (through.length) box.appendChild(h('p', {}, 'It works through: ' + through.join(', ') + '.'));
+    if (n.reads === '*') box.appendChild(h('p', {}, 'It reads every category (its lines show while the pointer is on it).'));
+    else if (n.reads && n.reads.length) {
+      var p = h('p', {}, 'It reads: ');
+      n.reads.forEach(function (c, i) {
+        if (i) p.appendChild(document.createTextNode(', '));
+        p.appendChild(h('a', {href: pageUrl({view: 'browse', cats: c[0]}), title: 'Browse ' + c[0]}, c[0]));
+      });
+      box.appendChild(p);
+    } else if (!through.length) {
+      box.appendChild(h('p', {class: 'cbr-muted'}, n.reads ? 'None of the categories it reads is shown here.'
+        : 'Which categories it reads is not said anywhere (its uses_categories, or the configuration of this page): no line is drawn.'));
+    }
+    var row = h('p', {});
+    if (n.url) { row.appendChild(h('a', {href: n.url, class: 'cbr-btn cbr-primary'}, 'Open')); row.appendChild(document.createTextNode(' ')); }
+    var x = h('button', {type: 'button', class: 'cbr-link'}, 'close');
+    x.addEventListener('click', function () { showWay(null); });
+    row.appendChild(x);
+    box.appendChild(row);
+    box.hidden = false;
   }
   function graphStatus(g) {
     var s = g.stats;
-    var t = num(s.matched) + (g.focus ? ' within ' + g.focus.depth + ' hop' + (g.focus.depth === 1 ? '' : 's')
+    // "7 of 68 matching" where the words light up in everything, else the matches alone
+    var found = g.lit ? num(s.hits) + ' of ' + num(s.matched) : num(s.matched), reach = g.focus && !g.lit && g.options.around !== 'only';
+    if (g.options.group) {                        // grouped: the groups, the opened ones, the lines between groups
+      $('cbr-status').textContent = found + (reach ? ' within ' + g.focus.depth + ' hop' + (g.focus.depth === 1 ? '' : 's') : ' matching') +
+        ' · ' + num(s.groups) + ' group' + (s.groups === 1 ? '' : 's') + ' by ' + (g.options.group_name || g.options.group) +
+        ' · ' + num(s.opened) + ' open (' + num(s.drawn) + ' artifact' + (s.drawn === 1 ? '' : 's') + ' drawn)';
+      // the lines between two groups are drawn; those of a drawn artifact to another group on hover, as connections are
+      var between = 0, own = 0;
+      (g.links || []).forEach(function (l) {
+        if (l.k !== 'glink') return;
+        if (l.s.indexOf('__grp__') === 0 && l.t.indexOf('__grp__') === 0) between++; else own++;
+      });
+      $('cbr-status').textContent += ' · ' + num(between) + ' line' + (between === 1 ? '' : 's') + ' between groups' +
+        (own ? ' · ' + num(own) + ' from the artifacts drawn (on hover)' : '');
+      return;
+    }
+    var t = found + (reach ? ' within ' + g.focus.depth + ' hop' + (g.focus.depth === 1 ? '' : 's')
                                       : ' matching') +
       ' · ' + num(s.drawn) + ' drawn in ' + num(s.categories) + ' categor' + (s.categories === 1 ? 'y' : 'ies') +
       ' · ' + num(s.links) + ' connection' + (s.links === 1 ? '' : 's') +
@@ -1832,6 +2424,7 @@
   }
   function showFocus(g) {
     var el = $('cbr-g-focus');
+    showWhat();
     el.innerHTML = '';
     if (!st.focus) { el.hidden = true; return; }
     el.hidden = false;
@@ -1839,7 +2432,7 @@
     el.appendChild(h('b', {}, g.focus ? g.focus.alias : st.focus));
     var sel = depthSelect(st.depth);
     sel.addEventListener('change', function () { st.depth = sel.value === '2' ? '' : sel.value; loadGraph(); syncUrl(); });
-    el.appendChild(h('label', {}, ' depth ', sel));
+    if (!st.around || st.around === 'linked') el.appendChild(h('label', {}, ' depth ', sel));
     var x = h('button', {type: 'button', class: 'cbr-link', title: 'Back to the graph of the query'}, 'exit');
     x.addEventListener('click', function () { st.focus = ''; st.depth = ''; syncUrl(); loadGraph(); });
     el.appendChild(x);
@@ -1847,7 +2440,23 @@
   function drawLegend(g) {
     var legend = $('cbr-legend');
     legend.innerHTML = '';
+    if (g.options.group) {                        // grouped: the groups by size, a click opens or closes one
+      var groups = g.groups || [], own = {};
+      g.nodes.forEach(function (n) { if (n.kind === 'group') own[n.key] = CBRGraph.nodeColour(n, isDark()); });
+      groups.slice(0, 14).forEach(function (x) {
+        var dot = h('i');
+        dot.style.background = own[x[2]] || CBRGraph.colour(x[0], isDark());
+        var b = h('button', {type: 'button', title: x[0] + ': ' + x[1] + (x[3] ? ' - open: click to close it' : ' - click to open it')},
+                  dot, h('span', {class: 'nm'}, (x[3] ? '▾ ' : '▸ ') + x[0]), h('span', {class: 'n'}, num(x[1])));
+        b.addEventListener('click', function () { toggleGroup({key: x[2], rest: x[2] === '~rest'}); });
+        legend.appendChild(b);
+      });
+      if (groups.length > 14) legend.appendChild(h('div', {class: 'cbr-muted'}, '+ ' + (groups.length - 14) + ' more groups'));
+      legend.hidden = !groups.length;
+      return;
+    }
     var cats = g.cats || [];
+    if (g.stats.ways) legend.appendChild(h('div', {class: 'cbr-l-ways cbr-muted'}, h('i'), ' ' + num(g.stats.ways) + ' ways in, around'));
     cats.slice(0, 12).forEach(function (c) {
       var sw = h('i');
       sw.style.background = CBRGraph.colour(c[0], isDark());
@@ -1862,27 +2471,57 @@
     }
     legend.hidden = !cats.length || !on(st.categories, true);
   }
+  // The rarer switches stand behind "more": open when the reader opened it, or while the address has one of them on
+  var rareOpen = false;
+  function showRare() {
+    var open = rareOpen || on(st.core, false) || on(st.isolated, false) || st.labels === '1', b = $('cbr-g-more');
+    $('cbr-g-rare').hidden = !open;
+    b.textContent = open ? 'less' : 'more';
+    b.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
   // The graph switches follow the state (the URL), and change it
   function syncGraphControls() {
-    var cats = on(st.categories, true);
+    var cats = on(st.categories, true), grouped = !!st.group;
+    $('cbr-g-group').value = st.group || '';
     $('cbr-g-categories').checked = cats;
+    $('cbr-g-categories').disabled = grouped;      // grouped: the groups are the layout
     $('cbr-g-core').checked = on(st.core, false);
-    $('cbr-g-core').disabled = !cats;
+    $('cbr-g-core').disabled = !cats || grouped;
     $('cbr-g-isolated').checked = on(st.isolated, false);
-    $('cbr-g-isolated').disabled = cats;
-    $('cbr-g-neighbors').checked = on(st.neighbors, false);
-    $('cbr-g-neighbors').disabled = !!st.focus;
+    $('cbr-g-isolated').disabled = cats || grouped;
+    $('cbr-g-ways').checked = on(st.ways, false);
+    showRare();
+    var calm = window.CBRFlow && CBRFlow.calm();
+    $('cbr-g-flow').checked = on(st.flow, false) && !calm;
+    $('cbr-g-flow').disabled = calm;
+    if (calm) $('cbr-g-flow').parentNode.title = 'Your system asks for less motion: nothing moves here';
+    $('cbr-g-around').value = st.around || (st.focus ? 'linked' : 'only');
     $('cbr-g-labels').checked = st.labels === '1';
-    $('cbr-g-max').value = st.max_nodes || '';
-    $('cbr-g-max').placeholder = String(GCFG.max_nodes);
+    $('cbr-g-all').checked = st.max_nodes === 'all';
+    $('cbr-g-max').disabled = st.max_nodes === 'all';
+    $('cbr-g-max').value = st.max_nodes === 'all' ? '' : st.max_nodes || '';
+    $('cbr-g-max').placeholder = st.around === 'all' ? 'all' : String(GCFG.max_nodes);
     $('cbr-g-max').max = String(GCFG.max);
     var lk = $('cbr-g-links');
     lk.classList.toggle('on', st.links === '1');
     lk.setAttribute('aria-pressed', st.links === '1' ? 'true' : 'false');
   }
   function initGraphControls() {
+    // what this server groups by: the engine's own, then the keys of the meta its configuration names
+    (CFG.group_by || []).forEach(function (x) { $('cbr-g-group').appendChild(h('option', {value: x[0]}, x[1])); });
+    // "less" puts the rarer switches away; one that is on is switched off with it, so that none acts unseen
+    $('cbr-g-more').addEventListener('click', function () {
+      var acts = on(st.core, false) || on(st.isolated, false), names = st.labels === '1';
+      rareOpen = $('cbr-g-rare').hidden;
+      if (!rareOpen) st.core = st.isolated = st.labels = '';
+      syncGraphControls();
+      if (rareOpen || !(acts || names)) return;
+      syncUrl();
+      if (acts) loadGraph();
+      else if (graph) graph.setLabels(false);
+    });
     // what changes the server's answer reloads the graph; names and connections are redrawn on the spot
-    [['categories', true], ['core', false], ['isolated', false], ['neighbors', false]].forEach(function (x) {
+    [['categories', true], ['core', false], ['isolated', false], ['ways', false]].forEach(function (x) {
       $('cbr-g-' + x[0]).addEventListener('change', function () {
         var v = $('cbr-g-' + x[0]).checked;
         st[x[0]] = v === x[1] ? '' : (v ? '1' : '0');
@@ -1894,6 +2533,33 @@
       var raw = $('cbr-g-max').value.trim(), v = parseInt(raw, 10);
       if (raw === '' || !isFinite(v)) st.max_nodes = '';
       else st.max_nodes = String(Math.max(10, Math.min(GCFG.max, v)));
+      syncUrl();
+      loadGraph();
+    });
+    $('cbr-g-around').addEventListener('change', function () {
+      var v = $('cbr-g-around').value;
+      st.around = v === (st.focus ? 'linked' : 'only') ? '' : v;
+      syncUrl();
+      loadGraph();
+    });
+    $('cbr-g-flow').addEventListener('change', function () {
+      st.flow = $('cbr-g-flow').checked ? '1' : '';
+      syncUrl();
+      setFlow();
+    });
+    if (window.matchMedia) {
+      var motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (motion.addEventListener) motion.addEventListener('change', function () { syncGraphControls(); setFlow(); });
+    }
+    $('cbr-g-full').addEventListener('click', function () { if (st.full) leaveFull(); else setFull(true); });
+    $('cbr-g-all').addEventListener('change', function () {
+      st.max_nodes = $('cbr-g-all').checked ? 'all' : '';
+      syncUrl();
+      loadGraph();
+    });
+    $('cbr-g-group').addEventListener('change', function () {
+      st.group = $('cbr-g-group').value;
+      st.open = '';
       syncUrl();
       loadGraph();
     });
@@ -1923,6 +2589,7 @@
 
   /* ------------------------------------------------------------------ views */
   function setView(v) {
+    haltPlay();
     st.view = v;
     root.querySelectorAll('.cbr-tab').forEach(function (b) {
       var on = b.getAttribute('data-view') === v;
@@ -1931,6 +2598,7 @@
     });
     VIEWS.forEach(function (x) { $('cbr-view-' + x).hidden = x !== v; });
     syncUrl();
+    if (v !== 'graph') setFlow();
     if (v === 'graph') loadGraph();
     // the Search tab starts clean - the search bar and what to type, never the Browse tab's listing - and shows a
     // result only for the words typed; the Browse tab keeps its last listing
@@ -1992,7 +2660,7 @@
       });
     });
     $('cbr-clear').addEventListener('click', function () {
-      st.q = st.repos = st.cats = st.after = st.before = st.sort = st.dir = st.focus = st.depth = '';
+      st.q = st.repos = st.cats = st.after = st.before = st.sort = st.dir = st.focus = st.depth = st.as_at = st.open = st.around = '';
       st.repos = DEFAULT_PICK.repos; st.cats = DEFAULT_PICK.cats;      // the pickers as the server opens them
       $('cbr-q').value = ''; $('cbr-after').value = ''; $('cbr-before').value = '';
       pickerLabel('repos'); pickerLabel('cats');
@@ -2028,6 +2696,8 @@
       }).catch(function (e) { showError(e.message); });
     });
     initFileSearch();
+    initAsAt();
+    initSlides();
     initGraphControls();
     root.querySelectorAll('[data-copy-from]').forEach(function (b) {
       b.addEventListener('click', function () { copy($(b.getAttribute('data-copy-from')).textContent, b); });
@@ -2036,19 +2706,35 @@
     document.addEventListener('keydown', function (e) {
       var tag = (e.target && e.target.tagName) || '';
       if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(tag)) { e.preventDefault(); $('cbr-q').focus(); }
-      if (e.key === 'Escape') { closePickers(); if (!$('cbr-detail').hidden) closeDetail(); }
+      if (deck && !/INPUT|TEXTAREA|SELECT/.test(tag) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        var turn = {ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1}[e.key];
+        if (turn) { e.preventDefault(); turnSlide(turn); return; }
+      }
+      if (e.key === 'Escape') {
+        closePickers();
+        if (!$('cbr-detail').hidden) closeDetail();
+        else if (!$('cbr-way').hidden) showWay(null);
+        else if (deck) leaveSlides();
+        else if (st.full && st.view === 'graph') leaveFull();
+      }
     });
     pickerLabel('repos');
     pickerLabel('cats');
     buildFavourites();
     var wantUid = st.uid, wantFile = st.file;
     call('options', {}, 'loading the index').then(function (o) {
+      loadWaiting();
       options = o;
       subtitle(o);
       buildPicker('repos');
       buildPicker('cats');
       buildFavourites();
       filesState(o.file_index);
+      var page = '';                             // an address of the full window: back is where the reader came from
+      try { page = document.referrer && new URL(document.referrer).origin === location.origin ? 'page' : ''; } catch (e) { /* none */ }
+      if (st.slides) { fullFrom = page; loadSlides(st.slides, st.slide); return; }
+      if (st.full && st.view === 'graph') setFull(true, page);
+      else st.full = '';
       setView(st.view);
       if (wantUid) openDetail(wantUid, wantFile);
       if (CFG.notice) showError(CFG.notice);   // a cref= that names nothing this server shows

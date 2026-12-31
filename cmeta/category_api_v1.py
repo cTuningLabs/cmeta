@@ -8,6 +8,7 @@ See the cMeta COPYRIGHT and LICENSE files in the project root for details.
 
 import logging
 import os
+import datetime
 import re
 import shutil
 import copy
@@ -1813,25 +1814,355 @@ class Category(InitCategory):
         return result
 
     ############################################################
+    def _ck_target(self, ctx, arg1, tags, what, folder = 'ck'):
+        """The one artifact a dated entry is written into, or the error: found, writable for this call, its folder not
+        reached through a link that leaves its repository, and the folder of its entries a name inside it
+        (protected.ck_folder: no path, no drive, no `..`, no link out of the artifact)."""
+        from . import protected as _pr
+
+        if arg1 is None:
+            return None, {'return':1, 'error':'artifact (arg1) is not specified'}
+
+        ctx['control']['con'] = False
+
+        r = self.find_(ctx, arg1, tags=tags)
+        if r['return']>0: return None, r
+
+        if len(r['artifacts'])>1:
+            return None, {'return':1, 'error':f'more than 1 artifact found for "{arg1}"'}
+
+        artifact = r['artifacts'][0]
+
+        r = self._write_refused(artifact.get('cmeta_ref_parts'), what)
+        if r: return None, r
+
+        r = self._leaves_repo(artifact['path'], self._wall_of(artifact, {}), what)
+        if r: return None, r
+
+        try:
+            _pr.ck_folder(artifact['path'], folder)
+        except ValueError as ex:
+            return None, {'return':1, 'error':f'{what} refused: {ex}'}
+
+        return artifact, None
+
+    def _ck_precision(self, ctx, artifact, precision):
+        """How fine the name of a new entry is: 'day' or 'second' - as asked, else as the artifact or its category
+        says (`ck_time`), else to the second."""
+        v = precision or (artifact.get('cmeta') or {}).get('ck_time') or ((ctx.get('category_artifact') or {}).get('cmeta') or {}).get('ck_time') or 'second'
+        return v if v in ('day', 'second') else None
+
+    def _ck_typed(self, value):
+        """A word of a writer as it is kept: a number where the text reads as one and writes back as the same text
+        (5, 1.5 - 1.10 and 007 stay text); everything else as it came (true and false as text stay text)."""
+        if isinstance(value, str) and re.match(r'^-?(0|[1-9][0-9]*)(\.[0-9]+)?\Z', value):
+            number = float(value) if '.' in value else int(value)
+            if str(number) == value:
+                return number
+        return value
+
+    def _ck_by(self, by):
+        """Who writes: as said (--by; `-`: nobody is named), else the person of this cMeta home - the key `person` of its
+        default config, '<alias>,<UID>' -, else None. (A server names the person who is signed in.)"""
+        if by not in (None, ''):
+            return None if str(by).strip() == '-' else str(by)
+        r = self.cm.access({'category': 'config,%s' % self.cm.cfg['category_config_uid'], 'command': 'read',
+                            'arg1': self.cm.cfg['default_config_name'], 'con': False})
+        return (str((r.get('config_cmeta') or {}).get('person') or '').strip() or None) if r['return'] == 0 else None
+
+    def _ck_new(self, ctx, what, arg1, file, name, value, start_date, record, records, data, tag, by, corrects, reason,
+                precision, folder, tags):
+        """A new dated entry for ck_add and ck_fix (`what`: how the command names itself in an error)."""
+        from . import protected as _pr
+
+        con = ctx['control'].get('con', False)
+
+        artifact, e = self._ck_target(ctx, arg1, tags, what, folder)
+        if e: return e
+
+        if not file:
+            return {'return':1, 'error':'which file of the entry? --file=<name>'}
+        try:
+            fname = _pr.ck_file(artifact['path'], file, folder, corrects)
+        except Exception as ex:
+            return {'return':1, 'error':f'{what}: {ex}'}
+
+        # one variable written by a person: with who, when and what stood there (more records at once, or a whole
+        # dictionary, are what an import writes)
+        single = data is None and not records and bool(name)
+        who = self._ck_by(by) if single else by
+        if con and who and not re.match(r'^.+,[0-9a-f]{16}\Z', str(who)):
+            print(f'cMeta warning: "{who}" is a name without its UID, and two people may carry one name: --by=<alias>,<UID>')
+        how = 'second' if single and not precision else self._ck_precision(ctx, artifact, precision)
+        if how is None:
+            return {'return':1, 'error':'the precision of an entry\'s name is day or second'}
+
+        if data is not None and (records or name or record or value is not None):
+            return {'return':1, 'error':'an entry file holds records (--name, --value, --record, records) or one whole dictionary (--data), not both'}
+
+        if data is not None and (start_date or (by and not corrects)):
+            return {'return':1, 'error':'a snapshot (--data) is one whole file: who wrote it and since when belong into it '
+                                        '(--data.by=<who>, --data.start_date=<date>) - --by and --start_date are words of records'}
+
+        if data is not None:
+            content = {k: self._ck_typed(v) for k, v in dict(data).items()}
+        else:
+            content = [dict(r) for r in records or []]
+            if name or record or value is not None:
+                rec = {k: self._ck_typed(v) for k, v in (record or {}).items()}
+                if name: rec['name'] = name
+                value = self._ck_typed(value)
+                if value is not None: rec['value'] = value
+                if name and len(rec) == 1:
+                    return {'return':1, 'error':f'the record {name} holds nothing but its name: --value=<value> (or --record.<key>=<value>)'}
+                if start_date:
+                    rec['start_date'] = _pr.ck_day() if str(start_date).strip().lower() == 'today' else start_date
+                content.append(rec)
+            if not content:
+                return {'return':1, 'error':'nothing to write: --name=<name> --value=<value> (or --record.<key>=<value>, or --data.<key>=<value>)'}
+            for rec in content:
+                if not (rec.get('name') or rec.get('uuid')):
+                    return {'return':1, 'error':'a record has a name (--name)'}
+                rec.setdefault('uuid', utils.names.generate_cmeta_uid())
+                if who: rec.setdefault('by', who)
+
+        marks = []
+        if corrects:
+            m = {'mark': 'corrects', 'entry': str(corrects)}
+            if reason: m['reason'] = reason
+            if who: m['by'] = who
+            marks.append(m)
+
+        try:
+            if single:
+                entry = _pr.ck_say(artifact['path'], fname, content[0], who, reason, corrects, folder, tag, how)
+            else:
+                entry = _pr.ck_write(artifact['path'], {fname: content}, folder = folder, tag = tag, marks = marks, precision = how)
+        except Exception as ex:
+            # (whatever the writer or the reader under it could not do is the error of this command)
+            return {'return':1, 'error':f'{what}: {ex}'}
+
+        p = artifact.get('cmeta_ref_parts') or {}
+        if con:
+            print(f'cMeta info: entry {folder}/{entry}/{fname} written' + (f' (it corrects {corrects})' if corrects else ''))
+
+        return {'return':0, 'artifact': '%s,%s' % (p.get('artifact_alias'), p.get('artifact_uid')), 'entry': entry, 'file': fname}
+
+    ############################################################
+    def ck_add_(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str = None,  # Artifact alias or UID.
+        file: str = None,  # The file of the entry (name with or without .yaml; marks is the engine's own).
+        name: str = None,  # The name of the record.
+        value = None,  # Its value (a plain number is kept as a number: 5, 1.5; 1.10 stays text).
+        start_date: str = None,  # Since when it holds (else: since the entry was written).
+        record: dict = None,  # More keys of the record (--record.<key>=<value>; typed as --value is).
+        records: list = None,  # Several records at once (from Python or a file).
+        data: dict = None,  # A whole dictionary instead of records: a snapshot (--data.<key>=<value>; typed as --value is).
+        tag: str = None,  # A short neutral word after the moment in the entry's name (import, web ...; no time of day).
+        by: str = None,  # Who writes it: <alias>,<UID> (kept inside the record; else the key `person` of the home's default config).
+        corrects: str = None,  # The entry this one corrects: it stands at that entry's place in the timeline.
+        reason: str = None,  # Why (kept with the correction).
+        precision: str = None,  # day | second: how fine the entry's name is (else the artifact's or the category's ck_time, else second).
+        folder: str = 'ck',  # The folder of the dated entries: a name inside the artifact.
+        tags: str = None,  # Optional tag filter.
+    ):
+        """
+            A NEW dated entry of an artifact: ck/<the moment written, UTC>[-<tag>]/<file>. Nothing is ever written
+            over an entry that is there - of two writers of one second each gets a name of its own; a fix of a past
+            entry is a new entry that says which one it corrects (--corrects, or the command ck_fix). In a protected
+            repository the entry is written sealed.
+
+            One variable (--name, --value) is written with who wrote it, when (with the time zone) and which values of
+            it stood there: a reader then knows whether a later value replaces an earlier one or is a second opinion.
+            Where the file is a whole dictionary (a snapshot), the one variable is set in it, by a mark of the new
+            entry. Several records at once, or a whole dictionary, are written as they come (an import).
+
+            Returns:
+                dict: return, artifact, entry (the name of the new entry), file.
+        """
+        return self._ck_new(ctx, 'adding a dated entry', arg1, file, name, value, start_date, record, records, data, tag, by,
+                            corrects, reason, precision, folder, tags)
+
+    ############################################################
+    def ck_fix_(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str = None,  # Artifact alias or UID.
+        entry: str = None,  # The entry that was wrong (its folder name).
+        file: str = None,  # The file of the entry (name with or without .yaml).
+        name: str = None,  # The name of the record.
+        value = None,  # Its right value.
+        start_date: str = None,  # Since when it holds (else: as the record that it corrects - same file and name).
+        record: dict = None,  # More keys of the record (--record.<key>=<value>).
+        records: list = None,  # Several records at once.
+        data: dict = None,  # The right whole dictionary, for a snapshot (--data.<key>=<value>).
+        tag: str = None,  # A short neutral word after the moment in the new entry's name.
+        by: str = None,  # Who fixes it.
+        reason: str = None,  # Why.
+        folder: str = 'ck',  # The folder of the dated entries: a name inside the artifact.
+        tags: str = None,  # Optional tag filter.
+    ):
+        """
+            A past entry fixed - by a NEW entry that corrects it; the entry that was wrong stays as it is, so what
+            was read before can be read again (--known_at). The new entry holds only the records that change, and
+            stands at the place of the corrected entry: later entries still win over it. A record that names no
+            --start_date holds from when the record it corrects holds.
+
+            Returns:
+                dict: return, artifact, entry (the name of the new entry), file.
+        """
+        if not entry:
+            return {'return':1, 'error':'which entry was wrong? --entry=<its folder name> (cx <category> ck <artifact> --timeline lists them)'}
+
+        return self._ck_new(ctx, 'fixing a dated entry', arg1, file, name, value, start_date, record, records, data, tag, by,
+                            entry, reason, 'second', folder, tags)
+
+    ############################################################
+    def ck_mark_(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str = None,  # Artifact alias or UID.
+        entry: str = None,  # The entry the mark is about (its folder name).
+        skip: bool = False,  # Do not use the entry (or one record of it).
+        unskip: bool = False,  # Use it again; the word `right` is taken back too.
+        right: bool = False,  # This record is the right one: it is used, and the values that stand beside it are set aside.
+        wrong: bool = False,  # This record is wrong: the same as --skip.
+        undecided: bool = False,  # Take the word about it back: the same as --unskip.
+        id: str = None,  # Only the record with this id (as `open` and --explain say it; the entry is found by it).
+        uuid: str = None,  # Only the record with this uuid.
+        name: str = None,  # Only the record with this name.
+        reason: str = None,  # Why.
+        by: str = None,  # Who marks it.
+        tag: str = None,  # A short neutral word after the moment in the new entry's name.
+        folder: str = 'ck',  # The folder of the dated entries: a name inside the artifact.
+        tags: str = None,  # Optional tag filter.
+    ):
+        """
+            An entry, or one record of it, said to be right or wrong (or neither again) - by a NEW entry that holds the
+            mark; the marked entry stays as it is. The newest mark that is about a record holds (an unskip of an entry takes back
+            the skips of its records too); a read with --known_at before the mark does not see it, and a read that a
+            skip took a record from says so (skipped). A mark that would change nothing is refused.
+
+            Returns:
+                dict: return, artifact, entry (the name of the new entry).
+        """
+        from . import protected as _pr
+
+        con = ctx['control'].get('con', False)
+
+        artifact, e = self._ck_target(ctx, arg1, tags, 'marking a dated entry', folder)
+        if e: return e
+
+        words = [w for w, on in (('skip', skip or wrong), ('unskip', unskip or undecided), ('valid', right)) if on]
+        if len(words) != 1 or not (entry or id):
+            return {'return':1, 'error':'which entry, and which word? --entry=<its folder name> (or --id=<the id of a record>) with '
+                                        '--right, --wrong or --undecided (--skip and --unskip are the same as the last two)'}
+
+        try:
+            made, entry = _pr.ck_word(artifact['path'], words[0], entry, id, uuid, name, self._ck_by(by), reason, folder, tag)
+        except Exception as ex:
+            return {'return':1, 'error':f'marking a dated entry: {ex}'}
+
+        p = artifact.get('cmeta_ref_parts') or {}
+        if con:
+            said = {'skip': 'is wrong and no longer counts', 'unskip': 'is undecided again', 'valid': 'is the right one'}[words[0]]
+            print(f'cMeta info: entry {folder}/{made} written: {entry}' + (f' ({id or uuid or name})' if id or uuid or name else '') + f' {said}')
+
+        return {'return':0, 'artifact': '%s,%s' % (p.get('artifact_alias'), p.get('artifact_uid')), 'entry': made}
+
+    ############################################################
+    def ck_open_(
+        self,
+        ctx: dict,  # cMeta context.
+        arg1: str = None,  # Artifact alias or UID, with wildcards (default: every artifact of the category).
+        by: str = None,  # Only the values that this person wrote one of (<alias>,<UID>; `me`: the person of this home).
+        folder: str = 'ck',  # The folder of the dated entries: a name inside the artifact.
+        tags: str = None,  # Optional tag filter.
+    ):
+        """
+            The values that wait for a person: where two people wrote about one variable and neither had seen the
+            other's value. A read uses the later one and goes on; here they are listed over many artifacts, each with
+            the command that says which one is right (ck_mark --right / --wrong).
+
+            Returns:
+                dict: return, open ([{artifact, uid, record, used, others}]), artifacts (how many were read).
+        """
+        from . import protected as _pr
+
+        con = ctx['control'].get('con', False)
+        ctx['control']['con'] = False
+
+        r = self.find_(ctx, arg1, tags=tags)
+        if r['return']>0: return r
+
+        me = self._ck_by(None if str(by).strip().lower() == 'me' else by) if by else None
+        if by and not me:
+            return {'return':1, 'error':'who am I? The key `person` of the default config is not set: cx config set default --meta.person=<alias>,<UID>'}
+        uid = (me or '').rpartition(',')[2].strip()
+
+        rows, read, passed = [], 0, []
+        for artifact in r['artifacts']:
+            try:
+                if not os.path.isdir(_pr.ck_folder(artifact['path'], folder)):
+                    continue
+                read += 1
+                found = _pr.open_of(artifact['path'], folder) if _pr.may_wait(artifact['path'], folder) else []
+            except Exception as e:
+                passed.append({'path': artifact['path'], 'error': str(e)})
+                continue
+            p = artifact.get('cmeta_ref_parts') or {}
+            for o in found:
+                if uid and not any(str(x.get('by') or '').rpartition(',')[2].strip() == uid for x in [o['used']] + o['others']):
+                    continue
+                rows.append(dict(o, uid = p.get('artifact_uid')))
+
+        if con:
+            if rows:
+                _pr.say_open(rows, most = len(rows), used = False)
+            else:
+                print(f'cMeta info: no value needs a decision ({read} artifact(s) with dated entries read)')
+            for x in passed:
+                print(f'cMeta warning: not read: {x["path"]}: {x["error"]}')
+
+        return dict({'return':0, 'open': rows, 'artifacts': read}, **({'not_read': passed} if passed else {}))
+
+    ############################################################
     def ck_(
         self,
         ctx: dict,  # cMeta context.
         arg1: str = None,  # Artifact alias or UID.
-        as_at: str = None,  # The date to read as of (YYYY, YYYYMM, YYYYMMDD, YYYY-MM-DD; padded to the end of its period).
+        as_at: str = None,  # The moment to read as of (YYYY, YYYYMM, YYYYMMDD, YYYY-MM-DD, with a time in UTC: 20261210-1300; a date is padded to the end of its period).
         file: str = None,  # Only the records of this file of the entries (name with or without .yaml).
         entries: bool = False,  # The dated entries themselves, not their records.
         planned: bool = False,  # Keep records whose start_date is later than the date.
-        folder: str = 'ck',  # The folder of the dated entries.
+        folder: str = 'ck',  # The folder of the dated entries: a name inside the artifact.
         tags: str = None,  # Optional tag filter.
         yaml: bool = False,  # Output as YAML instead of JSON.
+        known_at: str = None,  # How much of what was written counts: everything (default), a moment, or as_at (what a read at that moment gave).
+        strict: bool = False,  # Values that nobody has decided on, and problems, are an error.
+        pin: list = None,  # Choose an entry by hand: --pin+=<name>@<entry>, --pin+=<file>:<name>@<entry>, --pin+=*@<entry>.
+        explain: bool = False,  # Also what the read used and what it set aside (used, alternatives).
+        timeline: bool = False,  # The entries as they stand in the timeline (what corrects an entry right after it).
     ):
         """
-            The dated records of any artifact (its ck/<YYYYMMDD>[-<tag>]/ entries), as of a date - sealed ones too when
-            their repository is open for the call. Without --as_at: the date of the run when one is set, else today
-            (--entries: every entry).
+            The dated records of any artifact (its ck/<YYYYMMDD>[-<HHMMSS>][-<tag>]/ entries), as of a moment - sealed
+            ones too when their repository is open for the call. Without --as_at: the date of the run when one is set,
+            else today - the later of this machine's day and the UTC day, in which entries are named (--entries and
+            --timeline: every entry).
+
+            An entry is never changed. A later entry may correct an earlier one or mark it as skipped; --known_at says
+            how much of that counts: everything by default (the best values known now for the moment asked),
+            --known_at=as_at what a read at that moment gave. Without --known_at: the known_at of the run when its
+            outermost call named one. The answer says both moments as they resolved (known_at to the second): given
+            back, they give the same answer and the same hash whatever was written since.
 
             Returns:
-                dict: return, artifact, as_at, entries ([{name, day, tag, files}]) or records ([{..., _entry, _file}]).
+                dict: return, artifact, as_at, known_at, entries ([{name, day, tag, files}]) or records ([{..., _entry,
+                _file}]) and snapshots, hash (of the records, snapshots and pins that the read used); open (values of
+                one variable that stand beside each other until a person says which one is right: ck_mark), repeats,
+                skipped (what a skip took), problems (what the read passed over), pins when there are any.
         """
         from . import protected as _pr
 
@@ -1851,21 +2182,85 @@ class Category(InitCategory):
         artifact = r['artifacts'][0]
 
         try:
-            # without a date: the date of the run, else today - planned records left out unless --planned;
-            # --entries without a date lists every entry
-            date = _pr.norm_date(as_at) if as_at not in (None, '') else (_pr.as_at() or (None if entries else _pr.today()))
+            _pr.ck_folder(artifact['path'], folder)
         except ValueError as e:
-            return {'return':1, 'error':str(e)}
+            return {'return':1, 'error':f'reading dated entries refused: {e}'}
+
+        # the words that a list of entries does not use are refused, not dropped
+        if timeline:
+            idle = [w for w, v in (('--entries', entries), ('--file', file), ('--planned', planned), ('--strict', strict),
+                                   ('--explain', explain), ('--pin', pin)) if v]
+            if idle:
+                return {'return':1, 'error':'--timeline shows the entries as they stand, by --as_at and --known_at: it does not take ' + ', '.join(idle)}
+        elif entries:
+            idle = [w for w, v in (('--strict', strict), ('--explain', explain), ('--pin', pin)) if v]
+            if idle:
+                return {'return':1, 'error':'--entries lists the entries, by --as_at and --known_at: it does not take ' + ', '.join(idle)}
+
+        if known_at in (None, ''):
+            known_at = _pr.run_known()              # "as known then" for the whole run
+
+        try:
+            if as_at in (None, ''):
+                # no date: the date of the run, else today - planned records left out unless --planned; a list of
+                # entries without a date holds every entry
+                date = _pr.run_day() or (None if entries or timeline else _pr.ck_day())
+            elif _pr.date_handed() and str(as_at) == _pr.as_at():
+                # the date of the run, as the engine hands it on - with its time when the run was started with one
+                date = _pr.run_moment() or _pr.run_day()
+            elif str(as_at).strip().lower() in ('today', 'now'):
+                date = _pr.ck_day()
+            elif _pr.with_time(as_at):
+                date = _pr.moment(as_at)            # a moment with a time is read to the second
+            else:
+                date = _pr.moment(as_at)[:8]        # this call's own day: to its end
+        except ValueError as e:
+            return {'return':1, 'error':f'--as_at={as_at}: {e}'}
+
+        try:
+            if known_at not in (None, '') and str(known_at).strip().lower() != _pr.AS_AT:
+                _pr.moment(known_at)
+        except ValueError as e:
+            return {'return':1, 'error':f'--known_at={known_at}: {e} - or the word as_at (what was known at the moment asked)'}
+
+        pins = {}
+        for item in ([pin] if isinstance(pin, str) else pin or []):
+            what, sep, entry = str(item).rpartition('@')
+            if not sep or not what or _pr.entry_of(entry) is None:
+                return {'return':1, 'error':f'a pin is <name>@<entry> (or *@<entry>): "{item}"'}
+            pins[what] = entry
 
         p = artifact.get('cmeta_ref_parts') or {}
         result = {'return':0, 'artifact': ('%s,%s' % (p['artifact_alias'], p['artifact_uid'])) if p.get('artifact_alias') and p.get('artifact_uid')
-                  else artifact['cmeta'].get('artifact'), 'as_at': date}
+                  else artifact['cmeta'].get('artifact'), 'as_at': date, 'known_at': None}
 
-        if entries:
-            result['entries'] = [{k: e[k] for k in ('name', 'day', 'tag', 'files')} for e in _pr.entries(artifact['path'], date, folder)]
-        else:
-            result['records'] = _pr.records(artifact['path'], date, file = file, folder = folder, planned = planned)
-            result['snapshots'] = _pr.snapshots(artifact['path'], date, file = file, folder = folder)
+        try:
+            # one look at the artifact: each entry is listed and each of its files parsed once for this call
+            with _pr.one_pass():
+                if timeline:
+                    result['timeline'] = _pr.timeline(artifact['path'], known_at, folder, date)
+                    result['known_at'] = _pr.moments(artifact['path'], date or 'now', known_at, folder)['known_at']
+                elif entries:
+                    result['entries'] = [{k: e[k] for k in ('name', 'day', 'tag', 'files')} for e in _pr.entries(artifact['path'], date, folder, known_at)]
+                    result['known_at'] = _pr.moments(artifact['path'], date, known_at, folder)['known_at']
+                else:
+                    st = _pr.state(artifact['path'], date, known_at, file, folder, planned, strict, pins)
+                    result['records'] = st['records']
+                    result['snapshots'] = st['snapshots']
+                    result['known_at'] = st['known_at']
+                    result['hash'] = st['hash']
+                    for k in ('open', 'repeats', 'skipped', 'problems', 'pins'):
+                        if st[k]:
+                            result[k] = st[k]
+                    if explain:
+                        result['used'], result['alternatives'] = st['used'], st['alternatives']
+                    if _pr.in_outermost():
+                        _pr.open_values(clear = True)       # (they are said in `open` already)
+        except ValueError as e:
+            return {'return':1, 'error':str(e)}
+        except Exception as e:
+            # no read ends in a traceback: whatever the reader could not do is the error of this command
+            return {'return':1, 'error':f'the dated entries could not be read ({type(e).__name__}): {e}'}
 
         if con:
             data = {k: v for k, v in result.items() if k != 'return'}
@@ -1874,7 +2269,7 @@ class Category(InitCategory):
                 print (_yaml.dump(data, indent=2, sort_keys=False, allow_unicode=True))
             else:
                 import json
-                print (json.dumps(data, indent=2, ensure_ascii=False))
+                print (json.dumps(data, indent=2, ensure_ascii=False, default=str))
 
         return result
 

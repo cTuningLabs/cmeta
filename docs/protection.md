@@ -156,7 +156,9 @@ cx protection.key take example-team-key colleague-key          # their copy is d
 
 - `give` needs someone who holds the key. `take` needs no key; the last copy is not taken without `--force`.
 - What a person opened before, they may have kept, and an older copy of the key artifact still holds their
-  copy. Where that matters, the team gets a new key and its files are sealed again.
+  copy. Where that matters, the team gets a new key (step 3) and its files are sealed again: for the protected
+  repositories of a cMeta home that is one command, `cx protection rekey_all <the team's key> --instead=<the new one>`
+  ([protected-repositories.md](protected-repositories.md), section 6).
 
 ## 7. What a command never does
 
@@ -179,8 +181,8 @@ cx protection.key take example-team-key colleague-key          # their copy is d
   a file for it.
 - A whole repository that the engine seals and opens by itself has its own page:
   [protected-repositories.md](protected-repositories.md).
-- Not there yet: an artifact sealed with a key of its own, a new key for a team with its files sealed again in one
-  command, and carrying your copy of a team's key to another machine.
+- Not there yet: an artifact sealed with a key of its own, single files sealed for a team (section 5) sealed again for
+  its new key in one command, and carrying your copy of a team's key to another machine.
 
 ## 9. Check a machine
 

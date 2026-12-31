@@ -18,6 +18,11 @@ class InitCategory:
     Initialize Category without artifact management functions
     """
 
+    # The code of a category that keeps it in dated entries (`api_dated: yes`): the name of the entry that this
+    # code is of and the entry's folder - None for code of the folder `api`, and for every other category.
+    code_entry = None
+    code_path = None
+
     def __init__(
         self,
         cm = None,  # CMeta instance. If None, creates a new one.
@@ -73,6 +78,16 @@ class InitCategory:
 
             module_path = os.path.dirname(module_file_path)
             path = os.path.dirname(module_path)
+
+            # The code of a dated entry of the category (<category>/ck/<entry>/api/v<N>.py), as the engine loaded
+            # it: the place of the category stays the category's own folder - what its code reads there is found
+            # as before -, and the entry is said beside it (code_entry, code_path: the entry's folder)
+            dated = utils.sys.dated_code(module_file_path)
+            if dated is not None and not module_name.startswith('category_api_v'):
+                path = dated['category_dir']
+                category_module_name = '___' + os.path.basename(path) + '___.api.' + module_name + '@' + dated['entry']
+                self.code_entry = dated['entry']
+                self.code_path = dated['folder']
 
             extra_text = ''
 

@@ -27,6 +27,11 @@ TRASH_ALIAS = 'cmeta-duplicate-uids-trash'
 TRASH_NAME = 'cx repo duplicates: the copies of artifacts settled there, one folder per copy'
 TRASH_GENERATOR = {'method': 'script', 'script': 'cx repo duplicates (the cMeta engine)'}
 
+# ... and where "cx repo exchange" puts what it replaces or removes in one of the two copies
+KEEP_CATEGORY = 'result,6567e4df4d04488a'                # (the cache and tmp are there to be cleaned: this is not)
+KEEP_NAME = 'cx repo exchange: the versions of files that it replaced or removed, one folder per run'
+KEEP_GENERATOR = {'method': 'script', 'script': 'cx repo exchange (the cMeta engine)'}
+
 
 def _leaves(cm, repo_path, path, entry_only = False):
     """
@@ -3601,6 +3606,350 @@ class Category(InitCategory):
             return {'return':0}
 
         return self.cm.repos.index(clean=False, con=False, add_repo_paths=paths)
+
+    ###############################################################################################
+    def exchange(
+        self,
+        params,  # Input parameters dictionary.
+    ):
+        """
+            Two copies of ONE repository, in two folders of this machine, give each other what each lacks - without
+            git, and nothing is written over.
+
+                cx repo exchange <repository> --with=<the folder of its other copy> --dry_run    # what would move
+                cx repo exchange <repository> --with=<the folder of its other copy>              # both directions
+
+            A file that one side lacks is copied to it. A file that differs is taken only where the lists of the two
+            copies prove which version follows the other one; else it is a conflict, said and left as it is. Of a data
+            file of a dated entry (ck/<day>/) both versions are kept then, on both sides: one at its path, the other one
+            beside it (facts~<when it was written>-<12 digits of its content>.yaml). A file that went on one side is said
+            and stays on the other. What is not known as plain data - the folder of a category, a file of code, settings
+            of a tool or of the engine, lines that say what runs - is said and stays where it is.
+            Links, names that not every system holds and names that differ in capitals alone are refused. What is
+            replaced or removed is kept in this home first (the artifact cmeta-exchange-kept of its own repository).
+            Each copy has its list (cx repo entries): make the first exchange right after the folder was copied.
+
+            A protected repository travels sealed, its key is not needed; a sealed-only one moves without its key
+            only where one side follows the other whole. Where the key opens (CMETA_PROTECTION_AUTO=yes, or keys
+            that a program hands) also what both sides sealed is brought together, and what a sealed file says is
+            looked at before it moves. Without the key it moves unseen (`not_looked_into`): to look before, run the same
+            command with --dry_run where the key opens.
+
+            Words:
+                --with=<folder>     the other copy (its _cmr.yaml names the same UID)
+                --dry_run           say it, write nothing
+                --one_way=to|from   only towards the other copy, only from it
+                --only=<pattern>    only these paths (a folder, or a pattern with *; several with commas)
+                --take_code         what is not known as plain data moves too (after a look at it)
+                --take_removals     a file that was removed on one side is removed on the other
+                --bring_back        a file that was removed on one side is copied back to it
+                --first             two copies of a sealed-only repository that never exchanged anything, and are
+                                    both what they should be
+
+            Args:
+                params: Input parameters dictionary.
+
+            Returns:
+                dict: A cMeta dictionary with the following keys:
+                    - **return** (int): 0 if success, >0 if error.
+                    - **error** (str): Error message if `return > 0`. A conflict is no error: a program looks for
+                      records of `left` whose `kind` is 'conflict'.
+                    - **moved** (list): What moved (with dry_run: what would): `path`, `to` ('here' or 'there'),
+                      `kind` ('new', 'newer', 'twice': the same content, sealed twice, 'both': one of two versions of a
+                      dated file, 'told': _versions.yaml beside it, the values that somebody wrote over, 'back',
+                      'remove'), `why`.
+                    - **both** (list): The dated files that both sides changed, each once: `path`, `beside` (the path of
+                      the second version), `stays` (whose version lies at the path: 'here' or 'there').
+                    - **left** (list): What was said and left: the same, `kind` 'conflict', 'removed', 'code', 'refused',
+                      'waits' (in clear in a protected repository), 'left' (not asked for, or it waits for another file).
+                    - **failed** (list): What could not be moved, and why (the same command goes on with it): then
+                      `return` is 1.
+                    - **stopped** (str | None): Why the run ended before its end, with files moved (a full drive).
+                    - **not_looked_into** (list): Sealed files that moved unseen, as the key does not open: they may
+                      hold lines that say what runs.
+                    - **first** (bool): The two lists know of no exchange of these copies before this one.
+                    - **kept_in** (str | None): The folder with what was replaced or removed.
+                    - **notes** (list), **odd_lines** (dict): What else a person should know; the lines of each list
+                      that cannot be read.
+                    - **here**, **there**, **uid**, **same**, **indexed**, **run**.
+
+            Raises:
+                Exception: Propagated runtime errors, if any.
+        """
+        from cmeta import exchange as ex
+        from cmeta import protected as pr
+
+        con = params['ctx'].get('control', {}).get('con', False)
+        words = ('with', 'dry_run', 'one_way', 'only', 'take_code', 'take_removals', 'bring_back', 'first')
+
+        root, uid, error = self._one_copy(params, words)
+        if error is not None: return error
+
+        other, one_way, only = params.get('with'), params.get('one_way'), params.get('only') or []
+
+        if not isinstance(other, str) or not other.strip():
+            return {'return':1, 'error':'--with=<folder>: the folder of the other copy of this repository, on this machine'}
+        if not os.path.isdir(other):
+            return {'return':1, 'error':f'--with: {"no folder" if os.path.lexists(other) else "there is nothing at"} {os.path.abspath(other)} - it names the folder '
+                                        'of the other copy of this repository, on this machine'}
+        if one_way not in (None, '', 'to', 'from'):
+            return {'return':1, 'error':'--one_way=to (only towards the other copy) or --one_way=from (only from it)'}
+        if params.get('take_removals') and params.get('bring_back'):
+            return {'return':1, 'error':'--take_removals or --bring_back: one of them (--only=<pattern> says for which files)'}
+
+        only = [x.strip() for x in only.split(',')] if isinstance(only, str) else [str(x) for x in only]
+
+        # The key that the call holds (never asked for), and whether the key file of the other copy holds the same one
+        row = pr.row_of(root)
+        if row is not None and (row.get('gone') or row.get('strange')):
+            return {'return':1, 'error':f'the protected repository in {root} stays locked on this machine ("cx protection status" says why): nothing is moved'}
+
+        key = pr.key_of(row) if row is not None else None
+
+        def same_key(folder):
+            got = {}
+            r = self.cm.access({'category':'protection', 'command':'open', 'arg1': os.path.join(folder, pr.KEY_FILE),
+                                'unattended': True, 'into': got, 'con': False})
+            if r['return']>0: return None
+            try:
+                return pr.key_in_file(got.pop('content', b'') or b'', uid) == key
+            except pr.Refused:
+                return False
+
+        try:
+            report = ex.exchange(root, other, uid=uid, key=key, same_key=same_key, dry_run=bool(params.get('dry_run')),
+                                 one_way={'to': ex.THERE, 'from': ex.HERE}.get(one_way), only=[x for x in only if x],
+                                 take_code=bool(params.get('take_code')), take_removals=bool(params.get('take_removals')),
+                                 bring_back=bool(params.get('bring_back')), first=bool(params.get('first')), keep=self._exchange_keep)
+        except (ex.Refused, pr.Refused, OSError) as e:
+            return {'return':1, 'error':f'{e}'}
+
+        report['indexed'] = False
+
+        if not report['dry_run'] and (report['unfinished_before'] or any(x['to'] == ex.HERE for x in report['moved'])):
+            pr.refresh()
+            r = self.cm.access({'category': params['ctx']['category'], 'command': 'reindex', 'arg1': root, 'con': False})
+            if r['return']>0:
+                if con: self._say_exchange(report)
+                return dict(report, **{'return':1, 'error':f'the files are there, and the repository was not indexed again ({r.get("error")}): cx repo reindex {root}'})
+            report['indexed'], report['duplicates'] = True, r.get('duplicates') or []
+
+        if con:
+            self._say_exchange(report)
+
+        if report['failed'] or report['stopped']:
+            some = '; '.join(f'{x["path"]}: {x["why"]}' for x in report['failed'][:20])
+            if len(report['failed']) > 20: some += f'; ... and {len(report["failed"]) - 20} more'
+            error = (f'{some} - ' if some else '') + f'{len(report["failed"])} file(s) could not be moved'
+            if report['stopped']:
+                error = f'the run stopped ({report["stopped"]}) after {len(report["moved"])} file(s) were moved: {error}'
+            return dict(report, **{'return':1, 'error':f'{error}: the same command goes on with it'})
+
+        return dict(report, **{'return':0})
+
+    def entries(
+        self,
+        params,  # Input parameters dictionary.
+    ):
+        """
+            The list of what a repository held: `.cmeta-entries.jsonl` in its folder, only ever added to - one line
+            per version of a file (path, sha256, size, when and on which machine it was first seen), one for a file
+            that went. "cx repo exchange" goes by it.
+
+                cx repo entries <repository>            # bring it up to date (it is begun where there is none)
+                cx repo entries <repository> --check    # what changed since, behind its back - nothing is written
+                cx repo entries <repository> --anew     # the list of before goes to this home's keep, a new one is begun
+
+            A list that is lost costs no file: a new one is begun with what lies there. Nothing is known of before
+            then - a file that was removed on purpose comes back from the other copy, and one that differs is a
+            conflict.
+
+            Args:
+                params: Input parameters dictionary.
+
+            Returns:
+                dict: A cMeta dictionary with the following keys:
+                    - **return** (int): 0 if success, >0 if error.
+                    - **error** (str): Error message if `return > 0`.
+                    - **list** (str): The path of the list; **there** (bool): whether there is one.
+                    - **files** (int): The files that lie there now.
+                    - **new**, **changed**, **gone** (list): Paths, against the list as it was.
+                    - **left_out** (list): What is not listed, and why.
+                    - **odd_lines** (int): Lines of the list that cannot be read; **unfinished** (bool): an exchange
+                      was cut; **of_clear_files** (int): lines from before the repository was protected.
+
+            Raises:
+                Exception: Propagated runtime errors, if any.
+        """
+        from cmeta import exchange as ex
+        from cmeta import protected as pr
+
+        con = params['ctx'].get('control', {}).get('con', False)
+
+        root, uid, error = self._one_copy(params, ('check', 'anew'))
+        if error is not None: return error
+
+        check = bool(params.get('check'))
+        if check and params.get('anew'):
+            return {'return':1, 'error':'--check or --anew: one of them'}
+
+        try:
+            row = pr.row_of(root)
+            r = ex.entries(root, check=check, anew=self._exchange_keep if params.get('anew') else None, key=pr.key_of(row) if row else None)
+        except (ex.Refused, OSError) as e:
+            return {'return':1, 'error':f'{e}'}
+
+        if con:
+            if check and not r['there']:
+                print (f'No list yet: "cx repo entries" begins it ({r["list"]})')
+            else:
+                since = 'changed behind the list' if check else 'added to the list'
+                for word in ('new', 'changed', 'gone'):
+                    for path in r[word]:
+                        print (f'  {word:<8}{path}')
+                print (f'{r["files"]} file(s); {since}: {len(r["new"])} new, {len(r["changed"])} changed, {len(r["gone"])} gone ({r["list"]})')
+            for x in r['left_out']:
+                print (f'  not listed: {x["path"]} - {x["why"]}')
+            if r['odd_lines']:
+                print (f'cMeta warning: {r["odd_lines"]} line(s) of the list cannot be read: what they said is not known')
+            if r['unfinished']:
+                print ('cMeta warning: an exchange was cut before its end: the same command goes on with it')
+            if r['of_clear_files']:
+                print (f'cMeta warning: the list holds {r["of_clear_files"]} hash(es) of files from before the repository was protected - who '
+                       f'can guess such a file can confirm it by its hash: "cx repo entries <repository> --anew" begins a new list')
+
+        return dict(r, **{'return':0})
+
+    def _one_copy(self, params, words):
+        """The folder and the registered UID of the repository that `exchange` and `entries` are asked about: (root, UID,
+        None), or (None, None, the error). For a shell, or a call with no scope: the two commands read and write a
+        whole repository, and a folder that the caller names."""
+        from cmeta import protected as pr
+
+        def refused(why):
+            return None, None, {'return':1, 'error':why}
+
+        unknown = sorted(x for x in params if x not in words and x not in ('ctx', 'arg1') and not str(x).startswith('_'))
+        if unknown:
+            return refused(f'unknown: {", ".join(unknown)} (the words: {", ".join(words)})')
+
+        why = self.cm.repos.managing_refused()
+        if why: return refused(why)
+
+        if self.cm.repos.given:
+            return refused('done from a shell, or by a call without a scope')
+
+        name = params.get('arg1')
+        if not isinstance(name, str) or not name.strip():
+            return refused('name the repository: its alias, UID or alias,UID')
+
+        # (found with the lock set aside, as the commands of the category protection find it: a protected repository
+        # whose key is not here is hidden from every reading, and is carried all the same)
+        pr.home_of(self.cm)
+        pr.suspend(True)
+        try:
+            r = self.cm.access({'category': params['ctx']['category'], 'command': 'find', 'arg1': name, 'con': False})
+        finally:
+            pr.suspend(False)
+        if r['return']>0: return None, None, r
+
+        found = r.get('artifacts') or []
+        if len(found) != 1:
+            return refused(f'"{name}" names {len(found)} repositories: name one by alias,UID')
+
+        root = found[0]['path']
+        if self.cm.repos._same_path(root, self.cm.repos._this_internal_repo_path() or ''):
+            return refused('the engine\'s own repository comes with the engine')
+
+        return root, str(found[0]['cmeta_ref_parts']['artifact_uid']).lower(), None
+
+    def _exchange_keep(self):
+        """The folder of this home that takes what an exchange replaces or removes: an artifact of the home's own repository,
+        marked permanent - no clean-up of the cache and no delete takes it. A person empties it by hand."""
+        from cmeta import exchange as ex
+
+        for again in (False, True):
+            r = self.cm.own_artifact(KEEP_CATEGORY, ex.KEEP_ALIAS, meta = {'name': KEEP_NAME, 'permanent': True, 'generator': dict(KEEP_GENERATOR)})
+            if r['return'] == 0 and os.path.isdir(r['path']):
+                return r['path']
+            if r['return'] == 0 and not again:
+                # (a person removed the whole folder: the index still names it)
+                self.cm.access({'category': 'repo,f4f792ab40c7498f', 'command': 'reindex', 'arg1': (self.cm.repos.own_repo() or {}).get('path', ''), 'con': False})
+
+        raise OSError(f'no place in this home for what is replaced or removed ({r.get("error", "")}): nothing was moved')
+
+    def _say_exchange(self, report):
+        """The report of an exchange at a console."""
+        from cmeta import exchange as ex
+        from cmeta import protected as pr
+
+        dry = report['dry_run']
+        print (f'here:  {report["here"]}')
+        print (f'there: {report["there"]}')
+        print ('')
+
+        if report['unfinished_before']:
+            print ('The exchange before this one was cut: this one goes on with it')
+        if report['first']:
+            print ('The first exchange that the lists of these two copies know of: what differs is a conflict (of a dated file both versions are kept), unless they prove which one is newer')
+
+        words = {'new': '', 'newer': 'the newer version', 'twice': 'the same content, sealed twice', 'both': 'both versions are kept',
+                 'told': 'which values somebody wrote over', 'back': 'brought back', 'remove': 'removed'}
+        for x in report['moved']:
+            arrow = {'here': '<-', 'there': '->'}[x['to']]
+            print (f'  {arrow} {x["path"]}' + (f'  ({words[x["kind"]]})' if words[x['kind']] else ''))
+
+        if report['both']:
+            print ('')
+            print (f'BOTH VERSIONS {"WOULD BE" if dry else "ARE"} KEPT - dated files that both sides changed: {len(report["both"])} ({ex.WHAT_DIFFERS})')
+            for x in report['both']:
+                print (f'  {x["path"]} (as it was {x["stays"]}), and beside it {x["beside"].rpartition("/")[2]}')
+
+        kinds = (('conflict', 'CONFLICT - left as it is on both sides'), ('removed', 'REMOVED ON ONE SIDE - stays (--take_removals, --bring_back)'),
+                 ('code', 'CODE, OR NOT KNOWN AS PLAIN DATA - not taken (--take_code, after a look at it)'), ('refused', 'REFUSED'),
+                 ('waits', 'WAITS IN CLEAR - not carried'), ('left', 'NOT MOVED THIS TIME'))
+        for kind, title in kinds:
+            some = [x for x in report['left'] if x['kind'] == kind]
+            if some:
+                print ('')
+                print (f'{title}: {len(some)}')
+                for x in some:
+                    print (f'  {x["path"]}' + (f' - {x["why"]}' if x.get('why') else ''))
+                if kind == 'conflict':
+                    print (f'  To settle one: {ex.TO_SETTLE}')
+                    if any(x['path'].endswith(pr.SUFFIX) for x in some):
+                        print (f'  Of {ex.SEALED_TOO}')
+
+        if report['not_looked_into']:
+            some = report['not_looked_into']
+            print ('')
+            print (f'SEALED, NOT LOOKED INTO - {"would move" if dry else "moved"} unseen, and may hold lines that say what runs: {len(some)}')
+            for path in some[:10]:
+                print (f'  {path}')
+            if len(some) > 10:
+                print (f'  ... and {len(some) - 10} more (all of them: -j)')
+            print ('  To look before anything moves: the same command with --dry_run where the key opens')
+
+        if report['failed']:
+            print ('')
+            print (f'FAILED - the same command goes on with them: {len(report["failed"])}')
+            for x in report['failed']:
+                print (f'  {x["path"]} ({x["to"]}) - {x["why"]}')
+
+        to = {side: len([x for x in report['moved'] if x['to'] == side]) for side in ('here', 'there')}
+        print ('')
+        print (f'{"Would move" if dry else "Moved"}: {to["there"]} there, {to["here"]} here; {report["same"]} the same')
+        if report['kept_in']:
+            print (f'What was replaced or removed is kept in {report["kept_in"]}')
+        for note in report['notes']:
+            print (f'cMeta warning: {note}')
+        for side in ('here', 'there'):
+            if report['odd_lines'][side]:
+                print (f'cMeta warning: {report["odd_lines"][side]} line(s) of the list of the copy in {report[side]} cannot be read: what they said is not known')
+        if report.get('duplicates'):
+            print (f'cMeta warning: {len(report["duplicates"])} folder(s) carry a UID that another folder of this home carries: cx repo duplicates')
+        if to['there'] and not dry:
+            print ('The home that uses the other copy indexes it again: cx repo reindex <repository>')
 
     ###############################################################################################
     def scope(
