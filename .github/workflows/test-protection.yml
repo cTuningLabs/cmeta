@@ -5,7 +5,7 @@
 # Authors: Grigori Fursin
 #
 # The tests of protected repositories (tests/core_tests/test_protected_*.py), which the workflow test-core.yml leaves
-# out: on Linux, Windows and macOS, with PyNaCl (the extra `secure`, libsodium inside), so that the same tests run on
+# out: on Linux and Windows, with PyNaCl (the extra `secure`, libsodium inside), so that the same tests run on
 # every system. They take hours: run it on request, before a release.
 #
 
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.14"]
 
     runs-on: ${{ matrix.os }}

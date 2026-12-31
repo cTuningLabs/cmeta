@@ -179,7 +179,8 @@ def test_the_smtp_password_file_by_cref(server):
     utils = os.path.join(os.path.dirname(os.path.abspath(cmeta.__file__)), 'internal-repo', 'category', 'utils')
     app.cfg['login_smtp_password_file'] = ['{{{category::utils', '234ce5e3262e4d52}}}/_cmeta.yaml']
     client.portal.call(app._resolve_cfg_paths)
-    assert os.path.normcase(app.cfg['login_smtp_password_file']) == os.path.normcase(os.path.join(utils, '_cmeta.yaml'))
+    # (a temporary folder may be reached through a link: the places are compared as they are)
+    assert os.path.samefile(app.cfg['login_smtp_password_file'], os.path.join(utils, '_cmeta.yaml'))
 
     app.cfg['login_smtp_password'] = ''
     app.cfg['login_smtp_password_file'] = '{{{category::no-such-category-of-this-test}}}/files/password'
