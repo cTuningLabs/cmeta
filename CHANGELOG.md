@@ -2,7 +2,7 @@
 
 All notable changes to cMeta are documented here, newest first.
 
-## DEV VERSION (0.51.0.1)
+## 0.51.1
 - **The knowledge browser shows what a sealed artifact declares.** In a protected repository the `_desc` of an artifact is
   sealed. A reader who holds the key found the artifact and saw it in the graph, but its page in `/browse` showed no
   description, no connections and no uses. They are shown now, opened in memory for that call and kept nowhere; without the

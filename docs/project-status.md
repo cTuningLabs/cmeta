@@ -3,7 +3,7 @@
 **A research and prototyping project by Grigori Fursin and cTuning Labs, in active development.** It is not a
 supported product: it is used daily by its author and improved step by step.
 
-- **Releases.** Frequent and small: 37 releases from November 2, 2026 (0.38.0) to December 31, 2026 (0.51.0). Each
+- **Releases.** Frequent and small: 38 releases from November 2, 2026 (0.38.0) to December 31, 2026 (0.51.1). Each
   says what changed in [CHANGELOG.md](../CHANGELOG.md); the documentation of each release, with the Python API, is
   built at [cTuning.ai/project/cmeta/releases](https://cTuning.ai/project/cmeta/releases/).
 - **Compatibility.** Changes are made by extension: an existing command, flag, key or returned value keeps its
