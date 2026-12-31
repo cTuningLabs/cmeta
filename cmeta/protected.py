@@ -175,7 +175,8 @@ DATED RECORDS (ck): `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml` inside ANY artifac
 them, records() reads them as of a date (the newest record of each name not later than it). THE DATE OF A RUN:
 `as_at` of a request holds for that call and every call it makes (nested calls that name no date get it); as_at()
 and today() answer it; a category whose `_cmeta` lists `api_versions: [{version: 1}, {version: 2, from: 20270301}]`
-runs the version that was in force on that date.
+runs the version that was in force on that date. `known_at` of a request - how much of what was written counts - is
+carried the same way (run_known()): a nested read that names none takes it.
 
 THE CODE OF A CATEGORY IN DATED ENTRIES: a category whose `_cmeta` says `api_dated: yes` keeps its code as it keeps
 dated records - `ck/<YYYYMMDD>[-tag]/api/v<N>.py`, with the helper modules of that code beside it. The version is
@@ -208,10 +209,12 @@ import fnmatch
 import functools
 import glob as _glob
 import hashlib
+import hmac
 import importlib.util
 import io
 import json
 import os
+import pathlib
 import re
 import stat as _stat
 import sys
@@ -230,6 +233,7 @@ NOT_ON_A_COMMAND_LINE = ('a key is not a word of a command line - it would stay 
                          '"%s" is the word with which a program hands keys with its call. On a command line a protected repository is read with a '
                          'key of this machine that needs no passphrase (%s=yes)' % (WORD, 'CMETA_PROTECTION_AUTO'))
 DATE_WORD = 'as_at'
+KNOWN_WORD = 'known_at'
 AUTO_ENV = 'CMETA_PROTECTION_AUTO'
 NEVER_SEALED = frozenset(['_cmeta.yaml', '_cmeta.json', '_cmr.yaml', '.gitignore', '.gitattributes'])
 GIT_ATTRIBUTES, GIT_LINE = '.gitattributes', '*%s binary' % SUFFIX     # (what tells git that a sealed file is bytes)
@@ -771,6 +775,7 @@ class _Home:
                                  'kept': kept or None, 'gone': gone, 'listed': p})
                 self.rows, self.stamp = rows, stamp
                 self.gen += 1
+                ck_forget()                             # (a repository may have been protected since: nothing parsed before is kept)
             self.at = time.monotonic()
             return self.rows
 
@@ -1225,7 +1230,7 @@ def said_of_copy(path, uid, category = None, reader = None):
 
 
 def carry(fn):
-    """fn made to run with the keys and the date of the current call, in whatever thread runs it (a page's pool).
+    """fn made to run with the keys, the date and the known_at of the current call, in whatever thread runs it (a page's pool).
 
     What a thread gets NO copy of is the scope of the call (hide_repos, a clearance, grants, write scopes): that
     lives on the engine object, and the threads of one call that act through ONE engine object share it. Whatever
@@ -1237,16 +1242,23 @@ def carry(fn):
     module set nothing aside: what the machine remembers is read for them whatever the call may see - memory_now.)
     A page that lets several threads work for one call lets one of them at a time call the engine, or gives each
     an engine object of its own."""
-    k, d = keys(), as_at()
+    k, d, w, t = keys(), as_at(), run_known(), run_today()
+    if getattr(_tls, 'open', None) is None:
+        _tls.open = {}
+    met = _tls.open                                     # (the open values that the threads of a call meet are the call's)
 
     def run(*args, **kwargs):
-        pk, pd, depth = set_keys(k), set_date(d), enter()
+        pk, pd, pw, pt, depth = set_keys(k), set_date(d), set_known(w), set_today(t), enter()
+        before, _tls.open = getattr(_tls, 'open', None), met
         try:
             return fn(*args, **kwargs)
         finally:
             leave(depth)
             set_keys(pk)
             set_date(pd)
+            set_known(pw)
+            set_today(pt)
+            _tls.open = before
 
     return run
 
@@ -1273,7 +1285,7 @@ def suspend(on):
 # --- the date of the run
 
 def norm_date(value, end = True):
-    """YYYYMMDD from a date as people write it: 20270301, 2027-03-01, 202703 (the end of March), 2027 (its end),
+    """YYYYMMDD from a date as people write it: 20261216, 2026-12-16, 202612 (the end of December), 2026 (its end),
     'today'. A partial date stands for the END of its period (end=True)."""
     if value is None or value == '':
         return None
@@ -1329,9 +1341,62 @@ def today():
     return as_at() or datetime.date.today().strftime('%Y%m%d')
 
 
+def run_moment():
+    """The moment of the current run when it was given with a time (YYYYMMDDHHMMSS), else None: its day is as_at()."""
+    return getattr(_tls, 'moment', None)
+
+
+def set_moment(value):
+    prev = getattr(_tls, 'moment', None)
+    _tls.moment = value
+    return prev
+
+
+def run_today():
+    """Whether the current run was started with the word today as its date: a read of dated records then goes by
+    ck_day(), as one that names no date does."""
+    return getattr(_tls, 'today', False)
+
+
+def set_today(value):
+    prev = getattr(_tls, 'today', False)
+    _tls.today = bool(value)
+    return prev
+
+
+def date_handed():
+    """Whether the `as_at` of the command now running is the date of the run, handed on by the engine - the command's
+    caller named none (a call that names its own day reads to the end of that day, whatever the time of the run)."""
+    return getattr(_tls, 'handed', False)
+
+
+def set_handed(value):
+    prev = getattr(_tls, 'handed', False)
+    _tls.handed = bool(value)
+    return prev
+
+
+def run_known():
+    """How much of what was written counts for the current run - the `known_at` of its outermost call as it was
+    given (a moment, or the word as_at: for each read the moment that it asks about) - or None: everything. The
+    reads of dated records that name no known_at of their own take it."""
+    return getattr(_tls, 'known', None)
+
+
+def set_known(value):
+    prev = getattr(_tls, 'known', None)
+    _tls.known = value
+    return prev
+
+
 def outermost():
     """Whether the call now entering is the outermost one of the process's main thread."""
     return getattr(_tls, 'depth', 0) == 0 and threading.current_thread() is threading.main_thread()
+
+
+def in_outermost():
+    """Whether the call that runs now (after enter()) is the outermost one of its thread."""
+    return getattr(_tls, 'depth', 0) == 1
 
 
 def enter():
@@ -3098,90 +3163,1957 @@ def getsize(path):
 
 ###########################################################################################################
 # dated records (ck) of any artifact
+#
+# An entry is a folder ck/<name>. Its name says WHEN IT WAS WRITTEN, in UTC: <YYYYMMDD>[-<HHMM>|-<HHMMSS>][-<tag>]
+# (a time is 4 or 6 digits right after the day and a `-` that are a valid hour, minute, second - `x` may follow
+# it; anything else is a tag - also digits that are no time of day, and digits after a dot). An entry is never
+# changed. A later entry may say, in its marks.yaml, that it CORRECTS an earlier one - it then stands at that
+# entry's place in the timeline - or mark an entry, or one record of it, as skipped. marks.yaml, in exactly these
+# letters, is the engine's own file of an entry: it is never read as records. The folder of the entries is a name
+# inside its artifact (ck_folder).
+#
+# A read names two moments:
+#   as_at     the moment asked about (a date stands for the end of its period);
+#   known_at  how much of what was written counts: everything by default (the best values known now for that
+#             moment); the moment itself (the word 'as_at') gives what a read at that time gave - never more than
+#             what is written at the moment of the read. A read that names none takes the known_at of the run, when
+#             its outermost call named one (run_known).
+# Its answer says both as they were resolved: given back, they give the same answer whatever was written since.
+#
+# The rules, per record name of a file:
+#   visible   an entry written not later than known_at - an entry named by its day alone counts as written at the
+#             END of that day here (nobody can tell when on that day), and nowhere else;
+#   in force  a record whose start_date - else the place of its entry - is not later than as_at;
+#   who wins  the latest place; at one place the entry written last; inside an entry the latest start_date, then the
+#             FIRST record of the file;
+#   marks     skip / unskip of an entry or of one record of it (by its uuid or its name): the newest visible mark
+#             that is about a record holds - so an unskip of an entry takes back the skips of its records too;
+#   open      two values of one variable stand, and nobody who wrote one of them had seen the other (below): the later
+#             one is used, the answer names both - and is an error for a strict read;
+#   pins      a read may choose an entry for a name by hand; what the rules would have chosen is said;
+#   problems  what a read passed over is said (and is an error for a strict read): a file that does not parse in
+#             an entry that the read does not go by, a start_date that is no date, marks that do not parse, a
+#             correction of nothing, of itself or in a ring, an entry that corrects another and holds no records.
+#
+# Several people, one variable. A record written by a person (ck_add, ck_fix) says who (`by`), when (`at`, with the
+# time zone), which values of the variable stood in front of them (`saw`: the ids of those records) and which words about
+# them were there (`knew`, also when it is none). A value that another one names there, or that stands behind one it names, is REPLACED - unless
+# somebody said that it is right, and neither of the two knew of the other. What is left stands:
+#   - one value, or several that say the same: nothing to decide;
+#   - several: the latest is used, and the read says the others (`open`) until a person decides - with a mark `valid`
+#     (this one is right: it is used, and what stood beside it then is set aside) or `skip` (this one is wrong: it no
+#     longer counts), taken back by `unskip`. A mark is an entry like any other: nothing is removed or written over.
+#     A new value whose writer had seen all of them decides as well;
+#   - words go by the same rule as values: one takes the place of the words about that record that its writer knew (`knew`),
+#     and all that are left count together. Where one of them says right and another one wrong, or where all the values that
+#     somebody left standing (`beside`) were said to be wrong too, some of them by people who did not know that word, nobody
+#     has decided: the value stands, and where nothing stands beside it, what would stand without it does (or nothing).
+# A record without `saw` (an import, an entry made by hand) replaces the earlier records without `saw`, as before
+# there were people here; it does not replace what a person wrote - and where it only says again what that person had
+# seen and replaced, it is no news and changes nothing. A record that holds from a day of its own (a start_date other
+# than the day it was written) is about that time: it is used from there on, with no question - and what a person writes for
+# today does not take away what begins later. A read that names no day is as of today where people wrote into the artifact
+# and a value of it begins later (where imports alone wrote: everything that is there, as before).
+#
+# A whole dictionary (a snapshot) goes by the same rules, variable by variable: the copies of one day are put
+# together (the latest copy of a variable counts); a copy of a later day stands for the whole. One variable of it that
+# a person changes is a mark `set` ({file, name, value, by, at, saw, knew}) - no copy of the whole is written.
+#
+# A file that an exchange of two copies kept beside another one (version_of) is a second version of that file: the
+# variables of all versions count, and where two versions differ in one, that is an open value too - unless the exchange
+# knows (_versions.yaml) that one of the two is what both sides had before: then the changed one is used, with no question.
 
-RE_DAY = re.compile(r'^(\d{8})(?:([-.])(.+))?$')
+RE_DAY = re.compile(r'^(\d{8})(?:([-.])(.+))?\Z')
+RE_ENTRY = re.compile(r'^(\d{8})(?:[-T](\d{6}|\d{4})(?=\Z|[-.Zx]))?Z?(x*)(?:[-.](.+))?\Z')
+RE_TAG = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,39}[A-Za-z0-9_-])?\Z')
+RE_STAMP = re.compile(r'^(\d{4})-?(\d{2})-?(\d{2})[t _-]?(\d{2})(:?)(\d{2})(?::?(\d{2})(?:[.,]\d+)?)?\s*(z|[+-]\d{2}(?::?\d{2})?)?\Z')
+RE_ON_ITS_WAY = re.compile(r'\.tmp-[0-9a-f]{8}\Z')      # a file that a writer has not put in place yet
+MARKS = 'marks.yaml'
+VERSIONS = '_versions.yaml'                             # what an exchange of two copies knows of the versions it kept
+MARK_WORDS = ('corrects', 'skip', 'unskip', 'valid', 'set')
+SAID = ('uuid', 'by', 'at', 'saw', 'knew', 'source', 'start_date')      # what a record says about itself, not about the variable
+NOW = '99991231235959'
+NOTHING = '00010101000000'                              # the moment known of a read that counted no entry: before all of them
+AS_AT = 'as_at'                                         # known_at: as it was known at the moment asked about
+CK_SAME_SECOND = 1000                                   # how many entries of one second and one tag get a name
+RE_VERSION = re.compile(r'^(.+)~(\d{8})-(\d{6})-([0-9a-f]{12})(\.[^.~]+)?\Z')
 
 
-def entries(artifact_path, as_at_date = None, folder = 'ck'):
-    """The dated entries of an artifact, oldest first: [{'name', 'day', 'tag', 'path', 'files'}] - `files` are the
-    names inside, sealed ones under their plain names (sub-folders as a/b). A date (as_at, padded to the end of its
-    period) keeps the entries not later than it; without one, the date of the run (when one is set), else all."""
-    base = os.path.join(artifact_path, folder)
-    if not os.path.isdir(base):
-        return []
-    cut = norm_date(as_at_date) if as_at_date not in (None, '') else as_at()
+def version_of(name):
+    """(the plain name, the moment YYYYMMDDHHMMSS, the 12 digits) of a file that an exchange kept beside a file of a
+    dated entry - `facts~20261230-161000-3f9a12bc45de.yaml` is a version of `facts.yaml` -, or None."""
+    m = RE_VERSION.match(name)
+    return (m.group(1) + (m.group(5) or ''), m.group(2) + m.group(3), m.group(4)) if m else None
+
+
+def version_name(name, moment, digits):
+    """The name of a version of the file `name` (its plain name) first seen at `moment` (YYYYMMDDHHMMSS, UTC)."""
+    stem, ext = os.path.splitext(name)
+    return '%s~%s-%s-%s%s' % (stem, moment[:8], moment[8:14], digits, ext)
+
+
+def digits_of(text, key = None):
+    """The 12 digits in the name of a version of a dated file: they say its content (`text`: the bytes, in clear). In a
+    protected repository (`key`: its key) they are the same for the same text, and tell nothing to who does not have the key."""
+    if not key:
+        return hashlib.sha256(text).hexdigest()[:12]
+    of_names = hmac.new(key.encode('utf-8'), b'cmeta: the name of a version', hashlib.sha256).digest()
+    return hmac.new(of_names, text, hashlib.sha256).hexdigest()[:12]
+
+
+def _utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d%H%M%S')
+
+
+def ck_day():
+    """Today for a read of dated records that names no day: the LATER of the machine's day and the UTC day. Entries
+    are named in UTC - so what was written a moment ago is read in every time zone, and so is an entry that a hand
+    named by the machine's day."""
+    return max(datetime.date.today().strftime('%Y%m%d'), _utc_now()[:8])
+
+
+def run_day():
+    """The day of the current run for a read of dated records, or None: as_at() - and ck_day() for a run that was
+    started with the word today (run_today)."""
+    d = as_at()
+    return ck_day() if d and run_today() else d
+
+
+def _named(name):
+    """(what entry_of() says of a name, whether the name holds a time of day) - (None, False) when it is no entry."""
+    m = RE_DAY.match(name)
+    if not m:
+        return None, False
+    day, t, tag = m.group(1), '', m.group(3) or ''
+    f = RE_ENTRY.match(name)
+    if f and f.group(2):
+        d = f.group(2)
+        if int(d[:2]) < 24 and int(d[2:4]) < 60 and (len(d) == 4 or int(d[4:]) < 60):
+            t, tag = (d + '00')[:6], f.group(4) or ''
+    return {'name': name, 'day': day, 'written': day + (t or '000000'), 'tag': tag}, bool(t)
+
+
+def entry_of(name):
+    """What the name of an entry says: {'name', 'day', 'written' (YYYYMMDDHHMMSS), 'tag'} - None when it is no entry."""
+    return _named(name)[0]
+
+
+def with_time(value):
+    """Whether a date as people write it holds a time of day too (what moment() reads finer than a day)."""
+    s = str(value).strip().lower()
+    return bool(RE_STAMP.match(s)) or not re.search(r'[+:]', s) and len(re.sub(r'[^0-9]', '', s)) in (12, 14)
+
+
+def moment(value, end = True):
+    """YYYYMMDDHHMMSS (UTC) from a moment as people write it: a date as norm_date() takes it (the END of its period, or
+    its start with end=False), a date with a time (2026-12-10 13:00, 20261210T130000, 20261210-1300), 'today' (ck_day),
+    'now'. A time is UTC, as the names of entries are, unless it says its zone: 2026-12-10T14:00+01:00, ...Z."""
+    if value is None or value == '':
+        return None
+    s = str(value).strip().lower()
+    if s == 'now':
+        return NOW
+    if s == 'today':
+        return ck_day() + ('235959' if end else '000000')
+    forms = '(YYYYMMDD, YYYYMM, YYYY, today, or a day with a time: YYYYMMDD-HHMM, YYYYMMDD-HHMMSS, 2026-12-10T14:00+01:00)'
+    m = RE_STAMP.match(s)
+    if m:
+        year, month, day, hour, colon, minute, second, zone = m.groups()
+        if zone and zone[0] == '-' and len(zone) == 3 and not colon and not second:
+            raise ValueError('not a date or a moment: %r - the last two digits can be seconds or a time zone: write %s:00 for the zone %s'
+                             % (value, zone, forms))
+        t = datetime.datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or (59 if end else 0)))
+        if zone and zone != 'z':
+            away = datetime.timedelta(hours = int(zone[1:3]), minutes = int(zone[-2:]) if len(zone) > 3 else 0)
+            try:
+                t = t + away if zone[0] == '-' else t - away
+            except OverflowError:
+                raise ValueError('not a moment that a calendar holds: %r' % value) from None
+        return '%04d%s' % (t.year, t.strftime('%m%d%H%M%S'))
+    d = re.sub(r'[^0-9]', '', s)
+    if with_time(s):
+        datetime.datetime(int(d[:4]), int(d[4:6]), int(d[6:8]), int(d[8:10]), int(d[10:12]), int(d[12:14] or 0))
+        return d + ('' if len(d) == 14 else '59' if end else '00')
+    try:
+        return norm_date(value, end) + ('235959' if end else '000000')
+    except ValueError as e:
+        if not str(e).startswith('not a date'):
+            raise
+    raise ValueError('not a date or a moment: %r %s' % (value, forms))
+
+
+def _start(text):
+    """The moment a record holds from, as its start_date says it: what moment() takes (a date is the START of its
+    period). None when it says no date at all."""
+    try:
+        return moment(text, end = False)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _real(path):
+    """The real place of a path (every link on its way resolved), in the form two places are compared in."""
+    real = os.path.realpath(path)
+    if real.startswith('\\\\?\\UNC\\'):
+        real = '\\\\' + real[8:]
+    elif real.startswith('\\\\?\\'):
+        real = real[4:]
+    return os.path.normcase(real)
+
+
+def ck_folder(artifact_path, folder = 'ck'):
+    """The folder of the dated entries of an artifact: its path - `folder` is a name INSIDE the artifact. An
+    absolute path, a drive, a `..`, or a folder whose real place is not inside the artifact's own (a link) is
+    refused (Refused) before anything is listed, read or written there: every reader and writer of dated entries
+    asks here."""
+    name = str(folder if folder not in (None, '') else 'ck')
+    parts = name.replace('\\', '/').split('/')
+    if name.startswith(('/', '\\')) or os.path.isabs(name) or os.path.splitdrive(name)[0] or ':' in name or '..' in parts \
+            or '\x00' in name:
+        raise Refused('the folder of dated entries is a name inside its artifact (no path, no drive, no ..): %r' % (folder,))
+    base = os.path.join(artifact_path, name)
+    home, real = _real(artifact_path), _real(base)
+    if real != home and not real.startswith(home.rstrip(os.sep) + os.sep):
+        raise Refused('the folder of dated entries %r is reached through a link that leaves its artifact: nothing is '
+                      'read or written there' % (folder,))
+    return base
+
+
+# --- one look per call, and what a process keeps of the entries it parsed
+#
+# ONE PASS: inside `with one_pass():` the reads below list each entry and parse each of its files once - the command
+# ck reads the records and the snapshots of an artifact in one look. A pass belongs to the call that opened it, in
+# its thread, and ends with it.
+#
+# THE MEMORY OF A PROCESS: the parsed files of entries that lie IN THE CLEAR are kept between two reads - by path,
+# and used again while the file has the size and the modification time (in nanoseconds) that it had; the stamp is
+# asked at every use. A file changed less than CK_MEMORY_AGE seconds ago is not kept (on some file systems a stamp
+# stands still that long). A file of a protected repository - sealed or not - is never kept and never taken from
+# the memory: who may read it is decided per call (_sealed_path() names its repository, asked at every use), and
+# everything kept is dropped when the protected repositories of a home are found changed. What is kept is the
+# parsed data as bytes: every read gets data of its own, which it may change. Memory only, per process (a forked
+# one starts empty), bounded - the file kept first goes first; CMETA_CK_MEMORY=no switches it off.
+
+CK_MEMORY_ENV = 'CMETA_CK_MEMORY'                       # no | off | false | 0: nothing is kept between two reads
+CK_MEMORY_FILES = 50000                                 # how many parsed files of entries a process keeps ...
+CK_MEMORY_BYTES = 64 * 1000 * 1000                      # ... and how many bytes of their text
+CK_MEMORY_AGE = 2.0                                     # seconds since a file changed before it is kept
+
+_EXACT = frozenset([str, int, float, bool, type(None), bytes, datetime.date, datetime.datetime])
+_ck_kept = None
+
+
+class _Pass:
+    """What one call listed and parsed of dated entries (one_pass)."""
+
+    def __enter__(self):
+        self.before = getattr(_tls, 'ck_pass', None)
+        _tls.ck_pass = {'keys': getattr(_tls, 'gen', 0), 'listed': {}, 'files': {}}
+        return self
+
+    def __exit__(self, *exc):
+        _tls.ck_pass = self.before
+        return False
+
+
+def one_pass():
+    """`with one_pass():` - the reads of dated entries that this thread makes inside the block (state, records,
+    snapshots, entries, timeline) list each entry and parse each file once: one look at an artifact for one call.
+    The pass ends with the block, and at once when the keys of the thread are set anew inside it."""
+    return _Pass()
+
+
+def _pass():
+    """The pass that this thread is in, or None - none either once its keys were set anew since the pass began."""
+    p = getattr(_tls, 'ck_pass', None)
+    return p if p is not None and p['keys'] == getattr(_tls, 'gen', 0) else None
+
+
+class _Kept:
+    """The parsed files of dated entries that ONE process keeps: {path: ((size, mtime in ns), the parsed data as
+    bytes)}, in the order kept."""
+
+    def __init__(self):
+        self.pid = os.getpid()
+        self.lock = threading.Lock()                    # around the table alone - never held while a file is read or parsed
+        self.table = {}
+        self.bytes = 0
+        self.dropped = 0                                # how often everything was dropped: what was read before is not kept after
+        self.hits = self.kept = 0
+
+
+def _ck_parsed():
+    """The memory of this process, made at its first use - and anew in a process forked from one that had it."""
+    global _ck_kept
+    m = _ck_kept
+    if m is None or m.pid != os.getpid():
+        m = _ck_kept = _Kept()
+    return m
+
+
+def _ck_on():
+    return os.environ.get(CK_MEMORY_ENV, '').strip().lower() not in ('no', 'off', 'false', '0')
+
+
+def ck_memory():
+    """What this process keeps of the dated entries it parsed: {'on' (False with CMETA_CK_MEMORY=no), 'files',
+    'bytes' (of their text), 'hits' (reads served from the memory), 'kept' (files put into it so far)}."""
+    m = _ck_parsed()
+    with m.lock:
+        return {'on': _ck_on(), 'files': len(m.table), 'bytes': m.bytes, 'hits': m.hits, 'kept': m.kept}
+
+
+def ck_forget():
+    """Every parsed file of a dated entry is dropped from this process's memory - asked by the engine when the
+    protected repositories of a home are found changed (one of them may have been protected since), and by tests."""
+    m = _ck_kept
+    if m is not None and m.pid == os.getpid():
+        with m.lock:
+            m.table.clear()
+            m.bytes = 0
+            m.dropped += 1
+
+
+def _copies_exactly(data):
+    """Whether parsed data holds only what comes back from bytes exactly as it was parsed: dictionaries, lists,
+    text, numbers, dates. A set does not (its order is not kept): a file that holds one is parsed at every read."""
+    todo, seen = [data], set()
+    while todo:
+        x = todo.pop()
+        t = type(x)
+        if t in _EXACT:
+            continue
+        if t not in (dict, list, tuple):
+            return False
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        if t is dict:
+            todo.extend(x.keys())
+            todo.extend(x.values())
+        else:
+            todo.extend(x)
+    return True
+
+
+def _as_bytes(data):
+    """Parsed data as the bytes kept of it - None for data that would not come back exactly."""
+    import pickle
+    if not _copies_exactly(data):
+        return None
+    try:
+        return pickle.dumps(data, pickle.HIGHEST_PROTOCOL)
+    except Exception:
+        return None
+
+
+def _from_bytes(blob):
+    """The parsed data again, made anew: the caller may change it."""
+    import pickle
+    return pickle.loads(blob)
+
+
+def _entry_read(path):
+    """(what load(path) gives for a file of a dated entry, the bytes kept of it or None). A file of a protected
+    repository - _sealed_path() names its row - is read for this call alone: nothing of it is kept or taken from the
+    memory, and what the memory held of that path is dropped. A file in the clear is parsed once while it stays the
+    same file (path, size, modification time) and the process keeps it."""
+    now = time.time_ns()
+    m = _ck_parsed()
+    dropped = m.dropped
+    row, key = _sealed_path(path)
+    if row is not None:
+        if m.table:
+            with m.lock:
+                old = m.table.pop(_norm(path), None)
+                if old is not None:
+                    m.bytes -= old[0][0]
+        return load(path), None
+    if not _ck_on():
+        return load(path), None
+
+    try:
+        st = os.stat(path)
+    except OSError:
+        return load(path), None
+    if not _stat.S_ISREG(st.st_mode):
+        return load(path), None
+    name, stamp = _norm(path), (st.st_size, st.st_mtime_ns)
+    with m.lock:
+        hit = m.table.get(name)
+        if hit is not None and hit[0] != stamp:
+            # the file changed: what was kept of it is of no use any more
+            m.bytes -= m.table.pop(name)[0][0]
+            hit = None
+        if hit is not None:
+            m.hits += 1
+    if hit is not None:
+        return _from_bytes(hit[1]), hit[1]
+
+    data = load(path)
+    if now - st.st_mtime_ns < CK_MEMORY_AGE * 1e9 or st.st_size > CK_MEMORY_BYTES // 8:
+        return data, None
+    try:
+        after = os.stat(path)
+    except OSError:
+        return data, None
+    if (after.st_size, after.st_mtime_ns) != stamp or _sealed_path(path)[0] is not None:
+        return data, None                               # it changed while it was read, or its repository is protected by now
+    blob = _as_bytes(data)
+    if blob is None:
+        return data, None
+    with m.lock:
+        if m.dropped == dropped:
+            old = m.table.pop(name, None)
+            if old is not None:
+                m.bytes -= old[0][0]
+            while m.table and (len(m.table) >= CK_MEMORY_FILES or m.bytes + st.st_size > CK_MEMORY_BYTES):
+                m.bytes -= m.table.pop(next(iter(m.table)))[0][0]
+            m.table[name] = (stamp, blob)
+            m.bytes += st.st_size
+            m.kept += 1
+    return data, blob
+
+
+def _just_written(path, read):
+    """What read() gives. On Windows a file that was put in its place a moment ago (many write at once, a scanner looks
+    at it) cannot be opened for an instant: tried again for up to a second. A file that is older is refused at once."""
+    def age():
+        try:
+            return abs(time.time() - os.stat(path).st_mtime)
+        except OSError:
+            return 0                                    # (its place is being taken right now)
+
+    delay = 0.001
+    while sys.platform == 'win32' and delay < 0.6:
+        try:
+            return read()
+        except PermissionError as e:
+            if e.errno != errno.EACCES or age() > 10:
+                raise
+            time.sleep(delay)
+            delay *= 2
+    return read()
+
+
+def _entry_data(path):
+    """What load(path) gives for a file of a dated entry, for a caller that may change it: parsed once in a pass
+    (one_pass) and, for a file in the clear, once while the process keeps it (_entry_read)."""
+    once = _pass()
+    if once is not None:
+        blob = once['files'].get(path)
+        if blob is not None:
+            return _from_bytes(blob)
+    data, blob = _just_written(path, lambda: _entry_read(path))
+    if once is not None:
+        if blob is None:
+            blob = _as_bytes(data)
+        if blob is not None:
+            once['files'][path] = blob
+    return data
+
+
+def _entry_folders(base):
+    """[(what entry_of() says of its name - and `_seen`, the moment it counts as written for what is visible -, path,
+    (files))] of the entries in a folder of dated entries, by name - `files` as entries() says them (a file that a
+    writer has not put in place yet is none of them). Listed once in a pass."""
+    once = _pass()
+    if once is not None and base in once['listed']:
+        return once['listed'][base]
     out = []
-    for name in sorted(os.listdir(base)):
-        m = RE_DAY.match(name)
-        full = os.path.join(base, name)
-        if not m or not os.path.isdir(full):
-            continue
-        if cut and m.group(1) > cut:
-            continue
-        files = []
-        for root, dirs, fs in walk(full):
-            dirs.sort()
-            rel = os.path.relpath(root, full)
-            for f in sorted(fs):
-                files.append(f if rel == '.' else os.path.join(rel, f).replace(os.sep, '/'))
-        out.append({'name': name, 'day': m.group(1), 'tag': m.group(3) or '', 'path': full, 'files': files})
-    out.sort(key = lambda e: (e['day'], e['name']))
+    if os.path.isdir(base):
+        for name in sorted(os.listdir(base)):
+            e, timed = _named(name)
+            full = os.path.join(base, name)
+            if e is None or not os.path.isdir(full):
+                continue
+            e['_seen'] = e['written'] if timed else e['day'] + '235959'
+            files = []
+            for root, dirs, fs in walk(full):
+                dirs.sort()
+                rel = '.' if root == full else os.path.relpath(root, full)      # (the entry's own folder comes first, as it was named)
+                for f in sorted(fs):
+                    if RE_ON_ITS_WAY.search(f):
+                        continue
+                    files.append(f if rel == '.' else os.path.join(rel, f).replace(os.sep, '/'))
+            out.append((e, full, tuple(files)))
+    if once is not None:
+        once['listed'][base] = out
     return out
 
 
-def records(artifact_path, as_at_date = None, file = None, folder = 'ck', planned = False):
-    """The records of an artifact as of a date: from each YAML file of its dated entries (or only the files named
-    `file`), the newest record of each name not later than the date; a record whose start_date is later than the
-    date is left out (planned = True keeps them). Each record carries `_entry` (the folder it came from)."""
-    cut = norm_date(as_at_date) if as_at_date not in (None, '') else as_at()
-    chosen, order = {}, []
-    later, later_order = {}, []                         # planned: true from a day after the date (listed apart)
-    for e in reversed(entries(artifact_path, cut, folder)):
+def _why_not(error):
+    """Why a file did not parse, in words that hold nothing of what is in it."""
+    mark = getattr(error, 'problem_mark', None)
+    line = mark.line + 1 if mark is not None else getattr(error, 'lineno', None)
+    return 'does not parse (line %d)' % line if line else 'does not parse'
+
+
+def _parsed(path):
+    """(the data of a file of an entry, None) - or (None, why) when it does not parse."""
+    import yaml
+    try:
+        return _entry_data(path), None
+    except Refused:
+        raise
+    except (yaml.YAMLError, ValueError, RecursionError) as e:
+        return None, _why_not(e)
+
+
+def _entry_file(e, f, asked, aside):
+    """(the data of a file of a visible entry, None). One that does not parse is an error (Refused, naming the entry
+    and the file) where the read goes by its entry for sure: the entry stands not later than the moment asked and no
+    skip sets it aside. Elsewhere (None, why) comes back and the read goes on without the file."""
+    data, why = _parsed(os.path.join(e['path'], f))
+    if why is not None and e['place'] <= asked and not aside:
+        raise Refused('%s/%s %s: the read goes by this entry and stops here - mend the file, or set the entry aside '
+                      '(a skip)' % (e['name'], f, why))
+    return data, why
+
+
+def _written_over(e):
+    """{(a file, its version as version_of() says it or None): the variables whose value there somebody wrote over later}, by
+    what an exchange of two copies wrote down (_versions.yaml) beside a file that it kept in two versions. Where that says
+    nothing, or cannot be read, the values count and a person is asked: it costs a question, never a value."""
+    from .exchange_data import digits_of_values
+    out = {}
+    try:
+        told, why = _parsed(os.path.join(e['path'], VERSIONS))
+    except Refused:
+        return out
+    for f in e['files'] if isinstance(told, dict) else ():
+        v = version_of(f) if '~' in f else None
+        said_ = told.get(f)                             # (of each version by itself: what somebody wrote there later is not named)
+        if not isinstance(said_, dict):
+            continue
+        gone = set(str(x) for x in said_['over']) if isinstance(said_.get('over'), list) else set()
+        if gone:
+            path = os.path.join(e['path'], f)
+            try:
+                digits = digits_of_values(f, read_bytes(path), _sealed_path(path)[1])
+            except Exception:                           # (no YAML, not to be opened: said where the file itself is read)
+                continue
+            out[v[0] if v else f, v] = set(name for name, x in digits.items() if x in gone)
+    return out
+
+
+def _marks(e, problems):
+    """The marks of a visible entry (its marks.yaml). One that does not parse is said - the entry then counts as
+    holding no mark; so are a file whose name differs from marks.yaml by the case of its letters alone (it is read
+    neither as marks nor as records) and a marks.yaml that holds something else than marks (it is no file of
+    records)."""
+    mine = []
+    for f in e['files']:
+        if f == MARKS or '~' in f and (version_of(f) or ('',))[0] == MARKS:
+            mine.append(f)                              # (two people whose new entries had one name: the marks of both)
+        elif f.lower() == MARKS:
+            problems.append('%s/%s: the marks of an entry are in %s, in exactly these letters - this file is read neither '
+                            'as marks nor as records' % (e['name'], f, MARKS))
+    out = []
+    for f in sorted(mine, reverse = True):
+        data, why = _parsed(os.path.join(e['path'], f))
+        if why is not None:
+            problems.append('%s/%s %s: the entry counts as holding no mark' % (e['name'], f, why))
+            continue
+        items = data.get('list') if isinstance(data, dict) else data
+        items = items if isinstance(items, list) else []
+        got = [m for m in items if isinstance(m, dict) and m.get('mark')
+               and (m.get('file') and m.get('name') if m['mark'] == 'set' else m.get('entry'))]
+        if data is not None and (not items or any(m not in got or m['mark'] not in MARK_WORDS for m in items)):
+            problems.append('%s/%s holds what is no mark: it is the engine\'s own file of an entry and is not read as '
+                            'records' % (e['name'], f))
+        out.extend(m for m in got if m not in out)
+    return out
+
+
+def _timeline(artifact_path, as_at_date, known_at, folder, extra = None):
+    """(the entries visible at known_at with their marks and their place, the moment asked, the moment known,
+    problems, the moment known as an answer says it). A read that names no known_at takes the one of the run
+    (run_known), as it takes the date of the run. The word as_at is the moment asked - and not more than what is
+    written at the moment of the read. The marks of an entry that is not visible are not opened. What an answer
+    says, to the second: the moment known when it has passed; else - the default, the word as_at for a day that is
+    not over, a moment still to come - the moment of the latest entry that the read counted (NOTHING when it counted
+    none): given back, it counts the same entries whatever is written later, and two reads of the same entries say
+    the same. extra: an entry that is not written yet (_not_yet), read as if it were there."""
+    fine = run_moment()                                 # (a run that asked for a moment of its day)
+    if as_at_date not in (None, ''):
+        asked = fine if fine and date_handed() and str(as_at_date) == as_at() else moment(as_at_date)
+    else:
+        asked = fine or moment(run_day()) if as_at() else NOW
+    if known_at in (None, ''):
+        known_at = run_known()
+    now = _utc_now()
+    if str(known_at or '').strip().lower() == AS_AT:
+        known = min(asked, now)
+    else:
+        known = moment(known_at) if known_at not in (None, '') else NOW
+
+    vis, problems = [], []
+    for named, full, files in _entry_folders(ck_folder(artifact_path, folder)):
+        if named['_seen'] > known:
+            continue
+        e = dict(named, path = full, files = list(files))
+        e['marks'] = _marks(e, problems)
+        e['_over'] = _written_over(e) if VERSIONS in e['files'] else {}
+        e['corrects'] = next((str(m['entry']) for m in e['marks'] if m['mark'] == 'corrects'), None)
+        vis.append(e)
+    if extra is not None:
+        vis.append(extra)
+    vis.sort(key = lambda e: (e['written'], e['name']))
+
+    by = {e['name']: e for e in vis}
+    for e in vis:
+        seen, x = set(), e
+        while x['corrects'] and x['corrects'] in by and x['name'] not in seen:
+            seen.add(x['name'])
+            x = by[x['corrects']]
+        said = None
+        if x['corrects'] and x['corrects'] not in by:
+            said = '%s corrects %s, which is not there' % (x['name'], x['corrects'])
+        elif x['corrects']:
+            # the way came back to an entry it had passed: a correction of itself, or a ring - each stays at its own place
+            ring, y = [x['name']], by[x['corrects']]
+            while y['name'] != x['name']:
+                ring.append(y['name'])
+                y = by[y['corrects']]
+            said = '%s corrects itself' % x['name'] if len(ring) == 1 else 'a ring of corrections: %s' % ', '.join(sorted(ring))
+        if said and said not in problems:
+            problems.append(said)
+        e['place'] = x['written']
+        e['_fixed'] = () if x['corrects'] in by else _all_corrected(e, by)          # (a ring of corrections corrects nothing)
+        if e['corrects'] and not any(_record_file(f, None) for f in e['files']) and not any(m['mark'] == 'set' for m in e['marks']):
+            problems.append('%s corrects %s and holds no file of records: it is not whole' % (e['name'], e['corrects']))
+
+    # the moment known as an answer says it: the moment asked when it has passed; for a read that counts whatever is
+    # written by now, the moment of the latest entry it counted (NOTHING: it counted none)
+    said = known if known < now else max(e['_seen'] for e in vis) if vis else NOTHING
+    return vis, asked, known, problems, said
+
+
+def _all_corrected(e, by):
+    """The names of all that an entry corrects: the entry it names, the one that this one corrects, ... to the first."""
+    out = []
+    while e['corrects']:
+        out.append(e['corrects'])
+        if e['corrects'] not in by:
+            break
+        e = by[e['corrects']]
+        if e.get('_fixed'):                             # (known already, for most: they are gone through oldest first)
+            return tuple(out) + e['_fixed']
+    return tuple(out)
+
+
+def _not_yet(at, marks):
+    """An entry of marks as _timeline() makes it, of one that nobody has written."""
+    return dict(entry_of('%s-%s' % (at[:8], at[8:])), path = '', files = [], marks = marks, _over = {}, corrects = None, _seen = at)
+
+
+def moments(artifact_path, as_at_date = None, known_at = None, folder = 'ck'):
+    """The two moments of a read as they resolve, to the second: {'as_at', 'known_at'} (_timeline). Given back,
+    they give the same read whatever is written later - the limits: an entry whose name says an earlier moment than
+    it was made at, one written in the very second of known_at, and a read that counted an entry named later than
+    the moment of the read (by a hand, or by the day alone on its own day)."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder)
+    return {'as_at': asked, 'known_at': said}
+
+
+def entries(artifact_path, as_at_date = None, folder = 'ck', known_at = None):
+    """The dated entries of an artifact in the order written: [{'name', 'day', 'tag', 'written', 'place', 'corrects',
+    'path', 'files'}] - `files` are the names inside, sealed ones under their plain names (sub-folders as a/b). A date
+    (as_at, padded to the end of its period) keeps the entries whose place is not later than it; without one, the
+    date of the run (when one is set), else all. known_at keeps the entries written by then."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder)
+    return [{k: v for k, v in e.items() if k != 'marks' and k[:1] != '_'} for e in vis if e['place'] <= asked]
+
+
+def _ids(x):
+    return [str(i) for i in x] if isinstance(x, (list, tuple)) else []
+
+
+def _skips(vis):
+    """The visible marks that are words about records: {(entry, which record): [words, oldest first]} - which: '' (the
+    whole entry), 'id:<id>', 'uuid:<uuid>' or 'name:<name>' - and {('', '<id>'): [the `skip` words whose writer left
+    that record standing]}. A word carries `_entry` (the entry that holds it), `_turn` (a later one has a larger one),
+    `_knew` (the entries of the words that its writer knew; None: it does not say, and `_beside`: the ids that stood there)."""
+    marks, turn = {}, 0
+    for e in vis:
+        for m in e['marks']:
+            if m['mark'] in ('skip', 'unskip', 'valid'):
+                turn += 1
+                which = 'id:%s' % m['id'] if m.get('id') else 'uuid:%s' % m['uuid'] if m.get('uuid') else \
+                    'name:%s' % m['name'] if m.get('name') else ''
+                w = dict(m, _entry = e['name'], _turn = turn, _knew = frozenset(_ids(m['knew'])) if isinstance(m.get('knew'), list) else None,
+                         _beside = frozenset(_ids(m.get('beside'))) if m['mark'] == 'skip' and isinstance(m.get('knew'), list) else frozenset())
+                marks.setdefault((str(m['entry']), which), []).append(w)
+                for i in w['_beside']:
+                    marks.setdefault(('', i), []).append(w)
+    return marks
+
+
+def _after(a, b):
+    """Whether the word a takes the place of the word b: its writer knew that one. (Where one of the two does not say
+    what its writer knew - a mark made by hand, or before there were people here -, the later one does.)"""
+    if a['_knew'] is None or b['_knew'] is None:
+        return a['_turn'] > b['_turn']
+    return b['_entry'] in a['_knew']
+
+
+def _words_on(marks, entry, rec = None, rid = None):
+    """(every word about an entry, or about this record of it - by its entry, its id, its uuid or its name -, those of
+    them that count: no other one took their place), oldest first. Whoever says that one value is wrong, and leaves
+    another one standing that they knew was called wrong, takes that word back."""
+    if not marks:
+        return [], []
+    rid = (rid() if callable(rid) else rid) if rec is not None else None
+    found = list(marks.get((entry, ''), ()))
+    if rec is not None:
+        for which in ('id:%s' % rid if rid else None, 'uuid:%s' % rec['uuid'] if rec.get('uuid') else None, 'name:%s' % rec['name'] if rec.get('name') else None):
+            found.extend(marks.get((entry, which), ()) if which else ())
+    found.sort(key = lambda w: w['_turn'])
+    left = marks.get(('', rid), ()) if rid else ()
+    return found, [w for w in found if not any(x is not w and _after(x, w) for x in found)
+                   and not (w['mark'] == 'skip' and any(x['_knew'] and w['_entry'] in x['_knew'] for x in left))]
+
+
+def _word_on(marks, entry, rec = None, rid = None):
+    """The word that is in force about an entry, or about this record of it: a skip, a valid or an unskip; one with the
+    mark 'both' where one person says right and another one wrong; None when nobody said anything."""
+    words = _words_on(marks, entry, rec, rid)[1]
+    says = {w['mark']: w for w in words}                # (the latest of each)
+    if 'skip' in says and 'valid' in says:
+        return dict(words[-1], mark = 'both')
+    return says.get('skip') or says.get('valid') or says.get('unskip')
+
+
+def _skipped(marks, entry, rec = None, rid = None):
+    """The mark that skips an entry, or this record of it - None when nothing does."""
+    best = _word_on(marks, entry, rec, rid)
+    return best if best is not None and best['mark'] == 'skip' else None
+
+
+def _plain(rec):
+    return {k: v for k, v in rec.items() if not str(k).startswith('_') and k != 'uuid'}
+
+
+def keys_as_text(data):
+    """Data with every key of a dictionary as text, as JSON writes a key (2026, true, false, null): what a hash is
+    made from, and what is printed, where keys of several kinds stand side by side (a year, yes / no beside words)."""
+    if isinstance(data, dict):
+        return {(k if isinstance(k, str) else 'true' if k is True else 'false' if k is False else 'null' if k is None else str(k)):
+                keys_as_text(v) for k, v in data.items()}
+    if isinstance(data, (list, tuple)):
+        return [keys_as_text(v) for v in data]
+    return data
+
+
+def _record_file(f, file):
+    if '~' in f and version_of(f):
+        f = version_of(f)[0]
+    if f.lower() in (MARKS, VERSIONS) or not f.endswith(('.yaml', '.yml', '.json')) or '/' in f:
+        return False
+    return not file or f == file or os.path.splitext(f)[0] == file
+
+
+# what is decided about one variable (the rules are above, with the others)
+
+def _content(rec):
+    """What a record says about its variable, as one text to compare: without who said it, when, and where from."""
+    return json.dumps(keys_as_text({k: v for k, v in rec.items() if k not in SAID and not str(k).startswith('_')}),
+                      sort_keys = True, default = str)
+
+
+def _numbers(x):
+    if isinstance(x, float) and x.is_integer():
+        return int(x)
+    if isinstance(x, dict):
+        return {k: _numbers(v) for k, v in x.items()}
+    return [_numbers(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
+def _says(rec):
+    """_content(), to compare two records: 100 and 100.0 say the same."""
+    text = _content(rec)
+    return _content(_numbers(rec)) if '.0' in text or 'e+' in text else text
+
+
+def record_id(entry, file, rec):
+    """The id of a record of a dated entry: the same in every copy of the repository, another one when anything that
+    the record says about its variable is another. `file`: the plain name of the file."""
+    said = json.dumps([entry, file, str(rec.get('name') or ''), str(rec.get('uuid') or ''), _content(rec)])
+    return hashlib.sha256(said.encode('utf-8')).hexdigest()[:16]
+
+
+def _candidate(e, f, v, rec, start, i, marks):
+    """One record that is in force and may be the value of its variable. v: the version of the file it is from
+    (version_of) or None."""
+    c = {'rec': rec, 'entry': e, 'file': f, 'v': v, 'start': start, 'i': i, 'said': isinstance(rec.get('saw'), list), '_id': None,
+         'over': bool(e.get('_over')) and str(rec.get('name') or rec.get('uuid') or '') in e['_over'].get((f, v), ())}
+    c['words'], words = _words_on(marks, e['name'], rec, lambda: _id_of(c))
+    c['wrong'], c['rights'] = [[w for w in words if w['mark'] == mark] for mark in ('skip', 'valid')]
+    # both: nobody has decided - the record stands, and so does what would stand without it
+    c['both'] = bool(c['wrong'] and c['rights'])
+    c['skip'] = c['wrong'][-1] if c['wrong'] and not c['both'] else None
+    c['right'] = c['rights'][-1] if c['rights'] and not c['both'] else None
+    return c
+
+
+def _id_of(c):
+    if c['_id'] is None:
+        c['_id'] = record_id(c['entry']['name'], c['file'], c['rec'])
+    return c['_id']
+
+
+def _rank(c):
+    # (of the versions of one file the one at the file's own place comes last: an exchange puts the later one there)
+    return (c['entry']['place'], c['entry']['written'], c['entry']['name'], (0, c['v'][1] + c['v'][2]) if c['v'] else (1, ''), c['start'], -c['i'])
+
+
+def _side_by_side(a, b):
+    """Whether two records without `saw` were written beside each other: in two versions of one file, or in two
+    entries of one moment."""
+    if a['entry']['name'] == b['entry']['name']:
+        return a['v'] != b['v']
+    return (a['entry']['place'], a['entry']['written']) == (b['entry']['place'], b['entry']['written'])
+
+
+def _own_time(c):
+    """The day from which a record holds when it names one of its own - other than the day it was written."""
+    if c['rec'].get('start_date') in (None, '') or c['start'][:8] == c['entry']['written'][:8]:
+        return None
+    return c['start']
+
+
+def _none_left(rs):
+    """Whoever says that a value is wrong leaves the others standing (`beside`). Where people who did not know that word
+    took out every one of those, nobody has decided: neither the one word nor the others count (nothing else was said
+    about them by somebody who knew it)."""
+    out = [c for c in rs if any(w['_beside'] for w in c['wrong'])]
+    if not out:
+        return
+    by_id, open_ = {}, set()
+    for c in rs:
+        by_id.setdefault(_id_of(c), []).append(c)
+    for c in out:
+        for w in c['wrong']:
+            left = [i for i in w['_beside'] if i in by_id and not any(_after(later, w) for later in by_id[i][0]['words'])]
+            if left and all(by_id[i][0]['skip'] for i in w['_beside'] if i in by_id):
+                open_.update([_id_of(c)], left)
+    for i in open_:
+        for c in by_id[i]:
+            c['skip'], c['both'] = None, True
+
+
+def _behind(starts, back):
+    """Every record that stands behind one of `starts` (their positions), by the links `back`."""
+    met, todo = set(), [x for s in starts for x in back[s]]
+    while todo:
+        x = todo.pop()
+        if x not in met:
+            met.add(x)
+            todo.extend(back[x])
+    return met
+
+
+def _decide(rs):
+    """(the record in force, the others that stand beside it and that nobody has decided on, {position in rs: why it is
+    set aside}, the ids of all that stand - None: the one in force and those beside it) of the records of one variable
+    - rs in the order of _rank(), at least one of them not skipped."""
+    live = [n for n, c in enumerate(rs) if not c['skip']]
+    if not any(c['said'] or c['v'] or c['rights'] or c['both'] for c in rs):
+        # nobody wrote here but imports and hands: the latest one, as ever
+        best = live[-1]
+        beside = [n for n in live[:-1] if _side_by_side(rs[n], rs[best])] if len(live) > 1 else []
+        return best, [n for n in beside if _says(rs[n]['rec']) != _says(rs[best]['rec'])], {}, None
+
+    # what stands right behind each one
+    at, back = {}, []
+    for n, c in enumerate(rs):
+        at.setdefault(_id_of(c), []).append(n)          # (two versions of a file may hold one and the same record)
+    for n, c in enumerate(rs):
+        links = set()
+        if c['said']:
+            # what its writer saw - without a value that begins on a later day: that one takes over then
+            till = max(c['start'], c['entry']['written'])
+            links = {m for i in c['rec']['saw'] for m in at.get(str(i), ())
+                     if not _own_time(rs[m]) or rs[m]['start'] <= till or rs[m]['entry']['name'] in c['entry']['_fixed']}
+            if c['entry']['_fixed']:
+                # the value that was said to be right, made better: what that word set aside stays aside
+                links.update(m for x in rs if x['right'] and x['entry']['name'] in c['entry']['_fixed']
+                             for w in x['rights'] for i in _ids(w.get('over')) for m in at.get(i, ()))
+        else:
+            last = None
+            for m in range(n - 1, -1, -1):
+                x = rs[m]
+                if x['said'] or x['rights'] or _side_by_side(x, c):
+                    continue
+                if last is not None and not _side_by_side(x, last):
+                    break
+                last = last or x
+                links.add(m)
+        back.append(links - {n})
+    # {a value that somebody said to be right: [(the entry of the word, what that person had before them)]} - of the words
+    # in force, and of those that they took the place of: such a word was said about a value that stood
+    right_of = {}
+    for m, c in enumerate(rs):
+        for w in c['words'] if c['rights'] else ():
+            if w['mark'] == 'valid' and w['_knew'] is not None and any(x is w or _after(x, w) for x in c['rights']):
+                had = [x for i in _ids(w.get('over')) for x in at.get(i, ())]
+                right_of.setdefault(m, []).append((w, set(had) | _behind(had, back)))
+
+    def apart(m, n):
+        """The words that say that the value m is right and that know nothing of the record n, nor its writer of them: n
+        does not replace m then. (A record of a person that does not say which words were there replaces what it saw.)"""
+        knew = rs[n]['rec'].get('knew') if rs[n]['said'] else []
+        return [w for w, had in right_of.get(m, ()) if n not in had and w['_entry'] not in _ids(knew)] if isinstance(knew, list) else []
+
+    for m in right_of:
+        name, id_ = rs[m]['entry']['name'], _id_of(rs[m])
+        for n, x in enumerate(rs):
+            fixed = x['entry']['_fixed']
+            if m in back[n] and name not in fixed and any(
+                    # (not a correction of a value that was said to be right instead of this one, by somebody who knew the word)
+                    not any(y['right'] and y['entry']['name'] in fixed and _after(z, w) and id_ in _ids(z.get('over')) for y in (rs if fixed else ()) for z in y['rights'])
+                    for w in apart(m, n)):
+                back[n].discard(m)
+
+    again = lambda h, seen: not rs[h]['said'] and (_says(rs[h]['rec']), _own_time(rs[h])) in seen
+    pairs = lambda ns: {(_says(rs[m]['rec']), x) for m in ns for x in (_own_time(rs[m]), None)}
+    names = {c['entry']['name'] for c in rs}
+    first = lambda n: (rs[n]['entry']['_fixed'] or (rs[n]['entry']['name'],))[-1]
+
+    def standing(live):
+        """(what nothing of `live` replaces, the same without the imports that say nothing new, why one was left out)."""
+        covered, why = _behind(live, back), {}
+        for n in live:
+            # of a file that lies there in two versions: a value that somebody wrote over later, where another one is left
+            c = rs[n]
+            if c['over'] and not c['rights'] and any(not rs[m]['over'] and rs[m]['file'] == c['file'] and rs[m]['entry']['name'] == c['entry']['name'] for m in live):
+                if n not in covered:
+                    why[n] = 'somebody wrote over it later'
+                covered.add(n)
+        after = {}
+        for n in live:
+            # a correction stands at the place of what it corrects, to the first: whoever came after that one came after it
+            fixed = rs[n]['entry']['_fixed']
+            if fixed and n not in covered:
+                if fixed[-1] not in after:
+                    others = [m for m in live if first(m) != fixed[-1]]
+                    after[fixed[-1]] = others, {(rs[m]['entry']['name']) for m in _behind(others, back)}
+                others, met = after[fixed[-1]]
+                known = not names.isdisjoint(fixed)
+                if met.intersection(fixed) if known else any(rs[m]['entry']['place'] > rs[n]['entry']['place'] for m in others):
+                    # (but for a correction that somebody said to be right, where none of those who came after knew that)
+                    if n not in right_of or not all(apart(n, m) for m in others if (
+                            any(rs[p]['entry']['name'] in fixed for p in _behind([m], back)) if known else rs[m]['entry']['place'] > rs[n]['entry']['place'])):
+                        covered.add(n)
+        there = [n for n in live if n not in covered] or live[-1:]
+        heads = list(there)
+        if len(heads) > 1:
+            # an import that says again what a person had seen and replaced
+            for g in [n for n in there if rs[n]['said']]:
+                old = pairs(m for p in {g} | _behind([g], back) if rs[p]['said'] for i in rs[p]['rec']['saw'] for m in at.get(str(i), ()))
+                for h in list(heads):
+                    if not rs[h]['rights'] and again(h, old):
+                        heads.remove(h)
+                        why[h] = 'says again what was replaced'
+        return there, heads, why
+
+    there, heads, why = standing(live)
+    without = [n for n in live if not rs[n]['both']]
+    if len(without) < len(live) and without and len({_says(rs[n]['rec']) for n in heads}) == 1 and any(rs[n]['both'] for n in heads):
+        # one value, and nobody has decided whether it is right or wrong: beside it stands what would stand without it
+        more = standing(without)
+        there, heads = (sorted(set(a) | set(b)) for a, b in zip((there, heads), more))
+        why = {n: x for n, x in why.items() if n not in heads}
+    stand = [_id_of(rs[n]) for n in there]
+
+    since = lambda n: (_own_time(rs[n]) or rs[n]['entry']['place'], n)
+    best = max(heads, key = since)
+    right = [n for n in heads if rs[n]['right']]
+    if right:
+        r = max(right, key = lambda n: rs[n]['right']['_turn'])
+        # what each of these words set aside, with all that stands behind it
+        aside = [(w, [m for i in _ids(w.get('over')) for m in at.get(i, ())]) for w in rs[r]['rights']]
+        aside = [(w, set(ns) | _behind(ns, back)) for w, ns in aside]
+        # (a value that begins on a later day than this one, and that was not there when the word was given, takes over on its day)
+        if not (_own_time(rs[best]) and since(best)[0][:8] > since(r)[0][:8] and not any(best in ns for w, ns in aside)):
+            best = r
+            for w, ns in aside:
+                old = pairs(ns)
+                for h in [h for h in heads if h != r and (h in ns or again(h, old))]:
+                    # (not where somebody said the same of that one, and neither knew of the other's word)
+                    if all(_after(w, x) for x in rs[h]['rights']):
+                        heads.remove(h)
+                        why[h] = 'set aside: the other value was said to be right' + (' by %s' % w['by'] if w.get('by') else '')
+    mine = _says(rs[best]['rec'])
+    # (a value of its own time takes over on its day from what was said before that day, and that is no question)
+    begins = (_own_time(rs[best]) or '')[:8]
+    beside = [h for h in heads if h != best and _says(rs[h]['rec']) != mine
+              and not begins > max(since(h)[0], rs[h]['entry']['written'])[:8]]
+    return best, beside, why, stand
+
+
+def _who(c):
+    """How an answer names a record among several: {'id', 'entry', 'file', 'value' (or the 'record'), 'by', 'at'}."""
+    e, rec = c['entry'], c['rec']
+    out = {'id': _id_of(c), 'entry': e['name'], 'file': version_name(c['file'], c['v'][1], c['v'][2]) if c['v'] else c['file']}
+    rest = {k: v for k, v in rec.items() if k not in SAID and k != 'name' and not str(k).startswith('_')}
+    out.update({'value': rec['value']} if list(rest) == ['value'] else {'value': None, 'gone': True} if rec.get('gone') is True else {'record': rest})
+    for k in ('by', 'source'):
+        if rec.get(k):
+            out[k] = rec[k]
+    w = c['v'][1] if c['v'] else e['written']
+    out['at'] = rec.get('at') or ('%s-%s-%sT%s:%s:%sZ' % (w[:4], w[4:6], w[6:8], w[8:10], w[10:12], w[12:14]) if c['v'] or _named(e['name'])[1]
+                                  else '%s-%s-%s' % (w[:4], w[4:6], w[6:8]))
+    return out
+
+
+def _others(rs, best, beside, f):
+    """What stands beside the record in use, as an answer names it (_who), the latest first. Where that record is the only
+    value there is, right for one person and wrong for another: that there would be none, with who said that it is wrong."""
+    if beside or not best['both'] or not all(c['both'] for c in rs if not c['skip']):
+        return [_who(rs[m]) for m in reversed(beside)]
+    words = {w['_entry']: w for c in rs for w in c['wrong'] if c['both']}
+    return [dict({'id': '', 'entry': k, 'file': f, 'value': None, 'gone': True, 'at': w.get('at') or k}, **({'by': w['by']} if w.get('by') else {}))
+            for k, w in sorted(words.items(), reverse = True)]
+
+
+def set_open(met):
+    """The open values that a call has met so far (None: none), set for this thread. -> what was there before."""
+    before = getattr(_tls, 'open', None)
+    _tls.open = met
+    return before
+
+
+def open_values(clear = False):
+    """The open values that the reads of this call met: [{'artifact': '<category>::<artifact>', 'record':
+    '<file>:<variable>', 'used', 'others'}] - each one once, in values that JSON can write. clear: forget them."""
+    met = getattr(_tls, 'open', None)
+    out = list(met.values()) if met else []
+    if clear:
+        _tls.open = None
+    return out
+
+
+_no_question = {}                                       # {_look_key(): the state of its files that holds no question}
+_nothing_open = {}                                      # the same for one day, learned by reading the records: in the memory of this process alone
+
+
+def _state_of(artifact_path, folder):
+    """(the state of the files of an artifact's dated entries - names, sizes, times -, [the files in clear], whether one is
+    sealed) - or None where the artifact has none."""
+    base = os.path.join(artifact_path, folder)
+    files, state_, sealed = [], [], False
+    try:
+        for e in os.scandir(base):
+            if not RE_DAY.match(e.name) or not e.is_dir():
+                continue
+            for f in os.scandir(e.path):
+                low = f.name.lower()
+                if low.endswith(('.yaml', '.yml', '.json', SUFFIX)):
+                    s = f.stat()
+                    state_.append((e.name, f.name, s.st_mtime_ns, s.st_size))
+                    if low.endswith(SUFFIX):
+                        sealed = True
+                    else:
+                        files.append(f)
+    except OSError:
+        if not os.path.isdir(base):
+            return None
+        raise
+    return hashlib.sha256(json.dumps(sorted(state_)).encode('utf-8', 'replace')).hexdigest()[:16], files, sealed
+
+
+def _look_key(artifact_path, folder):
+    """How an artifact is called where a look at it is kept: 24 digits of its path (a file of them names nothing)."""
+    return hashlib.sha256(('%s|%s' % (os.path.normcase(os.path.abspath(artifact_path)), folder)).encode('utf-8', 'surrogatepass')).hexdigest()[:24]
+
+
+def _remember(table, key, state_):
+    if len(table) > 100000:
+        table.clear()
+    table[key] = state_
+
+
+def open_of(artifact_path, folder = 'ck'):
+    """The values of one artifact that wait for a person's word, as everything stands today: [{'artifact', 'record',
+    'used', 'others'}] (state's `open`, without the imports of one moment that differ among themselves)."""
+    looked = _state_of(artifact_path, folder)
+    if looked is None:
+        return []
+    before, _tls.open = getattr(_tls, 'open', None), {}
+    try:
+        with one_pass():
+            state(artifact_path, moment(ck_day()), None, None, folder)
+        rows = list(_tls.open.values())
+    finally:
+        _tls.open = before
+    if not rows and run_known() in (None, ''):
+        _remember(_nothing_open, _look_key(artifact_path, folder), '%s|%s' % (looked[0], ck_day()))
+    return rows
+
+
+def may_wait(artifact_path, folder = 'ck'):
+    """A quick look at an artifact: False when none of its values can wait for a person's word - no record of it says
+    what its writer saw, and no file of it has a second version; or its records were read (open_of) and held no
+    question. The files are looked at, not parsed, and only again when one of them changed; a sealed file is not looked
+    into (True)."""
+    try:
+        looked = _state_of(artifact_path, folder)
+    except OSError:
+        return True
+    if looked is None:
+        return False
+    state_, files, sealed = looked
+    key = _look_key(artifact_path, folder)
+    if state_ == _no_question.get(key) or run_known() in (None, '') and _nothing_open.get(key) == '%s|%s' % (state_, ck_day()):
+        return False
+    if sealed or any('~' in f.name for f in files):
+        return True
+    for f in files:
+        with open(f.path, 'rb') as h:
+            text = h.read()
+        if b'saw' in text or b'knew' in text:
+            return True
+    _remember(_no_question, key, state_)
+    return False
+
+
+def look_over(artifact_paths, kept = None, folder = 'ck'):
+    """may_wait() over many artifacts, for a process that will ask for them again: what the looks found is kept in memory
+    and, with `kept` (a file), for the next process too - digits of the paths and of the state of their files, no name and
+    no value. A kept file that is gone or cannot be read costs one full look."""
+    if kept and os.path.isfile(kept):
+        try:
+            with open(kept, encoding = 'utf-8') as h:
+                known = json.load(h)
+            for k, v in (known.items() if isinstance(known, dict) else ()):
+                if isinstance(v, str):
+                    _no_question.setdefault(k, v)
+        except (OSError, ValueError):
+            pass
+    before = dict(_no_question)
+    for p in artifact_paths:
+        may_wait(p, folder)
+    if kept and _no_question != before or kept and not os.path.isfile(kept):
+        new = '%s.%s.tmp' % (kept, os.urandom(4).hex())
+        try:
+            with open(new, 'w', encoding = 'utf-8') as h:
+                json.dump(_no_question, h)
+            os.replace(new, kept)
+        except OSError:                                         # (kept for speed alone: a disk that refuses it stops nothing)
+            try:
+                os.remove(new)
+            except OSError:
+                pass
+
+
+def say_open(rows, most = 5, used = True):
+    """The open values said to a person at a console: which value is used, what else stands there, and how to decide.
+    used: a command has just computed with them (else: they are listed)."""
+    def say(line):
+        try:
+            print(line)
+        except UnicodeEncodeError:                      # (a console that does not know the letters of a name: no reason to stop)
+            to = getattr(sys.stdout, 'encoding', None) or 'ascii'
+            print(line.encode(to, 'backslashreplace').decode(to, 'replace'))
+    def text(x):
+        v = 'no longer there' if x.get('gone') else x['value'] if 'value' in x else x['record']
+        who = str(x.get('by') or x.get('source') or '').split(',')[0]
+        return '%s (%s%s)' % (v if isinstance(v, (str, int, float)) else json.dumps(v, default = str), who + ', ' if who else '', x['at'])
+    if used:
+        say('cMeta warning: %s used here, and nobody has decided yet:'
+              % ('a value with another one beside it is' if len(rows) == 1 else '%d values with others beside them are' % len(rows)))
+    else:
+        say('cMeta info: %d value(s) need a decision - the first one of each line is used until then:' % len(rows))
+    for o in rows[:most]:
+        category, artifact = o['artifact'].split('::', 1)
+        say('  %s %s, %s = %s - also %s' % (category, artifact, o['record'], text(o['used']), ', '.join(text(x) for x in o['others'])))
+        say('    the right one: cx %s ck_mark %s --id=%s --right   (%s)'
+              % (category, artifact, o['used']['id'], 'or --id=%s' % o['others'][0]['id'] if o['others'][0]['id'] else 'or --wrong'))
+    if len(rows) > most:
+        say('  ... and %d more' % (len(rows) - most))
+
+
+def _met_open(path, row):
+    met = getattr(_tls, 'open', None)
+    if met is None:
+        met = _tls.open = {}
+    if len(met) < 1000:
+        said = dict({'artifact': '::'.join(pathlib.PurePath(path).parts[-2:])}, **row)
+        met[(path, row['record'])] = json.loads(json.dumps(keys_as_text(said), default = str))
+
+
+def _ck_taken(c, f, name = None):
+    """How a read says a record (or a snapshot) that a skip took away: {'entry', 'file', 'name', 'by', 'reason'}."""
+    out = {'entry': c['entry']['name'], 'file': f}
+    if name is not None:
+        out['name'] = name
+    out['by'] = c['skip']['_entry']
+    if c['skip'].get('reason'):
+        out['reason'] = str(c['skip']['reason'])
+    return out
+
+
+def state(artifact_path, as_at_date = None, known_at = None, file = None, folder = 'ck', planned = False, strict = False,
+          pins = None, heads = None, extra = None):
+    """The records of an artifact in force at a moment, by the rules above, with what the read used:
+    {'records': [...each with _entry and _file], 'snapshots': {file: {'_entry', 'data', 'kept'}} (as snapshots() gives
+    them), 'used': {'<file>:<name>': '<entry>'}, 'alternatives': {...: [{'entry', 'why', 'record'}]}, 'open':
+    [{'record': '<file>:<name>', 'used', 'others'}: values that stand beside the one used, and nobody has decided -
+    each {'id', 'entry', 'file', 'value' (or 'record'), 'by', 'at'}; the only value there is, called right and wrong:
+    the other one is {'id': '', 'gone': True, ...} with who said wrong; the record used carries the others too, as
+    `_also`, where a person wrote one of them], 'repeats': [...], 'skipped': [{'entry', 'file', 'name', 'by', 'reason'}: what a skip took that would have
+    been in force], 'problems': [...], 'pins': {...}, 'as_at', 'known_at' (both as they resolved, to the second: given
+    back, they give this read again), 'hash'} - the hash is of what was used (the records, the snapshots, the pins),
+    not of the moments asked: two reads that used the same have the same hash. pins: {'<name>' | '<file>:<name>' |
+    '*': '<entry>'} - one that names nothing that is there raises Refused. A file that does not parse (or whose `list`
+    holds no records) raises Refused where the read goes by its entry, and is said under problems elsewhere. A strict
+    read with open values or problems raises Refused. heads: a dictionary that is filled for a writer - {'<file>:<name>':
+    {'stand': [the ids of the records that stand], 'used': the id of the one in force, 'ids': [(entry, id) of every one],
+    'says': {id: what it says}, 'place': {id: ...}}}. extra: an entry of marks that is not written yet (_not_yet)."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder, extra)
+    marks = _skips(vis)
+    cand, order, later, later_order, repeats, snaps, sets = {}, [], {}, [], [], [], []
+    for e in sorted(vis, key = lambda e: (e['place'], e['written'], e['name']), reverse = True):
+        aside = _skipped(marks, e['name'])
+        whole = []
+        if e['place'] <= asked:
+            sets.extend((e, i, m) for i, m in enumerate(e['marks']) if m['mark'] == 'set' and _record_file(str(m['file']), file))
         for f in e['files']:
-            if not f.endswith(('.yaml', '.yml', '.json')) or '/' in f:
+            if not _record_file(f, file):
                 continue
-            if file and f != file and os.path.splitext(f)[0] != file:
-                continue
-            data = load(os.path.join(e['path'], f))
+            v = version_of(f) if '~' in f else None
+            data, why = _entry_file(e, f, asked, aside or heads is not None)       # (a writer goes on past a broken file)
             items = data.get('list') if isinstance(data, dict) else data if isinstance(data, list) else None
-            for rec in items or []:
+            if why is None and items is not None and not isinstance(items, (list, str, dict)):
+                why = 'holds no list of records (its list is %s)' % ('a number' if isinstance(items, (int, float)) else 'no list')
+                if e['place'] <= asked and not aside and heads is None:
+                    raise Refused('%s/%s %s: the read goes by this entry and stops here - mend the file, or set the '
+                                  'entry aside (a skip)' % (e['name'], f, why))
+            if why is not None:
+                problems.append('%s/%s %s: the read went on without it' % (e['name'], f, why))
+                continue
+            if isinstance(data, dict) and not isinstance(items, list):
+                # a whole dictionary: a snapshot, in force by the place of its entry alone
+                if e['place'] <= asked:
+                    whole.append((v[0] if v else f, v, data))
+                continue
+            if v:
+                f = v[0]                                # (a version of a file: its records are records of that file)
+
+            seen = set()
+            for i, rec in enumerate(items or []):
                 if not isinstance(rec, dict):
                     continue
-                sd = str(rec.get('start_date') or '')
                 name = str(rec.get('name') or rec.get('uuid') or '')
-                if cut and sd and re.sub(r'[^0-9]', '', sd)[:8] > cut:
-                    # planned: never the record in force; listed after the others with --planned
-                    lk = (f, name, re.sub(r'[^0-9]', '', sd)[:8])
-                    if planned and name and lk not in later:
+                if not name:
+                    continue
+                sd = str(rec.get('start_date') or '')
+                start = _start(sd) if sd else e['place']
+                if start is None:
+                    # no date at all: read as it was before entries had times - held back while the first 8 digits
+                    # of the text are later than the day asked, else a record without a start_date - and said
+                    digits = re.sub(r'[^0-9]', '', sd)[:8]
+                    said = '%s/%s: the start_date of %s is no date (%r)' % (e['name'], f, name, sd[:40])
+                    if said not in problems:
+                        problems.append(said)
+                    if e['place'] <= asked and digits > asked[:8]:
+                        lk = (f, name, digits)
+                        if planned and lk not in later:
+                            later[lk] = dict(rec, _entry = e['name'], _file = f, _planned = True)
+                            later_order.append(lk)
+                        continue
+                    sd, start = '', e['place']
+                key = (f, name)
+                if start > asked:
+                    # planned: never the record in force; listed after the others with planned=True
+                    lk = (f, name, start[:8])
+                    if planned and sd and lk not in later:
                         later[lk] = dict(rec, _entry = e['name'], _file = f, _planned = True)
                         later_order.append(lk)
                     continue
-                key = (f, name)
-                if not name or key in chosen:
-                    continue
-                chosen[key] = dict(rec, _entry = e['name'], _file = f)
-                order.append(key)
-    return [chosen[k] for k in order] + [later[k] for k in sorted(later_order, key = lambda k: (k[2], k[0], k[1]))]
+                if key in seen and (e['name'], f, name) not in repeats:
+                    repeats.append((e['name'], f, name))
+                seen.add(key)
+                if key not in cand:
+                    cand[key] = []
+                    order.append(key)
+                cand[key].append(_candidate(e, f, v, rec, start, i, marks))
+        if whole:
+            snaps.append((e, aside, whole))
+    if asked == NOW:
+        asked = _as_of(vis, [c for rs in cand.values() for c in rs], sets, file)
+        for key in list(order) if asked != NOW else ():
+            for c in cand[key]:
+                if c['start'] > asked and planned and c['rec'].get('start_date'):
+                    lk = (key[0], key[1], c['start'][:8])
+                    if lk not in later:
+                        later[lk] = dict(c['rec'], _entry = c['entry']['name'], _file = key[0], _planned = True)
+                        later_order.append(lk)
+            cand[key] = [c for c in cand[key] if c['start'] <= asked]
+            if not cand[key]:
+                del cand[key]
+                order.remove(key)
+    for key, found in _into_dictionaries(cand, {f for e, aside, whole in snaps for f, v, data in whole if set(data) != {'list'}}):
+        sets.extend(found)
+        order.remove(key)
+
+    records_, used, alts, open_, pinned, taken, met = [], {}, {}, [], {}, [], set()
+    pins, by_people = dict(pins or {}), {}
+
+    def choose(label, name, f, rs):
+        """The record of one variable that is used (None: every one is skipped), with what is said about the others.
+        rs: in the order of _rank()."""
+        _none_left(rs)
+        live = [c for c in rs if not c['skip']]
+        taken.extend(_ck_taken(c, f, name) for c in rs if c['skip'] and (not live or _rank(c) > _rank(live[-1])))
+        pin = pins.get(label) or pins.get(name) or pins.get('*')
+        got = [n for n, c in enumerate(rs) if c['entry']['name'] == pin] if pin else []
+        if got:
+            pinned[label] = pin
+            met.add(label if pins.get(label) else name if pins.get(name) else '*')
+            n, beside, why, stand = got[-1], [], {}, None
+        elif pin and (pins.get(label) or pins.get(name)):
+            raise Refused('the pinned entry %s holds no record %s in force and known at these moments' % (pin, label))
+        elif live:
+            n, beside, why, stand = _decide(rs)         # ('*': the entry pins the names it holds, the others follow the rules)
+        else:
+            return None
+        best = rs[n]
+        if heads is not None:
+            heads[label] = {'stand': stand or [_id_of(rs[m]) for m in [n] + beside], 'ids': [(c['entry']['name'], _id_of(c)) for c in rs],
+                            'says': {_id_of(c): _says(c['rec']) for c in rs}, 'place': {_id_of(c): c['entry']['place'] for c in rs},
+                            'used': _id_of(best)}
+        others = _others(rs, best, beside, f) if stand is not None else [_who(rs[m]) for m in reversed(beside)]
+        if others:
+            row = {'record': label, 'used': _who(best), 'others': others}
+            open_.append(row)
+            if stand is not None:
+                # (two entries of one moment that hold no word of a person are said by this answer alone, as before)
+                by_people[label] = row['others']
+                if heads is None:                       # (a writer looks at what stands there: that is no use of it)
+                    _met_open(artifact_path, row)
+        used[label] = best['entry']['name']
+        a = []
+        for m, c in enumerate(rs):
+            if c is best:
+                continue
+            ahead = _rank(c) > _rank(best)
+            if c['skip']:
+                if ahead or c['entry']['place'] == best['entry']['place']:
+                    a.append((c, 'skipped by %s%s' % (c['skip']['_entry'], (': ' + str(c['skip']['reason'])) if c['skip'].get('reason') else '')))
+            elif m in beside:
+                a.append((c, 'says something else, and nobody has decided'))
+            elif m in why:
+                a.append((c, why[m]))
+            elif label in pinned and ahead:
+                a.append((c, 'the rules would choose it (pinned away)'))
+            elif c['entry']['place'] == best['entry']['place'] and c['entry']['name'] != best['entry']['name']:
+                a.append((c, 'written at the same moment, and says the same' if c['entry']['written'] == best['entry']['written']
+                          and _says(c['rec']) == _says(best['rec']) else 'corrected by %s' % best['entry']['name'] if best['entry']['corrects']
+                          else 'replaced by %s' % best['entry']['name']))
+        if a:
+            alts[label] = [{'entry': c['entry']['name'], 'record': c['rec'], 'why': said_} for c, said_ in a]
+        return best
+
+    for key in order:
+        f, name = key
+        label = '%s:%s' % (f, name)
+        best = choose(label, name, f, sorted(cand[key], key = _rank))
+        if best is None:
+            continue
+        out = dict(best['rec'], _entry = best['entry']['name'], _file = f)
+        if best['entry']['corrects']:
+            out['_corrects'] = best['entry']['corrects']
+        if label in by_people:
+            out['_also'] = by_people[label]
+        records_.append(out)
+
+    # the snapshots in force - and those that a skip took
+    snapshots_, passed = {}, {}
+    copies = [(e, aside, v, f, data) for e, aside, whole in reversed(snaps) for f, v, data in whole]
+    copies.sort(key = lambda x: (x[0]['place'], x[0]['written'], x[0]['name'], (0, x[2][1] + x[2][2]) if x[2] else (1, '')))
+    for f, value in _whole(copies, sets, marks, choose, asked, every = heads is not None).items():
+        snapshots_[f] = value
+    for e, aside, v, f, data in copies:
+        passed[f] = passed.get(f, []) + [{'entry': e, 'skip': aside}] if aside else []
+    for f in sorted(passed):
+        taken.extend(_ck_taken(c, f) for c in passed[f])
+
+    for what in pins:
+        if what not in met:
+            raise Refused('the pin %s@%s names nothing that is there: no record of that name in that entry is in force '
+                          'and known at these moments' % (what, pins[what]))
+
+    if strict and (open_ or problems):
+        said_ = []
+        if open_:
+            said_.append('values that nobody has decided on: ' + '; '.join(
+                '%s in %s' % (o['record'], ' and '.join(sorted(set(x['entry'] for x in [o['used']] + o['others'])))) for o in open_))
+        if problems:
+            said_.append('problems: ' + '; '.join(problems))
+        raise Refused(' - '.join(said_))
+    stamp = {'used': used, 'records': [_plain(r) for r in records_], 'pins': pinned}
+    if snapshots_:
+        stamp['snapshots'] = {f: {'_entry': s['_entry'], 'data': s['data']} for f, s in snapshots_.items()}
+    try:
+        stamp = json.dumps(stamp, sort_keys = True, default = str)
+    except TypeError:
+        stamp = json.dumps(keys_as_text(stamp), sort_keys = True, default = str)     # keys of several kinds side by side
+    return {'records': records_ + [later[k] for k in sorted(later_order, key = lambda k: (k[2], k[0], k[1]))],
+            'snapshots': snapshots_, 'used': used, 'alternatives': alts, 'open': open_,
+            'repeats': [{'entry': e, 'record': '%s:%s' % (f, n)} for e, f, n in repeats], 'skipped': taken,
+            'problems': problems, 'pins': pinned,
+            'as_at': asked, 'known_at': said, 'hash': hashlib.sha256(stamp.encode('utf-8')).hexdigest()[:16]}
 
 
-def snapshots(artifact_path, as_at_date = None, file = None, folder = 'ck'):
-    """The snapshots of an artifact as of a date: for each YAML / JSON file name of its dated entries that holds a
-    whole dict (not a list of records), the newest one not later than the date - {file: {'_entry', 'data', 'kept'}}
-    (`kept`: how many dated copies of that file there are up to the date)."""
-    cut = norm_date(as_at_date) if as_at_date not in (None, '') else as_at()
-    out = {}
-    for e in entries(artifact_path, cut, folder):
-        for f in e['files']:
-            if not f.endswith(('.yaml', '.yml', '.json')) or '/' in f:
-                continue
-            if file and f != file and os.path.splitext(f)[0] != file:
-                continue
-            data = load(os.path.join(e['path'], f))
-            if not isinstance(data, dict) or isinstance(data.get('list'), list):
-                continue
-            kept = out.get(f, {}).get('kept', 0) + 1
-            out[f] = {'_entry': e['name'], 'data': data, 'kept': kept}
+def _as_of(vis, found, sets, file):
+    """The moment of a read that names none: everything that is there (NOW) - and where a value begins later than today
+    in an artifact that people write about, the end of today, or the moment of the latest entry when a clock is ahead:
+    given back, it gives the same answer. found: the records read; sets: [(entry, position, mark)] (`set`); file: the
+    read was asked for this file alone."""
+    today = max([moment(ck_day())] + [e['_seen'] for e in vis])
+    starts = [c['start'] for c in found if 'start' in c] + [_start(str(m['start_date'])) or '' for e, i, m in sets if m.get('start_date')]
+    if not any(x > today for x in starts):
+        return NOW
+    people = any(c['said'] for c in found) or any(isinstance(m.get('saw'), list) for e, i, m in sets)
+    if not people and file:                             # (the answer is the same for every file of the artifact)
+        people = any(isinstance(rec.get('saw'), list) for e in vis for f, rec, i in _held(e))
+    return today if people else NOW
+
+
+def _into_dictionaries(cand, forms):
+    """[((file, name), [its records as marks `set`])] of the variables that people alone wrote as records in a file that
+    is a whole dictionary in another entry (the copy that they had did not hold that one yet): the same as setting them
+    there. cand: {(file, name): [records]}; forms: the files that are whole dictionaries."""
+    out = []
+    for key in [k for k in cand if k[0] in forms]:
+        found = [_as_set(c) for c in cand[key]]
+        if all(found):
+            out.append((key, found))
     return out
+
+
+def _as_set(c):
+    """(entry, position, mark) of a record that a person wrote about one variable, as the mark `set` that says the same;
+    None for any other record."""
+    rec = c['rec']
+    if not c['said'] or 'value' not in rec or not rec.get('name') or set(rec) - {'name', 'value', 'by', 'at', 'saw', 'knew', 'uuid', 'start_date', 'source'}:
+        return None
+    return c['entry'], c['i'], dict(rec, mark = 'set', file = c['file'])
+
+
+def _whole(copies, sets, marks, choose, asked, every = False):
+    """{file: {'_entry', 'data', 'kept'}} - the whole dictionaries (snapshots) in force: of each file the latest copy
+    not set aside, with the variables that other copies of the same day hold, and those that a person set (_from: {the
+    variable: its entry}, for the ones that come from elsewhere). copies: [(entry, its skip, version, file, data)],
+    oldest first. sets: [(entry, position, mark)] - the marks `set`. choose: what decides one variable. every: each
+    variable goes through choose, also where one copy alone is there (for a writer)."""
+    out = {}
+    for f in dict.fromkeys([x[3] for x in copies] + [str(m['file']) for e, i, m in reversed(sets)]):
+        mine = [x for x in copies if x[3] == f]
+        live = [x for x in mine if not x[1]]
+        fixed = {x[0]['name']: x[0]['corrects'] for x in live if x[0]['corrects']}
+        gone = set()
+        for name in fixed:
+            # a correction stands for the whole of the copy that it corrects, and of what that one corrects (a ring of
+            # corrections corrects nothing)
+            way = [name]
+            while fixed.get(way[-1]) and fixed[way[-1]] not in way:
+                way.append(fixed[way[-1]])
+            if not fixed.get(way[-1]):
+                gone.update(way[1:])
+        live = [x for x in live if x[0]['name'] not in gone]
+        by_hand = sorted(((e, i, m) for e, i, m in sets if str(m['file']) == f), key = lambda x: (x[0]['place'], x[0]['written'], x[0]['name'], x[1]))
+        if not live and not by_hand:
+            continue
+        last = live[-1] if live else None
+        day = last[0]['place'][:8] if live else None
+        near = [x for x in live if x[0]['place'][:8] == day]
+        if len(near) < 2 and not by_hand and not every:
+            out[f] = {'_entry': last[0]['name'], 'data': last[4], 'kept': len(mine)}
+            continue
+
+        names = {str(m['name']) for e, i, m in by_hand}
+        data = dict(last[4]) if live else {}
+        text = {str(k): k for x in reversed(live) for k in x[4]}               # (a key may be a number: found by its text)
+        came = {}
+        for name in list(dict.fromkeys([str(k) for x in reversed(near) for k in x[4]] + [str(m['name']) for e, i, m in by_hand])):
+            k = text.get(name, name)
+            rs = []
+            for n, (e, aside, v, f_, d) in enumerate(live if name in names else near):
+                if k in d:
+                    rs.append(_candidate(e, f, v, {'name': name, 'value': d[k]}, e['place'], 0, marks))
+                elif rs and any(c['entry']['place'][:8] != e['place'][:8] for c in rs):
+                    # a copy of a later day that no longer holds the variable: it is gone from there on
+                    rs.append(_candidate(e, f, v, {'name': name, 'gone': True}, e['place'], 0, marks))
+            for e, i, m in by_hand:
+                if str(m['name']) == name:
+                    rec = {x: y for x, y in m.items() if x not in ('mark', 'file', 'reason')}
+                    rec['saw'] = m['saw'] if isinstance(m.get('saw'), list) else []
+                    start = _start(str(m['start_date'])) if m.get('start_date') else None
+                    rs.append(_candidate(e, f, None, rec, start or e['place'], i, marks))
+            rs = [c for c in rs if c['start'] <= asked]
+            best = choose('%s:%s' % (f, name), name, f, sorted(rs, key = _rank)) if rs else None
+            if best is None or best['rec'].get('gone'):
+                data.pop(k, None)
+                continue
+            data[k] = best['rec'].get('value')
+            if not live or best['entry']['name'] != last[0]['name'] or best['v'] != last[2]:
+                came[name] = best['entry']['name']
+        out[f] = {'_entry': last[0]['name'] if live else by_hand[-1][0]['name'], 'data': data, 'kept': len(mine)}
+        if came:
+            out[f]['_from'] = came
+    return out
+
+
+def records(artifact_path, as_at_date = None, file = None, folder = 'ck', planned = False, known_at = None, strict = False,
+            pins = None):
+    """The records of an artifact as of a date: from each YAML file of its dated entries (or only the files named
+    `file`), the record in force of each name by the rules above; a record whose start_date is later than the date
+    is left out (planned = True keeps them, after the others). Each record carries `_entry` (the folder it came
+    from) and `_file`. state() says more: what was used, what was set aside, conflicts, a hash."""
+    return state(artifact_path, as_at_date, known_at, file, folder, planned, strict, pins)['records']
+
+
+def snapshots(artifact_path, as_at_date = None, file = None, folder = 'ck', known_at = None):
+    """The snapshots of an artifact as of a date: for each YAML / JSON file name of its dated entries that holds a
+    whole dict (not a list of records), the one in force - {file: {'_entry', 'data', 'kept'}} (`kept`: how many dated
+    copies of that file there are up to the date; `_from`: the variables that come from another entry of the same day,
+    or that a person set, with their entry). An entry marked as skipped is passed over. A file that does not
+    parse raises Refused where the read goes by its entry, and is passed over elsewhere (state() says it)."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date, known_at, folder)
+    marks = _skips(vis)
+    copies, sets, lists = [], [], {}
+    for e in sorted(vis, key = lambda e: (e['place'], e['written'], e['name'])):
+        if e['place'] > asked:
+            continue
+        aside = _skipped(marks, e['name'])
+        sets.extend((e, i, m) for i, m in enumerate(e['marks']) if m['mark'] == 'set' and _record_file(str(m['file']), file))
+        for f in e['files']:
+            if not _record_file(f, file):
+                continue
+            data, why = _entry_file(e, f, asked, aside)
+            v = version_of(f) if '~' in f else None
+            items = data.get('list') if isinstance(data, dict) else data
+            if why is None and isinstance(items, list):
+                for i, rec in enumerate(items):
+                    if isinstance(rec, dict) and ((_start(str(rec['start_date'])) if rec.get('start_date') else None) or '') <= asked:
+                        c = {'entry': e, 'file': v[0] if v else f, 'i': i, 'rec': rec, 'said': isinstance(rec.get('saw'), list)}
+                        lists.setdefault((c['file'], str(rec.get('name') or rec.get('uuid') or '')), []).append(c)
+            elif why is None and isinstance(data, dict):
+                copies.append((e, aside, v, v[0] if v else f, data))
+    for key, found in _into_dictionaries(lists, {x[3] for x in copies if set(x[4]) != {'list'}}):
+        sets.extend(found)
+    if asked == NOW:
+        asked = _as_of(vis, [c for rs in lists.values() for c in rs], sets, file)
+    copies.sort(key = lambda x: (x[0]['place'], x[0]['written'], x[0]['name'], (0, x[2][1] + x[2][2]) if x[2] else (1, '')))
+
+    def choose(label, name, f, rs):
+        _none_left(rs)
+        if all(c['skip'] for c in rs):
+            return None
+        n, beside, why, stand = _decide(rs)
+        others = _others(rs, rs[n], beside, f) if stand is not None else []
+        if others:
+            _met_open(artifact_path, {'record': label, 'used': _who(rs[n]), 'others': others})
+        return rs[n]
+
+    return _whole(copies, sets, marks, choose, asked)
+
+
+def timeline(artifact_path, known_at = None, folder = 'ck', as_at_date = None):
+    """The entries as they stand in the timeline, by place (what corrects an entry comes right after it):
+    [{'name', 'written', 'place', 'corrects', 'tag', 'files', 'marks'}] - every entry visible at known_at; with a
+    date (as_at) those that stand not later than it, and the word as_at for known_at is that moment: the chain as it
+    was known then."""
+    vis, asked, known, problems, said = _timeline(artifact_path, as_at_date if as_at_date not in (None, '') else 'now', known_at, folder)
+    rows = sorted((e for e in vis if e['place'] <= asked), key = lambda e: (e['place'], e['written'], e['name']))
+    return [{k: e[k] for k in ('name', 'written', 'place', 'corrects', 'tag', 'files', 'marks')} for e in rows]
+
+
+def _held(e):
+    """[(the plain name of its file, record, its id)] of everything an entry holds: the records of its files, the
+    variables of its whole dictionaries, and those that a person set (its marks `set`)."""
+    out = []
+    for f in e['files']:
+        if not _record_file(f, None):
+            continue
+        data, why = _parsed(os.path.join(e['path'], f))
+        v = version_of(f) if '~' in f else None
+        items = data.get('list') if isinstance(data, dict) else data
+        if isinstance(data, dict) and not isinstance(items, list):
+            items = [{'name': str(k), 'value': x} for k, x in data.items()]
+        out.extend((v[0] if v else f, rec) for rec in (items if isinstance(items, list) else []) if isinstance(rec, dict))
+    out.extend((str(m['file']), {k: x for k, x in m.items() if k not in ('mark', 'file', 'reason')}) for m in e['marks'] if m['mark'] == 'set')
+    return [(f, rec, record_id(e['name'], f, rec)) for f, rec in out]
+
+
+def find_record(artifact_path, rid, folder = 'ck'):
+    """(the entry, the plain name of the file, the record) of an id (record_id), or None."""
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    return next(((e['name'], f, rec) for e in vis for f, rec, i in _held(e) if i == str(rid)), None)
+
+
+def mark_changes(artifact_path, mark, folder = 'ck', again = False):
+    """Why a mark would change nothing - None when it changes what is read. `mark`: {'mark': 'skip' | 'unskip' |
+    'valid', 'entry', 'id', 'uuid' or 'name' (one record of the entry)}. Nothing changes when the entry holds only
+    marks, when it holds no record of that id, name or uuid, when what is named is marked so already (again: that is not
+    asked), and when nothing of what an unskip names carries a mark."""
+    vis, asked, known, problems, said = _timeline(artifact_path, 'now', NOW, folder)      # (everything that is there)
+    e = next((x for x in vis if x['name'] == str(mark.get('entry'))), None)
+    if e is None:
+        return 'the entry is not there: %s' % mark.get('entry')
+    marks, held = _skips(vis), _held(e)
+    if not held and not any(_record_file(f, None) for f in e['files']):
+        return 'the entry %s holds only marks: there is nothing of it to %s' % (e['name'], mark['mark'])
+    one = next((k for k in ('id', 'uuid', 'name') if mark.get(k)), None)
+    if one:
+        held = [x for x in held if str((x[2] if one == 'id' else x[1].get(one)) or '') == str(mark[one])]
+        if not held:
+            return 'the entry %s holds no record with the %s %s' % (e['name'], one, mark[one])
+    words = [] if one else [_word_on(marks, e['name'])]
+    words += [_word_on(marks, e['name'], rec, rid) for f, rec, rid in held]
+    now = [w['mark'] if w is not None else 'unskip' for w in words]
+    if mark['mark'] in ('skip', 'valid') and not again and all(w == mark['mark'] for w in now):
+        return '%s of the entry %s %s already (by %s)' % ('that record' if one else 'everything', e['name'],
+                                                         'is set aside' if mark['mark'] == 'skip' else 'is said to be right',
+                                                         ', '.join(sorted(set(m['_entry'] for m in words))))
+    if mark['mark'] == 'unskip' and all(w == 'unskip' for w in now):
+        return 'nothing of %s is set aside: there is no skip to take back' % ('that record of the entry ' + e['name'] if one else 'the entry ' + e['name'])
+    return None
+
+
+def _corrects_of(base, entry):
+    """The entry that an entry says it corrects (in its marks.yaml), or None."""
+    data, why = _parsed(os.path.join(base, entry, MARKS))
+    items = data.get('list') if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return None
+    return next((str(m['entry']) for m in items if isinstance(m, dict) and m.get('mark') == 'corrects' and m.get('entry')), None)
+
+
+def _starts_of(folder, f):
+    """{the name of a record: its start_date} of a file of an entry: what a correction that names none takes over."""
+    out = {}
+    data, why = _parsed(os.path.join(folder, f))
+    items = data.get('list') if isinstance(data, dict) else data
+    for rec in items if isinstance(items, list) else []:
+        if isinstance(rec, dict) and rec.get('start_date') not in (None, ''):
+            name = str(rec.get('name') or rec.get('uuid') or '')
+            if name and name not in out and _start(str(rec['start_date'])) is not None:
+                out[name] = rec['start_date']
+    return out
+
+
+def _ck_put(target, text):
+    """One file of a new entry put in place whole: sealed for a call that holds the key of its repository (no clear
+    copy on any disk); else written beside its place - under the name that the writers of a protected repository
+    give a file on its way - and put there by one replace. A reader sees the file whole or not at all."""
+    row = row_of(target)
+    key = key_of(row) if row is not None else None
+    if key:
+        write_sealed(row, key, target, text.encode('utf-8'))
+        return
+    tmp = target + '.tmp-' + os.urandom(4).hex()
+    try:
+        with open(tmp, 'x', encoding = 'utf-8', newline = '\n') as h:
+            h.write(text)
+        _put(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _free_names(day, time_of_day, tag, day_alone):
+    """The names a new entry tries, in this order: the day alone (when asked, for the first entry of a day), the
+    moment, then the moment with a counter of three digits - so the order of the names is the order written."""
+    end = '-%s' % tag if tag else ''
+    if day_alone:
+        yield day + end
+    stem = '%s-%s%s' % (day, time_of_day, end)
+    yield stem
+    for n in range(1, CK_SAME_SECOND):
+        yield '%s-%03d' % (stem, n)
+
+
+def ck_write(artifact_path, files, folder = 'ck', tag = None, corrects = None, marks = None, at = None, precision = 'second'):
+    """A NEW entry of an artifact, never over one that is there: ck/<the moment written, UTC>[-<tag>]/ with `files`
+    ({name: a list of records | a whole dict}) and, when it corrects an entry or carries marks, its marks.yaml -
+    written FIRST: an entry that corrects is never seen as a plain new one (one that would correct an entry in a
+    ring of corrections is refused). The name is taken by making its folder;
+    where a writer of the same second has it, the next one is tried (-001, -002 ...; names that differ by the case
+    of their letters alone count as one). Every file is put in place whole. In a protected repository the files are
+    written sealed (the call holds the key, else it is refused). A record of a correction that names no start_date
+    takes the one of the record it corrects (same file and name); a start_date that is no date is refused.
+    precision 'day': the day alone when this is that day's first entry. -> the name of the entry."""
+    import yaml
+    now = at or _utc_now()
+    if not re.match(r'^\d{14}\Z', now):
+        raise Refused('the moment of an entry is YYYYMMDDHHMMSS: %r' % at)
+    if tag:
+        tag = str(tag)
+        if not RE_TAG.match(tag):
+            raise Refused('the tag of an entry is a short word of letters, digits, - _ . that does not end in a dot: %r' % tag)
+        if _named('20000101-' + tag)[1]:
+            raise Refused('the tag %r reads as a time of day, and the name of an entry says when it was written: '
+                          'choose another word' % tag)
+    base = ck_folder(artifact_path, folder)
+    names = os.listdir(base) if os.path.isdir(base) else []
+    there, taken = set(names), set(n.lower() for n in names)
+    all_marks = list(marks or [])
+    if corrects:
+        if str(corrects) not in there or entry_of(str(corrects)) is None:
+            raise Refused('the entry to correct is not there: %s' % corrects)
+        all_marks.insert(0, {'mark': 'corrects', 'entry': str(corrects)})
+    for m in all_marks:
+        if m.get('mark') not in MARK_WORDS:
+            raise Refused('a mark is skip, unskip, valid, set or corrects: %r' % m.get('mark'))
+        if m['mark'] == 'set':
+            if not m.get('name') or not _record_file(str(m.get('file') or ''), None):
+                raise Refused('a variable that is set names its file and itself: %r' % m.get('name'))
+            continue
+        if str(m.get('entry') or '') not in there or entry_of(str(m['entry'])) is None:
+            raise Refused('the entry to %s is not there: %s' % ('correct' if m['mark'] == 'corrects' else m['mark'], m.get('entry')))
+    if not files and not all_marks:
+        raise Refused('an entry with nothing in it is not written')
+    corrected = next((str(m['entry']) for m in all_marks if m['mark'] == 'corrects'), None)
+    if corrected:
+        # an entry that corrects itself, or stands in a ring of corrections (a hand made it), has no place of its
+        # own: nothing is put on top of it
+        chain, x = [], corrected
+        while x is not None and x not in chain:
+            chain.append(x)
+            x = _corrects_of(base, x) if x in there else None
+        if x is not None:
+            raise Refused('the entry to correct stands in a ring of corrections (%s): take the ring apart by hand first'
+                          % ', '.join(sorted(chain[chain.index(x):])))
+
+    written = {MARKS: {'list': all_marks}} if all_marks else {}
+    for f, data in (files or {}).items():
+        if f.lower() == MARKS or '/' in f or '\\' in f or not f.endswith(('.yaml', '.yml', '.json')):
+            raise Refused('a file of an entry is a YAML or JSON file by its name alone (%s is the engine\'s own): %r' % (MARKS, f))
+        if isinstance(data, list):
+            starts = _starts_of(os.path.join(base, corrected), f) if corrected else {}
+            recs = []
+            for rec in data:
+                if isinstance(rec, dict):
+                    name = str(rec.get('name') or rec.get('uuid') or '')
+                    if rec.get('start_date') in (None, '') and name in starts:
+                        rec = dict(rec, start_date = starts[name])      # a fix holds from when the record it corrects holds
+                    sd = rec.get('start_date')
+                    if sd not in (None, ''):
+                        try:
+                            ok = re.search(r'[0-9]', str(sd)) and moment(str(sd), end = False)
+                        except (ValueError, OverflowError):
+                            ok = None
+                        if not ok:
+                            raise Refused('the start_date of the record %s is no date: %r (YYYYMMDD, YYYYMM, YYYY, or a day '
+                                          'with a time: YYYYMMDD-HHMM)' % (name, sd))
+                recs.append(rec)
+            data = {'list': recs}
+        written[f] = data
+
+    day = now[:8]
+    day_alone = precision == 'day' and not any((entry_of(n) or {}).get('day') == day for n in names)
+    os.makedirs(base, exist_ok = True)
+    final = full = None
+    for name in _free_names(day, now[8:], tag, day_alone):
+        if name.lower() in taken:
+            continue
+        try:
+            os.mkdir(os.path.join(base, name))          # the name is TAKEN here: of two writers at once, one gets it
+        except FileExistsError:
+            continue
+        final, full = name, os.path.join(base, name)
+        break
+    if full is None:
+        raise Refused('no name is free for one more entry of the second %s-%s%s' % (day, now[8:], (' with the tag ' + tag) if tag else ''))
+
+    try:
+        for f, data in written.items():
+            text = json.dumps(data, indent = 2, ensure_ascii = False) + '\n' if f.endswith('.json') else \
+                yaml.safe_dump(data, sort_keys = False, allow_unicode = True, default_flow_style = False, width = 1000)
+            _ck_put(os.path.join(full, f), text)
+    except BaseException:
+        # nothing half written stays: an entry is there whole or not at all
+        try:
+            for n in os.listdir(full):
+                os.remove(os.path.join(full, n))
+            os.rmdir(full)
+        except OSError:
+            pass
+        raise
+    return final
+
+
+def _said_at(moment):
+    """A moment (YYYYMMDDHHMMSS, UTC) as a person's clock here shows it, with its time zone."""
+    m = datetime.datetime.strptime(moment, '%Y%m%d%H%M%S').replace(tzinfo = datetime.timezone.utc)
+    return m.astimezone().isoformat(timespec = 'seconds')
+
+
+def ck_file(artifact_path, file, folder = 'ck', corrects = None):
+    """The file of the dated entries that `file` names, with its ending: a name without one means the file that is there
+    (of the entry `corrects`, else of the newest entry that has one), and <file>.yaml where there is none. Refused: a
+    correction of an entry that does not hold this file."""
+    file, ends = str(file), ('.yaml', '.yml', '.json')
+    names = [file] if file.endswith(ends) else [file + x for x in ends]
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    fixed = [e for e in vis if e['name'] == str(corrects)] if corrects else []
+    # (an entry that sets one variable of a whole dictionary names the file of it in its mark)
+    files_of = lambda e: [f for f in e['files'] if _record_file(f, None) and '~' not in f] + [str(m['file']) for m in e['marks'] if m['mark'] == 'set']
+    for e in fixed or vis[::-1]:
+        for f in names:
+            if f in files_of(e):
+                return f
+    held = sorted(set(f for e in fixed for f in files_of(e)))
+    if held and not any(f.lower() == MARKS for f in names):
+        raise Refused('the entry %s holds no file %s to correct: it holds %s' % (corrects, file, ', '.join(held)))
+    return names[0]
+
+
+def _words_about(vis, marks, variables):
+    """The entries of all the words about the records of some variables: {(file, name)}. marks: _skips(vis)."""
+    if not marks:
+        return set()
+    return {w['_entry'] for e in vis for f, rec, rid in _held(e) if (f, str(rec.get('name') or rec.get('uuid') or '')) in variables
+            for w in _words_on(marks, e['name'], rec, rid)[0]}
+
+
+def ck_say(artifact_path, file, record, by = None, reason = None, corrects = None, folder = 'ck', tag = None,
+           precision = 'second', at = None):
+    """What a person says about ONE variable of an artifact, written as a new entry: `record` ({'name', 'value', ...})
+    with who (`by`: '<alias>,<UID>'), when, which values of the variable stood there (`saw`) and which words about them
+    (`knew`) - what a reader needs to know whether it replaces them. In a file that is a whole
+    dictionary the variable is set by a mark of the new entry. -> the name of the entry."""
+    day = moment(at[:8] if at else ck_day())
+    at = at or _utc_now()
+    heads = {}
+    # what stands there today - for a value that begins on a later day (or corrects one that does), what stands there then
+    since = begins = record.get('start_date')
+    if corrects and since in (None, ''):
+        since = begins = next((rec.get('start_date') for e in _timeline(artifact_path, 'now', NOW, folder)[0] if e['name'] == str(corrects)
+                      for f, rec, i in _held(e) if f == file and record.get('name') and rec.get('name') == record['name']), None)
+    since = _start(str(since)) if since not in (None, '') else None
+    st = state(artifact_path, max(day, since or day), 'now', file, folder, heads = heads)
+    if file not in st['snapshots'] and not any(r['_file'] == file for r in st['records']):
+        st['snapshots'] = snapshots(artifact_path, 'now', file, folder, 'now')         # (what a clock that is ahead wrote tells the form of the file)
+    there = heads.get('%s:%s' % (file, record.get('name') or record.get('uuid'))) or {'stand': [], 'ids': [], 'place': {}}
+    rec = dict(record)
+    if by:
+        rec.setdefault('by', by)
+    rec['at'] = _said_at(at)
+    rec['saw'] = there['stand']
+    if corrects:
+        # what the corrected entry said; where it did not say it (or its file does not parse), what stood there before it
+        at_ = (entry_of(str(corrects)) or {}).get('written', '')
+        rec['saw'] = [i for e, i in there['ids'] if e == str(corrects)] or [i for i in there['stand'] if there['place'][i] <= at_]
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    knew = _words_about(vis, _skips(vis), {(file, str(record.get('name') or record.get('uuid') or ''))})
+    rec['knew'] = sorted(knew)                          # (also where there were none: a record without the key does not say)
+    marks = []
+    if corrects:
+        marks.append({k: v for k, v in (('mark', 'corrects'), ('entry', str(corrects)), ('reason', reason), ('by', by)) if v})
+    called = str(record.get('name') or record.get('uuid') or '')
+    if set((st['snapshots'].get(file) or {'data': {'list': None}})['data']) != {'list'} \
+            and not any(r['_file'] == file and str(r.get('name') or r.get('uuid') or '') == called for r in st['records']):
+        more = set(rec) - {'name', 'value', 'uuid', 'by', 'at', 'saw', 'knew', 'start_date'}
+        if more or 'name' not in rec or 'value' not in rec:
+            raise Refused('%s is a whole dictionary here: a variable of it has a name and a value, and no more keys%s'
+                          % (file, (' (%s)' % ', '.join(sorted(map(str, more)))) if more else ''))
+        if corrects and since:
+            rec['start_date'] = begins                  # a fix holds from when the value that it corrects holds
+        marks.append(dict({'mark': 'set', 'file': file}, **dict(rec, **({'reason': reason} if reason else {}))))
+        return ck_write(artifact_path, {}, folder, tag, marks = marks, precision = precision, at = at)
+    return ck_write(artifact_path, {file: [rec]}, folder, tag, marks = marks, precision = precision, at = at)
+
+
+def ck_word(artifact_path, word, entry = None, id = None, uuid = None, name = None, by = None, reason = None, folder = 'ck',
+            tag = None, at = None):
+    """A person's word about a record of a dated entry (by its id, its uuid or its name), or about the whole entry,
+    written as a new entry: 'valid' (this one is right: what stands beside it now is set aside), 'skip' (it is wrong:
+    the records that stand beside it and say the same go with it) or 'unskip' (the word is taken back). A word that
+    would change nothing is refused. -> (the name of the new entry, the name of the entry it is about)."""
+    if word not in ('valid', 'skip', 'unskip'):
+        raise Refused('a word about a record is valid, skip or unskip: %r' % word)
+    if len([x for x in (id, uuid, name) if x]) > 1:
+        raise Refused('one record of the entry is named by its id, by its uuid or by its name, not by several of them')
+    if id:
+        found = find_record(artifact_path, id, folder)
+        if found is None or (entry and str(entry) != found[0]):
+            raise Refused('no record with the id %s%s' % (id, ' in the entry %s' % entry if entry else ''))
+        entry = found[0]
+    if not entry:
+        raise Refused('which entry is it about?')
+    if word == 'valid' and not (id or uuid or name):
+        raise Refused('which record of the entry is the right one?')
+    day = moment(at[:8] if at else ck_day())
+    at = at or _utc_now()
+    m = {k: v for k, v in (('mark', word), ('entry', str(entry)), ('id', id and str(id)), ('uuid', uuid), ('name', name),
+                           ('reason', reason), ('by', by), ('at', _said_at(at))) if v}
+    weighed = word in ('valid', 'skip')                 # (what such a word does is tried before it is written)
+    nothing = mark_changes(artifact_path, m, folder, again = weighed)
+    if nothing:
+        raise Refused(nothing)
+
+    # a word comes after the words that are there about the same variable, also where the clock of the machine that wrote
+    # those was ahead: the name of the entry says a second later than theirs (`at` says when it was said)
+    vis = _timeline(artifact_path, 'now', NOW, folder)[0]
+    every = [(e['name'], f, rec, rid) for e in vis for f, rec, rid in _held(e)]
+    held = [x for x in every if x[0] == str(entry)]
+    if id or uuid or name:
+        held = [x for x in held if (x[3] == str(id) if id else str(x[2].get('uuid' if uuid else 'name') or '') == str(uuid or name))]
+    these = {(f, str(rec.get('name') or rec.get('uuid') or '')) for e, f, rec, rid in held}
+    marks, when = _skips(vis), {e['name']: e['written'] for e in vis}
+    known = {w['_entry'] for w in _words_on(marks, str(entry))[0]} | _words_about(vis, marks, these)
+    m['knew'] = sorted(known)
+    last = max([when[e] for e in known], default = '')
+    if last >= at:
+        at = (datetime.datetime.strptime(last, '%Y%m%d%H%M%S') + datetime.timedelta(seconds = 1)).strftime('%Y%m%d%H%M%S')
+
+    more, heads, then = [], {}, {}
+    if weighed:
+        begins = max([_start(str(rec['start_date'])) or '' for e, f, rec, rid in held if rec.get('start_date') not in (None, '')], default = '')
+        asked = max(day, begins)
+        before = state(artifact_path, asked, 'now', None, folder, heads = heads)
+    if word == 'skip':
+        mine, m['beside'] = {rid for e, f, rec, rid in held}, []
+        for x in heads.values():
+            if mine.intersection(x['stand']):
+                same = [(e, i) for e, i in dict.fromkeys(x['ids']) if id and i in x['stand'] and x['says'][i] == x['says'][str(id)]]
+                m['beside'] += [i for i in x['stand'] if i not in mine and i not in {i for e, i in same}]
+                more = [(e, i) for e, i in same if i != str(id)]
+        more = [dict(m, entry = e, id = i) for e, i in more]
+        after = state(artifact_path, asked, 'now', None, folder, heads = then, extra = _not_yet(at, [m] + more))
+    elif word == 'valid':
+        mine = {i for x in heads.values() for e, i in x['ids'] if e == str(entry)}
+        if id:
+            mine &= {str(id)}
+        about = {label for label, x in heads.items() if mine & {i for e, i in x['ids']} and (not name or label.partition(':')[2] == str(name))}
+        m['over'] = sorted({i for label in about for i in heads[label]['stand']} - mine)
+        after = state(artifact_path, asked, 'now', None, folder, heads = then, extra = _not_yet(at, [m]))
+        if about and not any(then[label]['used'] in mine for label in about if label in then):
+            best = [heads[label]['used'] for label in sorted(about)][0]
+            by_id = {i: rec for e, f, rec, i in every}
+            now, had_seen, todo = by_id.get(best, {}), set(), [best]
+            while todo:
+                for i in _ids(by_id.get(todo.pop(), {}).get('saw')):
+                    if i not in had_seen:
+                        had_seen.add(i)
+                        todo.append(i)
+            raise Refused('%s%s %s: to go back to this value, write it as a new one'
+                          % (json.dumps(now['value'], default = str) if 'value' in now else 'another value', (' (%s)' % str(now['by']).split(',')[0]) if now.get('by') else '',
+                             'was written later, by somebody who had seen this value' if mine & had_seen else 'is used here, whatever is said about this value'))
+    if weighed and (after['used'], after['open']) == (before['used'], before['open']):
+        nothing = mark_changes(artifact_path, m, folder)
+        if nothing:
+            raise Refused(nothing)
+    return ck_write(artifact_path, {}, folder, tag, marks = [m] + more, precision = 'second', at = at), str(entry)
 
 
 # the code of a category kept in dated entries (a category is an artifact: its code in time lies beside its records)

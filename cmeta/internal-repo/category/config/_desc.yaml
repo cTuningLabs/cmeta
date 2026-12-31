@@ -12,6 +12,10 @@ configs:
           a repository) - the category's alias with "_" for its dots (my.notes -> my_notes_create_repo); read by the
           create of every category since 0.38.9 (by the dated categories' own create before)
         example: my-repo
+      person:
+        desc: who I am on this machine, as <alias>,<UID> of a person - written into what I say about an artifact
+          (ck_add, ck_fix, ck_mark) when the command names nobody (--by); unset = such an entry names no person
+        example: my-name,0123456789abcdef
       url_cserver_info:
         desc: the address "cx <category> find <artifact> --url" prints and copies, the artifact's cRef appended to
           it (quoted whole); the environment variable CMETA_SERVER_INFO_URL goes first; unset = cserver_url (this

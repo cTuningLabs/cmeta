@@ -3,6 +3,42 @@
 All notable changes to cMeta are documented here, newest first.
 
 ## DEV VERSION (0.50.0.1)
+- **Several people may write about one artifact, and nothing stops.** Dated records (`ck/`) are read variable by
+  variable: two people who wrote different ones are put together. Where both wrote about the same one and neither had
+  seen the other's value, both are kept, the later one is used, and every command that computes with it says so (a
+  warning on the console, `open_values` in the answer, `open` in the answer of `ck`). A person decides when they like:
+  `cx <category> ck_open` lists what waits, `ck_mark --id=<id> --right`, `--wrong` or `--undecided` says the word - as a
+  new entry; nothing is written over. What a person writes with `ck_add` or `ck_fix` carries who (`by`, or the new key
+  `person` of the default config), when (`at`, with the time zone), which values stood there (`saw`) and which words about
+  them (`knew`). Records without them (imports, files written by hand) are read as before. A word takes the place of the words that its writer knew, and
+  all that are left count together: words that contradict each other decide nothing, and the question stays. Two things
+  are new for existing data: copies of one day of a whole dictionary are put together, variable by variable (before, the
+  last entry of the day stood for the whole); and where people wrote into an artifact, a read that names no day is as of
+  today and does not use a value before the day on which it begins (`start_date`) - where imports alone wrote, such a read
+  takes everything that is there, as before. On Windows a file of an entry that another process puts in place at the same
+  moment is waited for (before: `Permission denied` now and then when many wrote at once). New page:
+  `docs/dated-records.md`. Tests: `tests/core_tests/test_ck_several_people.py`, `test_ck_people_at_the_edges.py`,
+  `test_ck_several_people_commands.py`.
+- **Two copies of one repository that both changed a file of a dated entry are read together.** Where `cx repo exchange`
+  keeps such a file in two versions, a reader puts them together variable by variable: what one side changed counts, and
+  only a variable that both sides changed is a question. `_versions.yaml` of the entry, written by the exchange alone, says
+  which values somebody wrote over (12 digits of each, no value); where it is lost, a person is asked about more, and no
+  value goes. Either of the two files may be deleted. Tests: `tests/core_tests/test_exchange_and_people.py`.
+- **The knowledge browser shows the values that wait for a decision.** `/browse` says how many there are and how many are
+  about a value of the person who looks, with the buttons "This one is right" and "This one is wrong", a reason and an
+  undo; the page of an artifact shows its own. Each click writes one small entry (who, when, why); nothing is deleted. In a
+  protected repository a person who holds the key decides too, and the word is written sealed. A
+  host that signs its readers in says who the person is (`misc.person`, `<alias>,<UID>`), never the request. The first look
+  over a home runs in the background; what it found is kept without values in `cache::cserver--browse`. Tests:
+  `tests/internal_repo_tests/test_cserver_browse_decisions.py`.
+- **A moment may name any time zone.** `--as_at` and `--known_at` take `2026-12-29T14:30+05:30`, `Z` or `-05:00`; a time
+  without a zone is UTC, and one that could be read in two ways is refused. A time of day in `--as_at` counts for every
+  command that reads dated records, in the commands that it calls too.
+- **Dated records are read as of a moment, and as known at a moment.** `cx <category> ck` takes `--as_at` to the second
+  and `--known_at` (what was written by then; `as_at`: what a read at that moment gave), `--explain`, `--timeline`,
+  `--pin` and `--strict`; a value entered later with an earlier `start_date` counts for that earlier day, unless
+  `--known_at` says otherwise. New commands write without writing over: `ck_add`, `ck_fix` (a past entry corrected by a
+  new one), `ck_mark`. The outermost call of a run may name `known_at` as it names `as_at`. Tests: `test_ck_*.py`.
 - **A clear Python file in an artifact of a sealed-only repository is not run.** Such a repository counts no clear file of
   an artifact, but the two loaders of code (`utils.sys.load_module`, and `select_artifact` with `load_api`) looked at the
   disk alone: a file `api_v1.py` that somebody with the right to write the folder put there was run by a holder of the
@@ -99,10 +135,29 @@ All notable changes to cMeta are documented here, newest first.
   that cannot be put in place leaves no temporary file. A repository that is not protected, and a home without one, are
   asked nothing more. Tests: `tests/core_tests/test_protected_rekey.py`, `test_protected_rekey_core.py`,
   `test_protected_rekey_cut.py`, `test_protected_rekey_all.py`.
-- **The tests of protected repositories run in a workflow of their own.** `test-core.yml` leaves out
-  `tests/core_tests/test_protected_*` (they need libsodium, and took that run from about 35 minutes to about 2.5 hours
-  where it is there); `test-protection.yml` runs them on Linux, Windows and macOS with PyNaCl (the extra `secure`,
-  Python 3.14), started on request before a release (`gh workflow run test-protection.yml`, `docs/releasing.md`).
+- **Two copies of a repository exchange what each lacks, without git.** `cx repo exchange <repository> --with=<the
+  folder of its other copy>` (`--dry_run` says what would move): a file that one side lacks is copied; a file that
+  differs moves only where the lists of the two copies prove that one version follows the other, else it is a conflict
+  that is said and left. Of a data file of a dated entry (`ck/<day>/`) that both sides changed both versions are kept, on
+  both sides: one at its path, the other one beside it (`facts~20261230-161000-3f9a12bc45de.yaml`: the file, when it was
+  written, 12 digits of its content), and `cx <category> ck <artifact>` says what differs. Where the two sides changed
+  different values of the file nobody is asked: `_versions.yaml` of that entry says which values somebody wrote over.
+  Removals are said, and move on a word (`--take_removals`). So does everything that is not
+  known as plain data - programs, notebooks, pages with scripts, files that a tool goes by, lines that say what runs
+  (`--take_code`). What is replaced or removed goes into a lasting artifact of the home first (`cmeta-exchange-kept`,
+  category `result`). A protected repository travels sealed, by a machine that needs no key; a sealed-only one as a
+  whole, or - where its key opens - with its two sealed lists made one, a holder's word for the code included; a
+  repository that is taking a new key is refused. `cx repo entries <repository>` keeps the list that this goes by,
+  `.cmeta-entries.jsonl` in the folder of each copy (every version of every file: hash, size, first seen, on which
+  machine; `--check` names what changed behind its back). A home that uses neither is as before. New modules
+  `cmeta/exchange.py`, `cmeta/exchange_data.py`; docs: `docs/using-cmeta.md` §7.12, `docs/protected-repositories.md`
+  section 10. Tests: `tests/core_tests/test_exchange_*.py`.
+- **GitHub's tests are a small second look; the whole suite runs on the maintainers' machines before a release**
+  (`docs/releasing.md`), on Windows, macOS and Linux, the tests of protected repositories included. `test-core.yml`
+  runs on Linux and Windows with Python 3.9 and 3.15 (before: nine jobs, three of them on macOS, for which GitHub
+  often had no machine) and leaves out `tests/core_tests/test_protected_*`: they need libsodium, and took that run from
+  about 35 minutes to about 2.5 hours where it is there. `test-protection.yml` runs those on Linux and Windows with
+  PyNaCl (the extra `secure`, Python 3.14), on request.
 - **A request to cMeta is a dictionary.** `access()` reads a mapping of another kind (`collections.UserDict`, a
   `ChainMap`, a class with `keys()`) as a dictionary, as before; anything else - a list, a text, `None`, a number, an
   object without `keys()` - is refused at once with one error (`a request to cMeta is a dictionary - this one is ...:

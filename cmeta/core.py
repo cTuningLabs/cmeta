@@ -46,6 +46,14 @@ def _names_as_at(func):
 
 
 @functools.lru_cache(maxsize=512)
+def _names_known_at(func):
+    try:
+        return 'known_at' in inspect.signature(func, **utils.cli._SIGNATURE_ARGS).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+@functools.lru_cache(maxsize=512)
 def _has_any_word(func):
     try:
         # (asked of the function that is CALLED: behind functools.wraps the wrapper answers for itself)
@@ -55,12 +63,40 @@ def _has_any_word(func):
         return False
 
 
+def _run_known():
+    from . import protected as _pr
+    return _pr.run_known()
+
+
+def _keys_as_text(data):
+    from . import protected as _pr
+    return _pr.keys_as_text(data)
+
+
+def _set_handed(value):
+    """Says, for the command about to run in this thread, whether its `as_at` is the date of the run handed on by the
+    engine (True) or a word of its caller -> what was said before, to put back."""
+    from . import protected as _pr
+    return _pr.set_handed(value)
+
+
+_before_first = {}                                      # the categories whose first code version is later than the date of a run: said once per process
+
+
 def _takes_as_at(func):
     """Whether a command function names a parameter as_at (kept for the last 512 functions asked)."""
     try:
         return _names_as_at(getattr(func, '__func__', func))
     except TypeError:
         return False       # (a callable that cannot be kept: it has no signature to read either)
+
+
+def _takes_known_at(func):
+    """Whether a command function names a parameter known_at (kept for the last 512 functions asked)."""
+    try:
+        return _names_known_at(getattr(func, '__func__', func))
+    except TypeError:
+        return False
 
 
 def _takes_any_word(func):
@@ -491,6 +527,33 @@ class CMeta:
         return {'return':0}
 
     ###################################################################################################
+    def _before_first_version(
+        self,
+        category_artifact,  # The category whose code is chosen by the date of the run.
+        date,  # The date of the run (YYYYMMDD).
+        version,  # The version that runs.
+    ):
+        """
+            One warning line on the standard output, once per process and category: the date of the run is before
+            the first day of every code version that the category declares (`api_versions` of its _cmeta, each with
+            `from`), and its first one listed runs. Nothing is said for a category that declares no first day. The
+            answer of the command is not touched.
+        """
+        versions = category_artifact['cmeta'].get('api_versions') or []
+        days = [str(v['from']) for v in versions if isinstance(v, dict) and v.get('from')]
+        if not days:
+            return
+
+        parts = category_artifact.get('cmeta_ref_parts') or {}
+        mine = object()
+        if _before_first.setdefault(parts.get('artifact_uid') or category_artifact.get('path'), mine) is not mine:
+            return
+
+        utils.common.console_line(f'the category {parts.get("artifact_alias") or parts.get("artifact_uid")} has no code version in force on '
+                                  f'{date}: its first one holds from {min(days)} - version {version} runs'
+                                  + (' (the first one that it lists)' if isinstance(versions[0], dict) else ''), 'warning', logger=self.logger)
+
+    ###################################################################################################
     def own_artifact(
         self,
         category,  # The category of the artifact: alias,UID.
@@ -637,7 +700,8 @@ class CMeta:
         # request - the keys never reach a log, ctx, --repro or an error
         from . import protected as _pr
         home = _pr.home_of(self)
-        keys_set = date_set = False
+        keys_set = date_set = known_set = False
+        saved_moment = None
         if not isinstance(request, dict) and hasattr(request, 'keys'):
             # A request that is no dictionary and holds its words as one does - a mapping of another kind
             # (collections.UserDict, a ChainMap, a mapping proxy, a class of its own), or any class that has
@@ -664,12 +728,22 @@ class CMeta:
             # outlives its call. (The keys of the machine are opened after an EMPTY set was put in place: a failure
             # there leaves that empty set, which opens nothing.)
             d = request[_pr.DATE_WORD] if _pr.outermost() and _pr.DATE_WORD in request else None
-            nd = date_error = after = None
+            w = request[_pr.KNOWN_WORD] if _pr.outermost() and _pr.KNOWN_WORD in request else None
+            nd = date_error = after = fine = None
             if d is not None and d != '':
                 try:
-                    nd = _pr.norm_date(d)
+                    if _pr.with_time(d):
+                        # a date with a time: the run's date is its day, the moment is kept for what reads finer
+                        fine = _pr.moment(d)
+                        nd = fine[:8]
+                    else:
+                        nd = _pr.norm_date(d)
                 except ValueError as e:
-                    date_error = str(e)
+                    try:
+                        _pr.moment(d)                   # (the same error, with the forms that are taken)
+                    except ValueError as said:
+                        e = said
+                    date_error = '--%s=%s: %s' % (_pr.DATE_WORD, d, e)
                 else:
                     # (its place among the words: the ones that followed it - and the context, which the engine
                     # puts behind the words of a request that hands none; the word of the keys is no word of a
@@ -679,6 +753,15 @@ class CMeta:
                     after = names[at + 1:] + ([] if 'ctx' in names else ['ctx'])
                     request = dict(request)
                     request.pop(_pr.DATE_WORD, None)
+            if w is not None and w != '':
+                try:
+                    if str(w).strip().lower() != _pr.AS_AT:
+                        _pr.moment(w)
+                    request = dict(request)
+                    request.pop(_pr.KNOWN_WORD, None)
+                except ValueError as e:
+                    date_error = date_error or '--%s=%s: %s - or the word %s (what was known at the moment asked)' \
+                                               % (_pr.KNOWN_WORD, w, e, _pr.AS_AT)
             if _pr.WORD in request:
                 request = dict(request)
                 given = request.pop(_pr.WORD)
@@ -728,8 +811,19 @@ class CMeta:
                 return {'return': 1, 'error': date_error}
             if nd is not None:
                 saved_date, date_set = _pr.set_date(nd), True
+                saved_moment = _pr.set_moment(fine)
+                saved_today = _pr.set_today(str(d).strip().lower() in ('today', 'now'))
+
+            # "as known then" for a RUN: the `known_at` of the same outermost call (read above, with the date) - a
+            # moment, or the word as_at (each read's own moment) - is carried like the date: a nested read of dated
+            # records that names none takes it, one that names its own keeps its own
+            if w is not None and w != '':
+                saved_known, known_set = _pr.set_known(w), True
 
         depth = _pr.enter()
+        if depth == 0:
+            # (the open values that this call meets are said in its own answer: nothing of a call before stays)
+            open_before = _pr.set_open(None)
         if date_set:
             # (the word as the caller wrote it, for the command of THIS call: it gets it back where it can take it)
             saved_typed = _pr.set_typed((depth + 1, d, after))
@@ -744,11 +838,17 @@ class CMeta:
                     _pr.keep_list_numbers(self)
             finally:
                 _pr.leave(depth)
+                if depth == 0:
+                    _pr.set_open(open_before)
                 if keys_set:
                     _pr.set_keys(saved_keys)
                 if date_set:
                     _pr.set_typed(saved_typed)
                     _pr.set_date(saved_date)
+                    _pr.set_moment(saved_moment)
+                    _pr.set_today(saved_today)
+                if known_set:
+                    _pr.set_known(saved_known)
 
     def _access_scoped(
         self,
@@ -1155,11 +1255,16 @@ class CMeta:
                     for v in category_meta['api_versions']:
                         if isinstance(v, dict) and str(v.get('from') or '0') <= _run_date():
                             chosen = v
+                    before_first = chosen is None
                     chosen = chosen or (category_meta['api_versions'][0] if isinstance(category_meta['api_versions'][0], dict) else None)
                     if chosen is not None:
                         category_api_module_ver = str(chosen.get('version'))
                     elif 'last_api_version' in category_meta:
                         category_api_module_ver = str(category_meta['last_api_version'])
+
+                    if before_first:
+                        # no version was in force yet on that date: the choice above stays as it was, and is said
+                        self._before_first_version(category_artifact, _run_date(), category_api_module_ver)
                 elif 'last_api_version' in category_meta:
                     category_api_module_ver = str(category_meta['last_api_version'])
 
@@ -1186,6 +1291,8 @@ class CMeta:
                 ctx_repro['api'] = str(category_api_module_ver)
                 if _run_date() is not None:
                     ctx_repro['as_at'] = _run_date()
+                if _run_known() is not None:
+                    ctx_repro['known_at'] = _run_known()
 
             # Prepare paths to APIs
             category_apis = []
@@ -1469,16 +1576,33 @@ class CMeta:
 
                     # The date of the run reaches a NESTED command that takes `as_at` and names none (and the calls
                     # that manage the home run now)
-                    if typed is None and keyword_style and 'as_at' not in command_params and _run_date() is not None \
-                            and str(category_obj or '').split(',')[0].split('::')[-1].strip().lower() not in _pr_NOW and _takes_as_at(func):
-                        command_params['as_at'] = _run_date()
+                    runs_now = str(category_obj or '').split(',')[0].split('::')[-1].strip().lower() in _pr_NOW
 
+                    date_handed = False
+                    if typed is None and keyword_style and 'as_at' not in command_params and _run_date() is not None \
+                            and not runs_now and _takes_as_at(func):
+                        command_params['as_at'] = _run_date()
+                        date_handed = True
+
+                    # ... and so does the known_at of the run ("as known then"), as the outermost call gave it. The
+                    # command of the outermost call itself gets it back also where it takes any word
+                    takes_known = keyword_style and _takes_known_at(func)
+                    if nested_call == 0 and (not keyword_style or _takes_any_word(func)):
+                        takes_known = True
+                    if takes_known and 'known_at' not in command_params and _run_known() is not None and not runs_now:
+                        command_params['known_at'] = _run_known()
+
+                    # (a command may ask whether its as_at is the run's, or a day that its caller named: date_handed)
+                    was_handed = _set_handed(date_handed)
                     try:
                         command_params['ctx'] = ctx
-                        if keyword_style:
-                            result = func(**command_params)
-                        else:
-                            result = func(command_params)
+                        try:
+                            if keyword_style:
+                                result = func(**command_params)
+                            else:
+                                result = func(command_params)
+                        finally:
+                            _set_handed(was_handed)
 
                     except TypeError as te:
                         if self_fail_on_error:
@@ -1531,10 +1655,25 @@ class CMeta:
             r = utils.files.write_file(self.cfg['repro_output_file'], result)
             if self.catch_error(r): return r
 
+        # Values of dated records that this call used while others stand beside them, and nobody has decided: the
+        # result of the outermost call names them (nothing is added where there are none)
+        from . import protected as _pr
+        if isinstance(result, dict) and _pr.in_outermost():
+            met = _pr.open_values(clear=True)
+            if met:
+                result['open_values'] = met
+                if con and not control_params.get('quiet', False):
+                    _pr.say_open(met)
+
         # Finalize call
         if control_params.get('json', False):
             print (60*'-')
-            utils.common.safe_print_json(result)
+            try:
+                utils.common.safe_print_json(result)
+            except TypeError:
+                # keys of several kinds side by side (a year, yes / no beside words) have no order: printed with
+                # every key as text
+                utils.common.safe_print_json(_keys_as_text(result))
 
             if result['return']>0:
                 result['skip_print_error'] = True
