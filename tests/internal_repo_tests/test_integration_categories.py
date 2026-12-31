@@ -798,6 +798,24 @@ def test_smart_find_by_cid_names_a_missing_path_under_a_folder_with_a_space_whol
     assert r['return'] == 16 and os.path.join(str(tmp_path), 'gone', 'x') in r['error'], r['error']
 
 
+def test_smart_find_by_cid_does_not_stop_at_a_shorter_folder_of_the_same_beginning(cm, tmp_path):
+    """Two folders "my" and "my folder" (Windows profiles "Alicia" and "Alicia Example"): a missing path under the
+    longer one was answered with the shorter one."""
+    short, longer = tmp_path / 'my', tmp_path / 'my folder'
+    short.mkdir()
+    (longer / 'here').mkdir(parents = True)
+    missing = os.path.join(str(longer), 'no', 'such')
+
+    r = _smart_find(cm, 'in ' + missing + ' now')
+    assert r['return'] == 16 and missing in r['error'], r
+
+    # what is there is found as before: the longer folder, a place in it, the shorter one with prose after it
+    for text, path in ((f'in {longer}', longer), (f'in {longer / "here"} now', longer / 'here'), (f'in {short} it is', short),
+                       (f'in {short} and/or there', short)):
+        r = _smart_find(cm, text)
+        assert r['return'] == 0 and r['path'] == str(path), (text, r)
+
+
 def test_matches_any_value_walks_nested_structures():
     # Loaded by path: the internal repo lives under a directory with a dash,
     # so it cannot be reached with a normal import statement
