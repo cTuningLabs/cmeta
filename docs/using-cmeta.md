@@ -1264,6 +1264,8 @@ cx repo unzip <path.zip>         # inverse of the above (see §6.3)
 cx repo delete <alias>           # unregister AND delete files (unless permanent)
 cx repo reindex <alias>          # read its _cmr.yaml and its artifacts again (--take_identity: §7.9)
 cx repo duplicates               # one UID in two folders - artifacts, categories, repositories (§7.9, §11)
+cx repo exchange <alias> --with=<folder>   # two copies of one repository give each other what each lacks (§7.12)
+cx repo entries <alias>          # the list of what this copy held: every version of every file (§7.12)
 ```
 
 `cx repo move` is intentionally **not supported** (renaming a repo would break
@@ -1286,6 +1288,139 @@ r = cm.access({'category': 'repo', 'command': 'get',
 
 r = cm.access({'category': 'repo', 'command': 'list'})
 ```
+
+### 7.12 Two copies of one repository, without git
+
+A repository of notes, facts and descriptions can live in several folders - this machine, a drive that travels, a
+folder of another machine that is mounted here - with no git between them:
+
+```bash
+cx repo exchange my-notes --with=E:/my-notes --dry_run     # what would move; nothing is written
+cx repo exchange my-notes --with=E:/my-notes               # both directions
+cx repo entries my-notes                                   # bring the list of this copy up to date
+cx repo entries my-notes --check                           # what changed since, behind its back
+```
+
+Only two copies of ONE repository: the line `artifact:` of both `_cmr.yaml` names the same UID, and it is the one
+that this home registered. The first copy is made with any program that copies a folder. **Make the first exchange right
+after the copy, while both are the same**: from then on the lists of the two know what each side did. The report says
+when an exchange is the first one of two copies: a file that differs by then is a conflict (of a dated file both versions
+are kept), unless the lists prove - through a third copy - which version is newer.
+
+| What the two sides hold | What the exchange does |
+|---|---|
+| a file that one side lacks | copies it there |
+| a file with different bytes, and the lists prove that one version follows the other | takes the version that follows; the one of before goes into the keep |
+| a file that both sides changed, or of which the lists do not prove who is newer | a **conflict**: said, and left as it is on both sides |
+| the same, and it is a data file of a dated entry (`ck/<day>/`) | keeps **both versions**, on both sides (below) |
+| a file that went on one side | says it and leaves the other side; `--take_removals` removes it there too, `--bring_back` copies it back |
+| what is **not known as plain data** (below) | says it and leaves it; `--take_code` moves it, after a look at it |
+| a link, a name that not every system holds (`aux.txt`, `a:b`, `x.`), names that differ in capitals alone, a file on one side and a folder on the other | refuses that path |
+| two artifacts under one name, one UID in two folders, an artifact that was removed on one side and continued on the other | a conflict for the whole artifact |
+
+`--one_way=to` or `--one_way=from` moves in one direction alone; `--only=<folder or pattern>` for some paths alone.
+A run that was cut leaves both copies usable, and the same command goes on with it. A file that another program holds
+open, or a drive that is full, does not stop the others: the report names every file that did not move, and why. The
+repository of this home is indexed again at the end; a home that uses the other copy does it with `cx repo reindex`.
+
+A program reads the result of the call (`-j` at a console). A file that failed, or a run that stopped, makes the command
+fail: `return` is 1, and `failed` and `stopped` say why. **A conflict does not**: the exit code is 0, and a program looks
+for the records of `left` whose `kind` is `conflict`.
+
+**A conflict** is settled by a person: make the file the same on both sides - copy the version that counts over the
+other one, or put into both what each of them says -, then the same command. A file that went on one side: remove it on
+the other side too, or bring it back (`--bring_back --only=<path>`).
+
+**A dated entry** (`ck/<day>[.<tag>]/`) may be written on both sides on the same day: no conflict, nothing to settle first.
+Where both changed one data file of it, both copies hold both versions after the run - one at its path, the other one beside
+it, under a name of its own:
+
+```
+ck/20261230/facts.yaml                                      the version that was written later
+ck/20261230/facts~20261230-161000-3f9a12bc45de.yaml         the other one: its moment (UTC), 12 digits of its SHA-256
+```
+
+- The report names such files under `both`. `cx <category> ck <artifact>` reads a file and its versions as one, and names what
+  they do not agree on (`open`): a person says which value is right (`ck_mark --right`, `--wrong`), or writes a new one.
+- Where the two sides changed different values of the file, nobody is asked: `_versions.yaml` in the same entry says of each
+  version which of its values somebody wrote over (`over`: 12 digits of a name and its value), and the reader leaves those out
+  as long as another value is there. A value that two people wrote counts until both writings of it were written over, and one
+  that somebody writes again counts again, at once. The file is the exchange's own, made from what the two lists know and
+  nothing else: only where a file is kept in two versions, with no name of a machine or a person. Where it is missing, or a
+  list was lost, a person is asked about more.
+- The lists see a file when a command looks at it (`cx repo exchange`, `cx repo entries`): a value that was changed and set back
+  between two looks was not written for them. Where the list of a copy was lost, the list of the other one says what lay there
+  after their last exchange; every value that differs from it counts, and a person is asked about more. A copy that never
+  exchanged with this one cannot see that its list was lost: a value that was there before the first list, and that somebody
+  wrote again after the loss, can be left out there without a word. So after a loss exchange once before anybody writes. Of
+  two copies that were changed before either had a list, or after both lists were lost, a value that both hold counts as one,
+  whoever wrote it: begin with an exchange while they are the same.
+- "Later" is what the files say of themselves, no proof. Nothing hangs on it: every value of both versions is read.
+- The bytes are those that the two sides wrote; nothing is merged into a file.
+- A version beside the file is a file like any other. Remove it when it is of no use any more: the other copy says that it went,
+  and `--take_removals` removes it there too.
+- A dated file that went on one side and changed on the other comes back, and the report says so.
+- What is not known as plain data (below), and a YAML or JSON file that cannot be read, stays a conflict.
+
+**What is plain data** is a list of what is let in, not of what is kept out: texts, tables, YAML and JSON, pictures,
+sound, films, PDF and office documents, arrays of numbers. Everything else is said and left until `--take_code`: the
+folder of a category, the artifacts of `config`, `protection`, `protection.key` and `cache` and those of categories whose
+artifacts run (`task`, `tool`, `program`, `script`, `skill`, `prompt`, ...), programs and scripts, notebooks, pages in HTML,
+the files that a tool goes by (`requirements.txt`, `package.json`, `CLAUDE.md`, ...), a name with a dot in front, a file
+of an unknown kind. Some files of a known kind are looked into as well:
+
+- a YAML or JSON file, for lines that say what runs (`cmd`, `script`, `hooks`, ...) and are new or different. In a
+  descriptor (`_cmeta`, `_desc`, `_cmr`) more words count: what is used or fetched (`uses`, `url`, `path`, ...),
+  `migrated_to` in `_cmeta`, `lock` in `_cmr`;
+- a picture (SVG), and a text in Markdown, reStructuredText or AsciiDoc, for a script in it. `.txt`, `.csv` and `.log` are
+  not looked into;
+- a PDF or an office document, for macros and other files inside.
+
+It is a look at a file that no person checked, and no proof that the file is harmless.
+
+**Left out without a word**, as no copy needs them from the other one: the folder `.git`, `__pycache__`, `*.pyc`, the locks
+of the engine and its temporary files (names that end in `.tmp-` and eight digits or letters a to f), what an exchange or
+a new repository key keeps at the top of the folder, and the keep of the home.
+
+**The keep.** What is replaced or removed is copied into this home first: a folder per run in the artifact
+`cmeta-exchange-kept` (category `result`) of the home's own repository, `<home>/repos/local/result/cmeta-exchange-kept`; the
+report names it. In each, `kept.jsonl` says which file came from where, its hash and why it was taken.
+
+- Only the home whose command it was writes there - also what was replaced in the other copy. No clean-up of the cache
+  removes it, and an exchange never carries it. A sealed file stays sealed there: it opens with the key that its repository
+  had then, at the path that it had.
+- When it is lost, both copies are as they were; what they replaced is gone then.
+- It grows until a person empties it: remove the folders of the runs that nobody needs any more.
+
+**The list** is `.cmeta-entries.jsonl` in the folder of each copy: one line per version of a file (path, SHA-256,
+size, when and on which machine it was first seen; of a dated file also when it was written, and for a YAML or JSON file up to
+256 KB 12 digits of SHA-256 for each value, and which change wrote it or wrote over it), one line for a file that went, a
+mark at the end of each run. It is only ever added to, and it is readable text.
+
+- An exchange does not carry it: each list says what its own copy held, and which changes of the other copies it has
+  taken in. That is how one version is known to follow another; the clocks of the machines are not asked for it (only for
+  which of two versions of a dated file lies at its path).
+- It holds no content. It names the machine: look at it before a folder with a list is given away. Leave it out of git
+  where the repository is also kept there.
+- A list that is **lost** costs no file. The next run begins a new one with what lies there; nothing is known of before
+  then - a file that was removed on purpose comes back from the other copy, one that differs is a conflict, and a dated one is
+  kept in both versions, the older one too. So it is where an **older** list was put back (a backup): the other copy knows an
+  exchange that is not in it.
+- A list that **came with a copy of the folder** (by hand, by a sync program, by a copy that stopped half way) is seen by
+  its place: a file that is missing beside it was never there and comes, one that differs is a conflict. From that run on
+  it is the list of this copy. A folder that moved to another drive counts as a copy too, and so does a drive that goes from
+  one operating system to another, or a FAT drive on Linux after it was mounted anew: what was written on the drive itself
+  since the last exchange is then a conflict. Write into the copies in your homes, and let the drive only carry.
+- Whoever writes the folder writes the list. It decides which of two versions follows the other, never whether
+  something is kept.
+
+**What it cannot know.** An old file that somebody put back looks like an edit. The exchange says a conflict (of a dated file:
+keeps both) where the other side had those very bytes before, where a file is empty, breaks off, or holds the zero bytes that a drive leaves
+that was pulled out too early - but an old version that the other side never had, or a file that was damaged in another way,
+goes on as a new one (the version that it replaces is in the keep). The same holds where somebody changed the lines of a
+list, or put older lists back in both copies.
+
+A [protected repository](protected-repositories.md) travels sealed: section 10 there.
 
 ---
 

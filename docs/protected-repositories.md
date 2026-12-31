@@ -673,7 +673,8 @@ counts; it never prints a file's content or a key.
 ## 8. Dated records
 
 Any artifact, protected or not, may keep dated records in `ck/<YYYYMMDD>[-tag|.source]/<file>.yaml`. The folder
-names stay readable (the dates are not secret); the files are sealed with the rest.
+names stay readable (the dates are not secret); the files are sealed with the rest. How they are read, written and
+corrected, and what happens when two people write about one thing: [dated-records.md](dated-records.md).
 
 ```python
 from cmeta import protected as pr
@@ -940,6 +941,72 @@ The date of a run also says which code of a category runs. Two ways, which a cat
   without a word, and `status --open` counts nothing for it. Keep a sharded category in a repository that is
   protected and not sealed-only (a holder is answered there), until the list vouches for a sharded folder.
 - Not there yet: writing into a protected repository through a server's API.
+
+## 10. Two copies that exchange what each lacks
+
+`cx repo exchange <repository> --with=<folder>` ([using-cmeta.md](using-cmeta.md) §7.12) carries a protected
+repository sealed: a machine that holds no key can bring what one copy sealed to another one, and what it carries
+stays unreadable there. A file that waits in clear is not carried and not listed. What needs the key:
+
+| | without the key | where the key opens |
+|---|---|---|
+| a file that one side lacks, a version that follows the other | moves | moves, after it opened |
+| a sealed description, meta, YAML or JSON file, page or document | moves unseen, and is named under "not looked into" | is looked into before it moves: with new lines that say what runs it is left, until `--take_code` |
+| a file that both sides changed | a conflict | a conflict |
+| the same, and it is a data file of a dated entry | a conflict, until a run where the key opens | both versions are kept, the one beside the file sealed for its own name |
+| the same text sealed on both sides | a conflict | one of the two for both |
+| the key files differ (a reader more, another key) | refused whole | the same repository key: they go by the lists; another one: refused whole |
+| one copy **is taking a new key**, or took one | refused whole | refused whole |
+| **sealed-only**, one side did not change since the last exchange | that side follows the other whole, its sealed list with it | the same |
+| **sealed-only**, both sides sealed something new | refused whole: a sealed list names ONE state, and only a holder writes it | the two sealed lists become one, with a number above both |
+| **sealed-only**, a holder deleted an artifact on one side | refused, until `--take_removals` | said and left, until `--take_removals` |
+| **sealed-only**, code of a category that both hold is new on one side | refused, until `--take_code`: the list would name code that did not come | the code is left, and each list goes on vouching for the code that lies beside it |
+
+**A look before it moves.** Without the key nobody can say whether a sealed file holds lines that say what runs. It moves
+all the same, and the report names it. Who wants to know runs the same command with `--dry_run` on a machine where the key
+opens, *before* the exchange without the key: once both copies hold the same file, no exchange looks at it again.
+
+**A conflict over a sealed file** is settled with its text: write the same text on both sides, where the key opens, and
+the exchange takes one of the two sealed files for both. Do not copy the one sealed file over the other: in a sealed-only
+repository the sealed list of that copy does not name it, the engine does not read it there, and the next exchange with the
+key says so. Until the conflict is settled, each of the two copies holds a state of its own: a sealed-only repository is
+then not carried between them by a machine without the key.
+
+**The name of a version** that is kept beside a dated file (`facts~20261230-161000-3f9a12bc45de.yaml.fpk`) is readable, as every
+name is: which file it is, when that version was written, and 12 digits that say its content. They are made with the
+repository key (HMAC-SHA-256): the same content has the same digits in every copy, and who does not hold the key learns nothing
+from them. So are the digits of single values in the list of a copy, which only a run with the key writes (a machine
+without the key passes them on); `_versions.yaml`, which says which values somebody wrote over, is sealed like every file.
+
+One copy that is protected and one that is not (or sealed-only and not) are refused: protect both. A copy of a
+sealed-only repository whose sealed list has a lower number than at the last exchange was put back to a state of
+before, and is refused; two copies that never exchanged anything while their sealed lists differ ask for `--first`,
+after a look at both - make the first exchange while they are the same, and nothing is asked.
+
+**A new repository key** (`cx protection rekey`) counts for the copy in which it was taken. Before it: exchange, so that
+the copies are the same. While it is being taken nothing is exchanged. After it: copy the folder of that copy over the
+others anew (a home that kept the key of before stays locked until its holder takes the new one: section 6). What one of
+them alone holds is taken out of it first, by a holder of its key.
+
+**A holder's word for the code** (`cx protection vouch`) stays in the copy in which it was given. It goes along with code
+that moves (`--take_code`) where both copies have such a word and the giving one vouches for the very file; code
+without it never takes the place of code that has it. Where one copy alone has a word, the report says so: look at the
+code of the other one, and vouch there.
+
+**A sealed-only repository without its key** follows in one step: every file that has to be replaced is made ready first,
+and where one of them cannot be replaced (another program holds it open) none is. A file that somebody wrote without the
+key, and one that the giving side alone holds and that is not taken this time, is left and said; the rest moves.
+
+A run that was killed is ended by the same command. Until then, with the key: every file that was there still reads, before
+or after its change, but a category whose code was being replaced is not run. Without the key: a file that was replaced can
+be unread, too.
+
+What is replaced goes into the home's keep sealed, as it lay there: it opens with the key that the repository had then.
+
+The list of a protected repository (`.cmeta-entries.jsonl`) is in clear: names that are readable anyway, and hashes of
+sealed bytes. A list that was begun BEFORE the repository was protected holds hashes of its clear files, and whoever
+can guess such a file - or one value of a dated file - can confirm it: `cx repo entries <repository>` says so, `--anew` puts that list into the home's
+keep and begins a new one.
 
 ---
 

@@ -185,6 +185,8 @@ cx repo unplug <alias>                           # detach without deleting
 cx repo reindex <alias>                          # re-read its _cmr.yaml and rescan its artifacts; other repos untouched
 cx repo links [<alias>]                          # the links the index left out: a link is not followed out of its repository
 cx repo space                                    # disk usage
+cx repo exchange <alias> --with=<folder> [--dry_run]   # two copies of one repository give each other what each lacks, without git
+cx repo entries <alias> [--check]                # the list of what this copy held (--check: what changed behind its back)
 ```
 
 ---
