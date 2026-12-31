@@ -81,7 +81,9 @@ def hold(tmp_path, folder, what):
     else:
         code = 'import sys, time; held = open(sys.argv[2], "a"); open(sys.argv[1], "w").close(); time.sleep(120)'
         args, cwd = [str(ready), os.path.join(str(folder), 'notes.txt')], str(tmp_path)
-    p = subprocess.Popen([sys.executable, '-c', code] + args, cwd=cwd,
+    # The Python itself: on Windows the python.exe of a venv is a starter, whose child would hold the folder - and hold it
+    # a few milliseconds longer than the starter that release() ends and waits for
+    p = subprocess.Popen([getattr(sys, '_base_executable', None) or sys.executable, '-c', code] + args, cwd=cwd,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     t0 = time.monotonic()
     while not ready.exists():

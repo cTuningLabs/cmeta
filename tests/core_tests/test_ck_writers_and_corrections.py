@@ -26,11 +26,13 @@ import time
 import pytest
 
 import cmeta
+from cmeta import protected as pr
 
 PACKAGE = pathlib.Path(cmeta.__file__).parent
 REPO_CATEGORY = 'repo,f4f792ab40c7498f'
 CATEGORY_CATEGORY = 'category,dd9ea50e7f76467f'
 GPU = 'demo.gpu,5a6b7c8d9e0f1a2b'
+sodium = pytest.mark.skipif(not pr.sodium_ok(), reason = 'no libsodium on this Python')
 
 CATEGORY_CODE = '''from cmeta.category import InitCategory
 
@@ -210,7 +212,9 @@ def story(tmp_path_factory):
     s['day2'] = add('ck_add', 'r-open:g3', '--file=facts', '--name=n', '--value=2', '--precision=day')
     s['day_value'] = home.value('r-open:g3', 'n')
 
-    # ----- g4, g5: protected repositories
+    # ----- g4, g5: protected repositories (without libsodium their tests are skipped, the others run)
+    if not pr.sodium_ok():
+        return s
     assert home.cx('protection.key', 'person', 't-machine', '--no_passphrase', '--who=a made-up machine', '-q')[0] == 0
     assert home.cx('protection', 'protect', 'r-team', '--for=t-machine', '-q')[0] == 0
     assert home.cx('protection', 'protect', 'r-strict', '--for=t-machine', '--sealed_only', '-q')[0] == 0
@@ -337,10 +341,9 @@ def test_the_first_entry_of_a_day_may_be_named_by_the_day_alone(story):
     assert str(story['day_value']) == '2'
 
 
+@sodium
 def test_in_a_protected_repository_an_entry_is_written_sealed(story):
     rc, r, out = story['sealed_add']
-    if 'libsodium' in out and rc != 0:
-        pytest.skip('no libsodium on this Python')
     assert rc == 0, out[-300:]
     assert story['sealed_files'] == ['facts.yaml.fpk']
     assert str(story['sealed_value']) == '77'
@@ -349,10 +352,9 @@ def test_in_a_protected_repository_an_entry_is_written_sealed(story):
     assert story['sealed_no_key_add'][0] != 0 and 'not found' in story['sealed_no_key_add'][2]
 
 
+@sodium
 def test_a_sealed_only_repository_vouches_for_the_new_entry(story):
     rc, r, out = story['strict_add']
-    if 'libsodium' in out and rc != 0:
-        pytest.skip('no libsodium on this Python')
     assert rc == 0, out[-300:]
     assert str(story['strict_value']) == '5'
     assert all(story['strict_status'].get(w) == 0 for w in ('waiting', 'not_listed', 'other_bytes', 'meta_not_vouched', 'meta_changed', 'not_opening')), \
