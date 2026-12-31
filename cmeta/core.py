@@ -1124,10 +1124,15 @@ class CMeta:
                 else:
                     # The site that says the latest version did not answer (it is down, or this machine is offline):
                     # what is printed above holds, so this is a warning in the answer, never a failure of the command
-                    # (2026-12-14: "cx --version" exited 1 for the minute cTuning.ai restarted)
+                    # (2026-12-14: "cx --version" exited 1 for the minute cTuning.ai restarted). One line for
+                    # everybody; the reason, which may be a long text of the network library, with -v, in the answer
+                    # and in the log
                     result['last_cmeta_version_error'] = r['error']
-                    utils.common.console_line(f'the latest version of cMeta could not be asked for: {r["error"]}', 'warning',
-                                              logger=self.logger, con=con)
+                    line = 'the latest version of cMeta could not be asked for'
+                    self.logger.warning(f'{line}: {r["error"]}')
+                    utils.common.console_line(line if verbose else f'{line} - use -v to see more info', 'warning', con=con)
+                    if con and verbose:
+                        print (f'  {r["error"]}')
 
             elif control_params.get('reindex', False):
                 r = self.repos.reindex(con=con, verbose=verbose)

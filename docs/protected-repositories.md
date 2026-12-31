@@ -692,7 +692,7 @@ was written: a replay holds the same word. A command that it calls receives the 
 `as_at` and its caller named none - and not in the categories that manage the home itself (`config`, `repo`,
 `cache`, `category`, `protection`, `protection.key`, `tmp`, `log`, `index`: they run now). In another thread the
 word stays an ordinary word of its request, and no date is set. This part is experimental: its words may still
-change before the release.
+change in a later release.
 
 ### The code of a category in time
 

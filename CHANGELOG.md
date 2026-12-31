@@ -7,18 +7,18 @@ All notable changes to cMeta are documented here, newest first.
   variable: two people who wrote different ones are put together. Where both wrote about the same one and neither had
   seen the other's value, both are kept, the later one is used, and every command that computes with it says so (a
   warning on the console, `open_values` in the answer, `open` in the answer of `ck`). A person decides when they like:
-  `cx <category> ck_open` lists what waits, `ck_mark --id=<id> --right`, `--wrong` or `--undecided` says the word - as a
-  new entry; nothing is written over. What a person writes with `ck_add` or `ck_fix` carries who (`by`, or the new key
-  `person` of the default config), when (`at`, with the time zone), which values stood there (`saw`) and which words about
-  them (`knew`). Records without them (imports, files written by hand) are read as before. A word takes the place of the words that its writer knew, and
-  all that are left count together: words that contradict each other decide nothing, and the question stays. Two things
-  are new for existing data: copies of one day of a whole dictionary are put together, variable by variable (before, the
-  last entry of the day stood for the whole); and where people wrote into an artifact, a read that names no day is as of
-  today and does not use a value before the day on which it begins (`start_date`) - where imports alone wrote, such a read
-  takes everything that is there, as before. On Windows a file of an entry that another process puts in place at the same
-  moment is waited for (before: `Permission denied` now and then when many wrote at once). New page:
-  `docs/dated-records.md`. Tests: `tests/core_tests/test_ck_several_people.py`, `test_ck_people_at_the_edges.py`,
-  `test_ck_several_people_commands.py`.
+  `cx <category> ck_open` lists what waits, `ck_mark --id=<id> --right`, `--wrong` or `--undecided` says the word - as
+  a new entry; nothing is written over. What a person writes with `ck_add` or `ck_fix` carries who (`by`, or the new
+  key `person` of the default config), when (`at`, with the time zone), which values stood there (`saw`) and which
+  words about them (`knew`). Records without them (imports, files written by hand) are read as before. A word takes the
+  place of the words that its writer knew, and all that are left count together: words that contradict each other
+  decide nothing, and the question stays. Two things are new for existing data: copies of one day of a whole dictionary
+  are put together, variable by variable (before, the last entry of the day stood for the whole); and where people
+  wrote into an artifact, a read that names no day is as of today and does not use a value before the day on which it
+  begins (`start_date`) - where imports alone wrote, such a read takes everything that is there, as before. On Windows
+  a file of an entry that another process puts in place at the same moment is waited for (before: `Permission denied`
+  now and then when many wrote at once). New page: `docs/dated-records.md`. Tests:
+  `tests/core_tests/test_ck_several_people.py`, `test_ck_people_at_the_edges.py`, `test_ck_several_people_commands.py`.
 - **Two copies of one repository that both changed a file of a dated entry are read together.** Where `cx repo exchange`
   keeps such a file in two versions, a reader puts them together variable by variable: what one side changed counts, and
   only a variable that both sides changed is a question. `_versions.yaml` of the entry, written by the exchange alone, says
@@ -117,24 +117,24 @@ All notable changes to cMeta are documented here, newest first.
 
 - **A new repository key: `cx protection rekey <repository>`.** `readers --remove` takes a reader off, but a reader who
   kept the repository key still opened what lies in the folder. `rekey` seals every file again under a NEW repository
-  key, for the readers of today (`--remove`, `--add`) or those that `--for` names; the clear bytes of every file stay the
-  same, and the key of before opens nothing that lies there afterwards. The files are sealed again beside those of before
-  (the folder `.cmr-rekey`), the new key comes into force by one replace of the key file, and the files then go into
-  their places: at every moment, and after a kill between any two files, every file opens for the readers. A second run
-  goes on where the first was cut and says so, `--undo` takes back what is not in force yet, `status` says which key is in
-  force (its number, since when, the first letters of its pin) and how many files wait. Every other writer of the engine is refused while a new
-  key is being taken, and so is one that still holds the key of before after it (the key file says a fingerprint of the
-  key in force, in clear; a key file without it - every one written before this - is asked nothing). The machine that
-  took the key replaces its pin; another machine stays locked until its owner takes the new key there, by the
-  line that `rekey` and `status --open` say: `cx protection take_key <repository> --pin=<its whole fingerprint>`.
-  What a new key does not reach - copies, backups, a git history - is said by the command and in
-  `docs/protected-repositories.md` (section 6). **`cx protection rekey_all <key> [--instead=<key>]`** does it for every
-  protected repository of the home that a key reads, each asked: a person who leaves, a team that lost a member.
-  Also: `readers --add / --remove` writes the key file only over the very file that it opened, inside the writers' turn;
-  a sealing and a writing back of a protected repository that is not sealed-only take the writers' turn too; a key file
-  that cannot be put in place leaves no temporary file. A repository that is not protected, and a home without one, are
-  asked nothing more. Tests: `tests/core_tests/test_protected_rekey.py`, `test_protected_rekey_core.py`,
-  `test_protected_rekey_cut.py`, `test_protected_rekey_all.py`.
+  key, for the readers of today (`--remove`, `--add`) or those that `--for` names; the clear bytes of every file stay
+  the same, and the key of before opens nothing that lies there afterwards. The files are sealed again beside those of
+  before (the folder `.cmr-rekey`), the new key comes into force by one replace of the key file, and the files then go
+  into their places: at every moment, and after a kill between any two files, every file opens for the readers. A
+  second run goes on where the first was cut and says so, `--undo` takes back what is not in force yet, `status` says
+  which key is in force (its number, since when, the first letters of its pin) and how many files wait. Every other
+  writer of the engine is refused while a new key is being taken, and so is one that still holds the key of before
+  after it (the key file says a fingerprint of the key in force, in clear; a key file without it - every one written
+  before this - is asked nothing). The machine that took the key replaces its pin; another machine stays locked until
+  its owner takes the new key there, by the line that `rekey` and `status --open` say: `cx protection take_key
+  <repository> --pin=<its whole fingerprint>`. What a new key does not reach - copies, backups, a git history - is said
+  by the command and in `docs/protected-repositories.md` (section 6). **`cx protection rekey_all <key>
+  [--instead=<key>]`** does it for every protected repository of the home that a key reads, each asked: a person who
+  leaves, a team that lost a member. Also: `readers --add / --remove` writes the key file only over the very file that
+  it opened, inside the writers' turn; a sealing and a writing back of a protected repository that is not sealed-only
+  take the writers' turn too; a key file that cannot be put in place leaves no temporary file. A repository that is not
+  protected, and a home without one, are asked nothing more. Tests: `tests/core_tests/test_protected_rekey.py`,
+  `test_protected_rekey_core.py`, `test_protected_rekey_cut.py`, `test_protected_rekey_all.py`.
 - **Two copies of a repository exchange what each lacks, without git.** `cx repo exchange <repository> --with=<the
   folder of its other copy>` (`--dry_run` says what would move): a file that one side lacks is copied; a file that
   differs moves only where the lists of the two copies prove that one version follows the other, else it is a conflict
@@ -158,6 +158,11 @@ All notable changes to cMeta are documented here, newest first.
   often had no machine) and leaves out `tests/core_tests/test_protected_*`: they need libsodium, and took that run from
   about 35 minutes to about 2.5 hours where it is there. `test-protection.yml` runs those on Linux and Windows with
   PyNaCl (the extra `secure`, Python 3.14), on request.
+- **`cx --version` says in one short line that the latest version could not be asked for.** Without a connection, or
+  when the site does not answer, the whole error of the network library was printed. Now: `cMeta warning: the latest
+  version of cMeta could not be asked for - use -v to see more info`; the reason is printed with `-v` (or
+  `CMETA_VERBOSE`), and is in the answer (`last_cmeta_version_error`) and in the log as before. Tests:
+  `tests/core_tests/test_version_when_the_site_is_down.py`.
 - **A request to cMeta is a dictionary.** `access()` reads a mapping of another kind (`collections.UserDict`, a
   `ChainMap`, a class with `keys()`) as a dictionary, as before; anything else - a list, a text, `None`, a number, an
   object without `keys()` - is refused at once with one error (`a request to cMeta is a dictionary - this one is ...:

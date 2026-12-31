@@ -42,6 +42,7 @@ GUIDE_FILES = [
     "sensitivity.md",
     "protection.md",
     "protected-repositories.md",
+    "dated-records.md",
     "ctuning-ai.md",
     "history.md",
     "project-status.md",
